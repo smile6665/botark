@@ -1223,6 +1223,7 @@ export class MuseSessionManager {
       text: extractChatText(params),
       nodeId: client.nodeId,
       sessionId,
+      threadSync: Boolean(conversationId) && !turn.room,
       messageOrigin: params['message_origin'] && typeof params['message_origin'] === 'object'
         ? (params['message_origin'] as Record<string, unknown>) : undefined,
       items: extractChatItems(params),

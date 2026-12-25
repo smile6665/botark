@@ -1647,13 +1647,36 @@ export function historyAssistantsAfterTurn(
     ackUserMessageId?: string
     knownAssistantIds?: ReadonlySet<string>
     turnStartedAtMs: number
+    /** Require session and turn ownership, even during final reconciliation. */
+    strictSessionId?: string
   }
 ): HistoryRow[] {
-  const list = extractRawHistoryEvents(raw)
-  if (!list.length) return []
+  const events = extractRawHistoryEvents(raw)
   const known = opts.knownAssistantIds ?? new Set<string>()
   const ackId = (opts.ackUserMessageId || '').trim()
   const matchesAck = (row: HistoryRow) => !ackId || !row.parentId || row.parentId === ackId
+  const isBoundary = (event: Record<string, unknown>) =>
+    isUserHistoryEvent(event) || Boolean(opts.strictSessionId && event['type'] === 'message.user')
+  // Check both envelopes before merging payloads, finding the user anchor or
+  // attaching tool media. A foreign session must not supply any of those.
+  const foreignSession = (source: Record<string, unknown>): boolean => {
+    const session = museEventSessionId(source)
+    return Boolean(session && session !== opts.strictSessionId)
+  }
+  if (opts.strictSessionId) {
+    const root = asObj(raw) ?? {}
+    if (foreignSession(root) || foreignSession(asObj(root['result']) ?? {})) return []
+  }
+  const list = opts.strictSessionId ? events.filter((event) => {
+    const payload = asObj(event['payload']) ?? {}
+    for (const source of [event, payload]) {
+      if (foreignSession(source)) return false
+      const parent = chatParentMessageId(source)
+      if (ackId && parent && parent !== ackId && !isBoundary(event)) return false
+    }
+    return true
+  }) : events
+  if (!list.length) return []
 
   // Locate the user message that kicked off this turn, if present in chat.history.
   let userEventIndex = -1
@@ -1661,7 +1684,7 @@ export function historyAssistantsAfterTurn(
     for (let i = 0; i < list.length; i += 1) {
       const e = list[i]!
       const p = asObj(e['payload']) ?? {}
-      if (isUserHistoryEvent(e) && (museString(e['message_id']) || museString(p['message_id']) || museString(e['id'])) === ackId) {
+      if (isBoundary(e) && (museString(e['message_id']) || museString(p['message_id']) || museString(e['id'])) === ackId) {
         userEventIndex = i
         break
       }
@@ -1672,8 +1695,9 @@ export function historyAssistantsAfterTurn(
   // (plus any assistant id already observed streaming in this turn).
   if (userEventIndex >= 0) {
     const after = list.slice(userEventIndex + 1)
-    const nextUser = after.findIndex(isUserHistoryEvent)
+    const nextUser = after.findIndex(isBoundary)
     const afterRows = historyAssistants(nextUser < 0 ? after : after.slice(0, nextUser)).filter(matchesAck)
+    if (opts.strictSessionId) return afterRows
     const ids = new Set(afterRows.map((row) => row.id))
     if (known.size > 0) {
       for (const r of historyAssistants(list)) {
@@ -1681,6 +1705,16 @@ export function historyAssistantsAfterTurn(
       }
     }
     return afterRows
+  }
+
+  if (opts.strictSessionId) {
+    // No user anchor in this page. Never infer ownership from timestamps.
+    return historyAssistants(list.filter((event) => {
+      if (isBoundary(event)) return false
+      const payload = { ...event, ...asObj(event['payload']) }
+      const id = assistantMessageId(payload) || museString(event['id'])
+      return known.has(id) || (ackId && chatParentMessageId(payload) === ackId)
+    }))
   }
 
   // Fallback when ackUserMessageId isn't echoed in history:

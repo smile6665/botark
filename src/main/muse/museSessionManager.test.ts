@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
 import type { WebContentsViewManager } from '../webContentsViewManager'
 import { MuseSessionManager } from './museSessionManager'
-import type { SubscriptionHandle } from '../muse-native/gateway'
+import { MuseChatChannel } from '../muse-native/chat'
+import type { MuseNativeGateway, SubscriptionHandle } from '../muse-native/gateway'
 
 const mocks = vi.hoisted(() => ({
   applyProxy: vi.fn(),
@@ -178,6 +179,54 @@ describe('Muse session lifecycle', () => {
       .rejects.toThrow('DOM fallback cannot send to an explicit session')
     expect(execute.mock.calls.some(([script]) => String(script).includes('await window.__bothubMuse.domSendChat'))).toBe(false)
     expect(session.activeSessionId).toBe('direct-session')
+  })
+
+  it.each([
+    { entry: 'direct', conversationId: 'direct-bot', thread: true },
+    { entry: 'room', conversationId: 'room-turn-1', thread: false },
+    { entry: 'unscoped', conversationId: undefined, thread: false },
+    { entry: 'widget', conversationId: 'direct-bot', thread: false }
+  ])('selects the right native subscriptions for a $entry send', async ({ entry, conversationId, thread }) => {
+    vi.useFakeTimers()
+    vi.stubEnv('BOTHUB_MUSE_TRANSPORT', 'native')
+    mocks.getCookies.mockResolvedValue([hatch('signed-in')])
+    const subscribe = vi.fn(async (
+      method: string, params: Record<string, unknown>, emit: (raw: Record<string, unknown>) => void
+    ): Promise<SubscriptionHandle> => {
+      const done = deferred<void>()
+      if (method === 'chat.stream') {
+        emit({ type: 'event', event: 'message.assistant', payload: { message_id: 'bot', display_text: 'reply' } })
+      }
+      return {
+        ack: Promise.resolve(method === 'chat.stream' ? { session_id: params['session_id'], message_id: 'user' } : { ok: true }),
+        done: done.promise,
+        cancel: () => done.resolve()
+      }
+    })
+    const gateway = Object.assign(new EventEmitter(), {
+      isReady: () => true, connect: async () => undefined, request: vi.fn().mockResolvedValue({}), subscribe
+    })
+    const chat = new MuseChatChannel(gateway as unknown as MuseNativeGateway)
+    const internals = manager as unknown as { native: { get: (account: string) => unknown } }
+    vi.spyOn(internals.native, 'get').mockReturnValue({ accountId: 'account', nodeId: 'dev', gateway, chat })
+    try {
+      const send = entry === 'widget'
+        ? manager.selectOption('account', {
+          conversationId: 'direct-bot', sessionId: 'existing', hostMessageId: 'host', selectedText: 'yes', optionIndex: 0,
+          widget: { kind: 'option', widgetId: 'widget', options: ['yes'], buttonStyle: 'dotted_lines', baseVersion: 1 }
+        })
+        : manager.rpc('account', 'chat.stream', { session_id: 'existing', items: [] }, conversationId, 'send')
+      await vi.advanceTimersByTimeAsync(1500)
+      await expect(send).resolves.toMatchObject({ text: 'reply' })
+      expect(subscribe.mock.calls.map(([method, params]) => [method, params['session_id']])).toEqual([
+        ['chat.subscribe', undefined],
+        ...(thread ? [['chat.subscribe', 'existing']] : []),
+        ['chat.stream', 'existing']
+      ])
+    } finally {
+      chat.stop()
+      vi.useRealTimers()
+    }
   })
 
   it('does not deliver room or unscoped watcher messages to the direct chat', async () => {
