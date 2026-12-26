@@ -1,0 +1,73 @@
+name: Build Windows (muse-reply-sync-v2)
+
+on:
+  push:
+    branches: ['build/win-muse-reply-sync-v2']
+  workflow_dispatch:
+
+concurrency:
+  group: build-win-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-win:
+    name: Build Windows Release
+    runs-on: windows-latest
+    env:
+      # Unsigned build (same as ci.yml); release.yml signs only with secrets.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx electron-vite build
+      - name: Build Windows installers (no publish)
+        run: npx electron-builder --config electron-builder.config.cjs --win --publish never
+      - name: Verify release outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh release/
+          test -f release/latest.yml
+          cat release/latest.yml
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: botark-windows-muse-reply-sync-v2
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+      - name: Upload to prerelease on fork
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: win-muse-reply-sync-v2
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          FILES=(release/*.exe release/*.blockmap release/latest.yml)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::No release files found in release/"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "BotArk 0.28.0 Windows (fix/muse-reply-sync-v2)" \
+              --notes "Windows build from branch \`fix/muse-reply-sync-v2\` (commit \`c53c1ff\`, based on upstream \`5991817\` including PR #317)."
+          fi
