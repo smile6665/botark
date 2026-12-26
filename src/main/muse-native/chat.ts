@@ -253,6 +253,8 @@ export interface StreamChatInput {
   text: string
   nodeId: string
   sessionId?: string
+  /** Supplement the account feed for an existing direct conversation only. */
+  threadSync?: boolean
   capabilities?: string[]
   /** Extra chat.stream items (images/files) after the text item. */
   items?: MuseChatItem[]
@@ -279,6 +281,91 @@ export function buildChatStreamItems(text: string, extra?: MuseChatItem[]): Muse
   }
   if (!items.length) items.push({ type: 'text', text: text || '' })
   return items
+}
+
+/** One optional session feed. Each opening owns its handle and user boundary. */
+function createThreadSubscription(
+  gw: MuseNativeGateway,
+  sessionId: string,
+  capabilities: string[],
+  working: AbortSignal,
+  receive: (event: MuseChatEvent, precedingUserId: string) => void
+) {
+  type Attempt = { controller: AbortController; handle?: SubscriptionHandle }
+  let current: Attempt | undefined
+  let disposed = false
+
+  const cancel = (handle: SubscriptionHandle): void => {
+    try { handle.cancel('turn subscription ended') } catch { /* Optional feed. */ }
+  }
+  const close = (attempt: Attempt): void => {
+    if (attempt !== current) return
+    current = undefined
+    attempt.controller.abort()
+    if (attempt.handle) cancel(attempt.handle)
+  }
+
+  const prepare = async (): Promise<void> => {
+    if (disposed || current || working.aborted || !gw.isReady()) return
+    const attempt: Attempt = { controller: new AbortController() }
+    current = attempt
+    const signal = AbortSignal.any([working, attempt.controller.signal])
+    let precedingUserId = ''
+    const open = async (): Promise<void> => {
+      const handle = await gw.subscribe('chat.subscribe', { session_id: sessionId, capabilities }, (raw) => {
+        if (current !== attempt || signal.aborted) return
+        const event = chatEvent(raw)
+        if (!event) return
+        const envelope = museEventSessionId(raw)
+        const origin = museEventSessionId(event.payload)
+        if ((envelope && envelope !== sessionId) || (origin && origin !== sessionId)) return
+        if (event.name === 'message.user') {
+          precedingUserId = chatUserMessageId(event.payload)
+          return
+        }
+        // These edits aren't idempotent. Only the account feed may apply
+        // unsequenced ones, even when consecutive chunks happen to be equal.
+        if (!(event.seq > 0) && (event.name === 'delta.text_append' || event.name === 'delta.text_replace')) return
+        receive(event, precedingUserId)
+      }, signal)
+      // subscribe() may still return after timeout, abort, or a newer opening.
+      if (current !== attempt || signal.aborted) {
+        cancel(handle)
+        return
+      }
+      attempt.handle = handle
+      const ended = (): void => {
+        if (current === attempt) current = undefined
+      }
+      void handle.done.then(ended, ended)
+      await handle.ack
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        abortable(signal, open),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            close(attempt)
+            resolve()
+          }, 750)
+        })
+      ])
+    } catch {
+      close(attempt)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return {
+    prepare,
+    dispose(): void {
+      disposed = true
+      if (current) close(current)
+    }
+  }
 }
 
 /**
@@ -311,7 +398,8 @@ export async function streamChat(
   }>()
   const historyTexts = new Map<string, { text: string; seq: number }>()
   const seenSequences = new Set<string>()
-  const earlyEvents: Array<{ event: MuseChatEvent; scoped: boolean }> = []
+  const earlyEvents: Array<{ event: MuseChatEvent; scoped: boolean; threadUserId?: string }> = []
+  let earlyThreadCount = 0
   const widgets = new Map<string, MuseOptionWidget[]>()
   const richWidgets = new Map<string, MuseRichWidget[]>()
   const remoteTools = new Map<string, RemoteCardType>()
@@ -326,7 +414,9 @@ export async function streamChat(
   const finalTextIds = new Set<string>()
   const finalSequences = new Map<string, number>()
   const richWidgetSequences = new Map<string, number>()
-  let sessionId = input.sessionId ?? ''
+  const initialSessionId = input.sessionId ?? ''
+  const capabilities = input.capabilities ?? MUSE_CHAT_CAPABILITIES
+  let sessionId = initialSessionId
   let ackUserMessageId = ''
   const turnStartedAtMs = Date.now()
   let started = false
@@ -345,6 +435,16 @@ export async function streamChat(
   void finished.catch(() => undefined)
   let settleTimer: ReturnType<typeof setTimeout> | null = null
   let graceTimer: ReturnType<typeof setTimeout> | null = null
+  let replyTimer: ReturnType<typeof setTimeout> | undefined
+  let waitingForBody = true
+
+  const stopReplyChecks = (): void => {
+    waitingForBody = false
+    if (replyTimer) {
+      clearTimeout(replyTimer)
+      replyTimer = undefined
+    }
+  }
 
   const clearSettle = (): void => {
     if (settleTimer) {
@@ -490,6 +590,12 @@ export async function streamChat(
 
   const pushUpdate = (id: string, done: boolean): void => {
     if (working.aborted) return
+    // Placeholders also populate texts. Only a real delta, snapshot or final
+    // transcript should stop the missing-reply checks.
+    if (threadSync && waitingForBody &&
+      (finalTextIds.has(id) || liveTexts.get(id)?.text.trim() || historyTexts.get(id)?.text.trim())) {
+      stopReplyChecks()
+    }
     onUpdate({
       messageId: id,
       text: texts.get(id) ?? '',
@@ -513,6 +619,7 @@ export async function streamChat(
 
   const appendLiveText = (id: string, chunk: string, seq: number): void => {
     const live = liveTexts.get(id) ?? { text: '', deltas: [] }
+    const previous = live.text
     live.text += chunk
     live.deltas.push({ seq, text: chunk })
     liveTexts.set(id, live)
@@ -522,6 +629,10 @@ export async function streamChat(
     if (history?.seq && seq > history.seq) {
       history.text += chunk
       history.seq = seq
+    } else if (threadSync && history?.seq && !seq && history.text === previous) {
+      // A sequenced replace also seeds historyTexts. Once both copies agree,
+      // an unsequenced account edit must advance the displayed copy as well.
+      history.text = live.text
     }
     texts.set(id, history?.seq ? history.text : mergeMonotonic(live.text, history?.text ?? ''))
   }
@@ -624,6 +735,27 @@ export async function streamChat(
     armSettleIfIdle()
   }
 
+  const onThreadEvent = (event: MuseChatEvent, threadUserId: string): void => {
+    if (working.aborted || !sending || !mine(event.payload)) return
+    if (!started) {
+      // Preserve interleaving without consuming the original 512 slots. Drop
+      // excess copies, but keep tracking user boundaries on the subscription.
+      if (earlyThreadCount < 128) {
+        earlyEvents.push({ event, scoped: true, threadUserId })
+        earlyThreadCount++
+      }
+      return
+    }
+    if (!ackUserMessageId) return
+    const parent = chatParentMessageId(event.payload)
+    if (parent && parent !== ackUserMessageId) return
+    if (!parent && threadUserId !== ackUserMessageId && !texts.has(assistantMessageId(event.payload))) return
+    onEvent(event, true)
+  }
+  let threadSync = input.threadSync && initialSessionId
+    ? createThreadSubscription(gw, initialSessionId, capabilities, working, onThreadEvent)
+    : undefined
+
   const onEvent = (e: MuseChatEvent, scoped = false): void => {
     if (working.aborted || !sending) return
     const p = e.payload
@@ -640,7 +772,7 @@ export async function streamChat(
       /presentation|attachment|media|artifact/i.test(e.name)
     if (!watched || !mine(p)) return
     if (!started) {
-      if (earlyEvents.length < 512) earlyEvents.push({ event: e, scoped })
+      if (earlyEvents.length - earlyThreadCount < 512) earlyEvents.push({ event: e, scoped })
       return
     }
     const id = assistantMessageId(p)
@@ -732,12 +864,16 @@ export async function streamChat(
         ensureBubble(id)
         if (typeof p['text'] === 'string') {
           const live = liveTexts.get(id) ?? { text: '', deltas: [] }
+          // A thread snapshot may supply a prefix that never arrived live.
+          // Apply ranges to the displayed copy, skipping edits it already covers.
+          const snapshot = threadSync ? historyTexts.get(id) : undefined
+          if (snapshot?.seq && e.seq > 0 && e.seq <= snapshot.seq) break
           const start = typeof p['start'] === 'number' ? p['start'] : undefined
           const end = typeof p['end'] === 'number' ? p['end'] : undefined
-          live.text = applyMuseTextReplace(live.text, p)
+          live.text = applyMuseTextReplace(snapshot ? texts.get(id) ?? live.text : live.text, p)
           live.deltas.push({ seq: e.seq, text: p['text'], replace: true, start, end })
           liveTexts.set(id, live)
-          if (e.seq > 0) historyTexts.set(id, { text: live.text, seq: e.seq })
+          if (e.seq > 0 || snapshot) historyTexts.set(id, { text: live.text, seq: e.seq || snapshot?.seq || 0 })
           texts.set(id, live.text)
         }
         clearSettle()
@@ -862,8 +998,10 @@ export async function streamChat(
       const liveFinalSeq = finalSequences.get(row.id)
       const supersededByLive = liveFinalSeq !== undefined && (!row.seq || row.seq <= liveFinalSeq)
       const authoritative = !supersededByLive && Boolean(row.completed && row.text && (!prior?.seq || !row.seq || row.seq >= prior.seq))
+      // A placeholder can be longer than the first real streaming snapshot.
+      const baseline = live?.text ?? (threadSync && snapshot ? '' : previous)
       const merged = authoritative ? row.text
-        : finalTextIds.has(row.id) || doneIds.has(row.id) ? previous : mergeMonotonic(live?.text ?? previous, history)
+        : finalTextIds.has(row.id) || doneIds.has(row.id) ? previous : mergeMonotonic(baseline, history)
       if (authoritative) {
         finalTextIds.add(row.id)
         if (row.seq) finalSequences.set(row.id, Math.max(row.seq, finalSequences.get(row.id) ?? 0))
@@ -917,11 +1055,35 @@ export async function streamChat(
     if (working.aborted || !started || !sessionId || !gw.isReady()) return
     const hist = await abortable(working, () => gw.request('chat.history', { session_id: sessionId, limit: 50 }, 5_000, working))
     if (working.aborted) return
+    const missingBody = threadSync && waitingForBody
     applyHistoryRows(historyAssistantsAfterTurn(hist, {
       ackUserMessageId,
       knownAssistantIds: new Set(order),
-      turnStartedAtMs
+      turnStartedAtMs,
+      strictSessionId: threadSync ? initialSessionId : undefined
     }))
+    // A streaming snapshot may be the only reply we ever see. Give it the
+    // usual idle grace. Its initial read coalesces with this very request.
+    if (missingBody && !waitingForBody && !working.aborted && !graceTimer && canSalvageUnfinishedIdle()) {
+      armUnfinishedIdleGrace()
+    }
+  }
+
+  // Reconnect backfill owns polling while it runs. All paths share historyRead,
+  // including an idle rescue or final reconciliation during a pending check.
+  let replyChecks = 0
+  const scheduleReplyCheck = (): void => {
+    if (replyTimer || !threadSync || !ackUserMessageId || !waitingForBody || working.aborted || replyChecks >= 12) return
+    const wait = [2200, 2000, 2600, 3500, 5000, 8000][replyChecks] ?? 12000
+    replyTimer = setTimeout(async () => {
+      replyTimer = undefined
+      if (working.aborted || !waitingForBody) return
+      if (!backfilling && !hasPostReplyBlockers() && gw.isReady()) {
+        replyChecks++
+        await recoverHistory().catch(() => undefined)
+      }
+      scheduleReplyCheck()
+    }, wait)
   }
 
   const backfill = async (): Promise<void> => {
@@ -948,6 +1110,7 @@ export async function streamChat(
 
   const onResumed = (): void => {
     clearGap()
+    void threadSync?.prepare()
     void backfill()
   }
   const onEnded = (): void => {
@@ -958,11 +1121,13 @@ export async function streamChat(
   let sendHandle: SubscriptionHandle | undefined
   const releasedHandles = new WeakSet<SubscriptionHandle>()
   const cancelUpstream = (id: string): void => {
-    if (!id || input.canCancel?.() === false) return
+    if (!dispatched || !id || input.canCancel?.() === false) return
     void gw.request('chat.cancel', { session_id: id }, 5_000).catch(() => undefined)
   }
   const onAbort = (): void => {
-    if (isMuseStop(signal) && dispatched && sessionId) cancelUpstream(sessionId)
+    stopReplyChecks()
+    threadSync?.dispose()
+    if (isMuseStop(signal)) cancelUpstream(sessionId)
   }
   signal.addEventListener('abort', onAbort, { once: true })
   let ack: Record<string, unknown> = {}
@@ -977,9 +1142,9 @@ export async function streamChat(
     const params: Record<string, unknown> = {
       items: buildChatStreamItems(input.text, input.items),
       node_id: input.nodeId,
-      capabilities: input.capabilities ?? MUSE_CHAT_CAPABILITIES
+      capabilities
     }
-    if (input.sessionId) params['session_id'] = input.sessionId
+    if (initialSessionId) params['session_id'] = initialSessionId
     if (input.messageOrigin) params['message_origin'] = input.messageOrigin
     sending = true
     const openSend = async (sendParams: Record<string, unknown>): Promise<{ handle: SubscriptionHandle; value: Record<string, unknown> }> => {
@@ -1001,15 +1166,20 @@ export async function streamChat(
         throw error
       }
     }
+    if (threadSync) await threadSync.prepare()
     let sent: { handle: SubscriptionHandle; value: Record<string, unknown> }
     try {
       sent = await openSend(params)
     } catch (error) {
-      if (!input.sessionId || !isMuseSessionLifecycleError(error) || signal.aborted) throw error
+      if (!initialSessionId || !isMuseSessionLifecycleError(error) || signal.aborted) throw error
       // Rejected before ACK, so the user turn was not accepted: safe to retry
       // once as a fresh draft and adopt the newly allocated session_id (#255).
+      threadSync?.dispose()
+      threadSync = undefined
       earlyEvents.length = 0
+      earlyThreadCount = 0
       seenSequences.clear()
+      dispatched = false
       sessionId = ''
       delete params['session_id']
       sent = await openSend(params)
@@ -1022,11 +1192,18 @@ export async function streamChat(
     if (sessionId && ackSession && ackSession !== sessionId) throw new Error('Muse acknowledged a different chat session')
     sessionId ||= ackSession
     started = true
+    if (!ackUserMessageId) threadSync?.dispose()
     input.onAck?.(sessionId || undefined)
     sharedTurnMatches = !earlyEvents.some(({ event, scoped }) => !scoped && event.name === 'message.user' && mine(event.payload))
-    for (const { event, scoped } of earlyEvents) onEvent(event, scoped)
+    for (const { event, scoped, threadUserId } of earlyEvents) {
+      if (threadUserId !== undefined) onThreadEvent(event, threadUserId)
+      else onEvent(event, scoped)
+    }
     earlyEvents.length = 0
+    scheduleReplyCheck()
     await abortable(signal, () => finished)
+    stopReplyChecks()
+    threadSync?.dispose()
     releaseSendHandle(h)
     await abortable(signal, recoverHistory).catch(() => signal.throwIfAborted())
     for (const id of order) if (!doneIds.has(id)) pushUpdate(id, true)
@@ -1036,6 +1213,9 @@ export async function streamChat(
     throw error
   } finally {
     cleanup.abort()
+    stopReplyChecks()
+    threadSync?.dispose()
+    earlyEvents.length = 0
     signal.removeEventListener('abort', onAbort)
     ownDeadline?.dispose()
     clearSettle()

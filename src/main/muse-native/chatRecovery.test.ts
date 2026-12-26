@@ -1,16 +1,49 @@
 import { EventEmitter } from 'node:events'
-import { describe, expect, it, vi } from 'vitest'
-import { MUSE_STREAM_SUPERSEDED, MuseChatChannel, streamChat } from './chat'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  MUSE_STREAM_STOPPED, MUSE_STREAM_SUPERSEDED, MuseChatChannel, streamChat,
+  type ChatStreamUpdate, type StreamChatInput
+} from './chat'
 import { historyAssistants, historyAssistantsAfterTurn, parseHistoryTranscript, parseMediaParts, parseRichWidgets } from './chatExtractors'
 import { MuseGatewayError, type MuseNativeGateway, type SubscriptionHandle } from './gateway'
 
+type Feed = 'account' | 'thread' | 'send'
+type WireData = Record<string, unknown>
+
+class FakeSubscription implements SubscriptionHandle {
+  private readonly ended = deferred<void>()
+  readonly done = this.ended.promise
+  readonly cancel = vi.fn(() => this.end())
+
+  constructor(
+    readonly params: WireData,
+    readonly ack: Promise<WireData>,
+    private readonly emit: (event: WireData) => void
+  ) {
+    void this.ack.catch(() => undefined)
+    void this.done.catch(() => undefined)
+  }
+
+  end(error?: Error): void {
+    if (error) this.ended.reject(error)
+    else this.ended.resolve()
+  }
+
+  // Deliberately allow delivery after cancel to exercise stale callbacks.
+  push(event: string, payload: WireData, seq = 0): void {
+    this.emit({ type: 'event', event, seq, payload })
+  }
+}
+
 class FakeGateway extends EventEmitter {
   ready = true
-  subscribeCount = 0
+  readonly feeds: Record<Feed, FakeSubscription[]> = { account: [], thread: [], send: [] }
+  readonly plans: Record<Feed, { opening?: Promise<void>; ack?: Promise<WireData> }[]> = {
+    account: [], thread: [], send: []
+  }
+  get subscribeCount(): number { return this.feeds.account.length }
   historyCalls = 0
   historyPayload: unknown = { events: [] }
-  private activeSubDone?: () => void
-  private activeSubEmit?: (e: Record<string, unknown>) => void
   blockReopen = false
   readonly requests: Array<{ method: string; params: unknown }> = []
 
@@ -24,34 +57,21 @@ class FakeGateway extends EventEmitter {
 
   async subscribe(
     method: string,
-    _params: Record<string, unknown>,
+    params: Record<string, unknown>,
     onEvent: (e: Record<string, unknown>) => void,
     _signal?: AbortSignal,
     onDispatched?: () => void
   ): Promise<SubscriptionHandle> {
-    if (method === 'chat.stream') {
-      onDispatched?.()
-      return {
-        ack: Promise.resolve({ session_id: 'sess_1', message_id: 'usr_1' }),
-        done: Promise.resolve(),
-        cancel: () => undefined
-      }
-    }
-    if (this.blockReopen && this.subscribeCount > 0) {
-      throw new Error('offline')
-    }
-    this.subscribeCount += 1
-    this.activeSubEmit = onEvent
-    let resolveDone!: () => void
-    const done = new Promise<void>((r) => {
-      resolveDone = r
-    })
-    this.activeSubDone = resolveDone
-    return {
-      ack: Promise.resolve({ ok: true }),
-      done,
-      cancel: () => resolveDone()
-    }
+    const feed = method === 'chat.stream' ? 'send' : params['session_id'] ? 'thread' : 'account'
+    if (feed === 'account' && this.blockReopen && this.subscribeCount > 0) throw new Error('offline')
+    const plan = this.plans[feed].shift()
+    const ack = plan?.ack ?? Promise.resolve(feed === 'send'
+      ? { session_id: 'sess_1', message_id: 'usr_1' } : { ok: true })
+    const handle = new FakeSubscription({ ...params }, ack, onEvent)
+    this.feeds[feed].push(handle)
+    if (plan?.opening) await plan.opening
+    onDispatched?.()
+    return handle
   }
 
   async request(method: string, params?: unknown): Promise<unknown> {
@@ -64,11 +84,11 @@ class FakeGateway extends EventEmitter {
   }
 
   endChatSubscribe(): void {
-    this.activeSubDone?.()
+    this.feeds.account.at(-1)?.end()
   }
 
   pushChatEvent(name: string, payload: Record<string, unknown>, seq = 0): void {
-    this.activeSubEmit?.({ type: 'event', event: name, seq, payload })
+    this.feeds.account.at(-1)?.push(name, payload, seq)
   }
 }
 
@@ -304,9 +324,487 @@ describe('streamChat subscription recovery', () => {
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => { resolve = done })
-  return { promise, resolve }
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
+
+describe('direct Muse thread synchronization', () => {
+  let fake: FakeGateway
+  let channel: MuseChatChannel
+  let controller: AbortController
+  let turn: ReturnType<typeof streamChat>
+  let updates: ChatStreamUpdate[]
+  const own = { message_id: 'bot', user_message_id: 'usr_1' }
+  const row = (text: string, extra: WireData = {}) => ({
+    event: 'message.assistant', ...own, display_text: text, ...extra
+  })
+  const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+  const start = (input: Partial<StreamChatInput> = {}, timeoutMs = 180_000) => {
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hello', nodeId: 'dev', sessionId: 'sess_1', threadSync: true, ...input
+    }, (update) => updates.push(update), {
+      signal: controller.signal, settleMs: 20, postReplyGraceMs: 5000, timeoutMs
+    })
+    void turn.catch(() => undefined)
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    fake = new FakeGateway()
+    channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    controller = new AbortController()
+    updates = []
+  })
+
+  afterEach(async () => {
+    controller.abort(MUSE_STREAM_SUPERSEDED)
+    await turn?.catch(() => undefined)
+    try {
+      for (const name of ['event', 'ended', 'resumed']) expect(channel.listenerCount(name)).toBe(0)
+      for (const handle of fake.feeds.account) expect(handle.cancel).not.toHaveBeenCalled()
+      channel.stop()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('prepares before sending, captures early boundaries and replays both feeds in arrival order', async () => {
+    const ready = deferred<WireData>()
+    const accepted = deferred<WireData>()
+    fake.plans.thread.push({ ack: ready.promise })
+    fake.plans.send.push({ ack: accepted.promise })
+    start({ capabilities: ['delta_stream'] })
+    await tick()
+    const thread = fake.feeds.thread[0]
+    expect(thread.params).toEqual({ session_id: 'sess_1', capabilities: ['delta_stream'] })
+    expect(fake.feeds.account[0].params).not.toHaveProperty('session_id')
+    expect(fake.feeds.send).toHaveLength(0)
+    thread.push('message.user', { message_id: 'usr_1' })
+    thread.push('delta.text_append', { message_id: 'bot', text: 'A' }, 1)
+    ready.resolve({ ok: true })
+    await tick()
+    expect(fake.feeds.send).toHaveLength(1)
+    fake.pushChatEvent('message.user', { message_id: 'someone-else' })
+    fake.pushChatEvent('delta.text_append', { ...own, text: 'B' }, 2)
+    thread.push('delta.text_append', { message_id: 'bot', text: 'C' }, 3)
+    fake.pushChatEvent('message.assistant', { message_id: 'stranger', text: 'wrong' })
+    expect(updates).toEqual([])
+    accepted.resolve({ message_id: 'usr_1', session_id: 'sess_1' })
+    await tick()
+    expect(updates.map((u) => u.text)).toEqual(['A', 'AB', 'ABC'])
+    thread.push('delta.message_done', { message_id: 'bot' }, 4)
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'ABC' })
+    expect(thread.cancel).toHaveBeenCalledOnce()
+    expect(fake.feeds.send[0].cancel).toHaveBeenCalledOnce()
+  })
+
+  it('reserves all 512 primary slots and tracks thread boundaries even after overflow', async () => {
+    const accepted = deferred<WireData>()
+    fake.plans.send.push({ ack: accepted.promise })
+    start()
+    await tick()
+    const thread = fake.feeds.thread[0]
+    thread.push('message.user', { message_id: 'usr_1' })
+    for (let i = 1; i <= 511; i++) {
+      thread.push('delta.text_append', { ...own, text: 'x' }, i)
+      fake.pushChatEvent('delta.text_append', { ...own, text: 'x' }, i)
+    }
+    thread.push('message.user', { message_id: 'other' })
+    fake.pushChatEvent('delta.message_done', own, 512)
+    accepted.resolve({ message_id: 'usr_1' })
+    await tick()
+    thread.push('message.assistant', { message_id: 'next', text: 'wrong' })
+    expect(updates).toHaveLength(512)
+    expect(updates.at(-1)).toMatchObject({ text: 'x'.repeat(511), done: true })
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ assistantMessageIds: ['bot'] })
+  })
+
+  it('deduplicates interleaved edits at every update without dropping repeated real chunks', async () => {
+    start()
+    await tick()
+    const { account: [account], thread: [thread] } = fake.feeds
+    const expected: string[] = []
+    const edit = (feed: FakeSubscription, seq: number, text: string, next?: string, range?: [number, number]) => {
+      const name = range ? 'delta.text_replace' : 'delta.text_append'
+      feed.push(name, { ...own, text, start: range?.[0], end: range?.[1] }, seq)
+      if (next !== undefined) expected.push(next)
+      expect(updates.map((update) => update.text)).toEqual(expected)
+    }
+    edit(thread, 1, 'ha', 'ha')
+    edit(account, 1, 'ha')
+    edit(account, 2, 'ha', 'haha')
+    edit(thread, 2, 'ha')
+    edit(thread, 3, '!', 'ha!ha', [2, 2])
+    edit(account, 3, '!', undefined, [2, 2])
+    edit(thread, 0, '?')
+    edit(account, 0, '?', 'ha!ha?')
+    edit(account, 0, '?', 'ha!ha??')
+    edit(thread, 0, '?')
+    edit(account, 0, 'X', 'Xha!ha??', [0, 0])
+    edit(thread, 0, 'X', undefined, [0, 0])
+    edit(thread, 4, '.', 'Xha!ha??.')
+    edit(account, 4, '.')
+    thread.push('delta.message_done', own, 5)
+    account.push('delta.message_done', own, 5)
+    expect(updates.map((u) => u.text)).toEqual([...expected, 'Xha!ha??.'])
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'Xha!ha??.' })
+  })
+
+  it('requires a matching parent, known assistant or current thread user, independently of the account boundary', async () => {
+    start()
+    await tick()
+    const thread = fake.feeds.thread[0]
+    thread.push('message.assistant', { message_id: 'unowned', text: 'wrong' })
+    thread.push('message.assistant', { ...own, session_id: 'foreign', text: 'wrong' })
+    thread.push('message.user', { message_id: 'usr_1' })
+    thread.push('message.assistant', { ...own, user_message_id: 'other', text: 'wrong' })
+    thread.push('task.status', { user_message_id: 'other', task_id: 'bad', status: 'running' })
+    thread.push('delta.text_append', { message_id: 'bot', text: 'one' }, 1)
+    thread.push('message.user', { message_id: 'other' })
+    thread.push('message.assistant', { message_id: 'unknown', text: 'wrong' })
+    thread.push('message.assistant', { ...own, user_message_id: 'other', text: 'wrong' })
+    thread.push('delta.message_done', { message_id: 'bot' }, 2)
+    fake.pushChatEvent('message.assistant', { message_id: 'account', text: 'two' })
+    thread.push('message.assistant', { message_id: 'third', parent_message_id: 'usr_1', text: 'three' })
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'one\n\ntwo\n\nthree', assistantMessageIds: ['bot', 'account', 'third'] })
+  })
+
+  it('never opens a feed for a session assigned by send ACK or subsequent reconnect', async () => {
+    start({ sessionId: undefined })
+    await tick(2500)
+    expect(fake.feeds.send[0].params).not.toHaveProperty('session_id')
+    expect(fake.historyCalls).toBe(0)
+    channel.emit('resumed')
+    await tick()
+    expect(fake.feeds.thread).toHaveLength(0)
+  })
+
+  it('does not opt in when the user event supplies a missing session after ACK', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ message_id: 'usr_1' }) })
+    const onSessionId = vi.fn()
+    start({ sessionId: undefined, onSessionId })
+    await tick()
+    fake.pushChatEvent('message.user', { message_id: 'usr_1', session_id: 'assigned' })
+    await tick(2300)
+    expect(onSessionId).toHaveBeenCalledExactlyOnceWith('assigned')
+    expect(fake.feeds.thread).toHaveLength(0)
+    expect(fake.historyCalls).toBe(0)
+  })
+
+  it('does not trust a session-only ACK for thread delivery or extra reads', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_1' }) })
+    start()
+    await tick()
+    const thread = fake.feeds.thread[0]
+    thread.push('message.user', { message_id: 'usr_1' })
+    thread.push('message.assistant', { ...own, text: 'wrong' })
+    await tick(10_000)
+    expect(thread.cancel).toHaveBeenCalledOnce()
+    expect(updates).toEqual([])
+    expect(fake.historyCalls).toBe(0)
+    fake.historyPayload = { events: [row('wrong', { message_id: 'stranger', occurred_at_ms: Date.now() })] }
+    fake.feeds.send[0].push('message.assistant', { message_id: 'local', text: 'right' })
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'right' })
+  })
+
+  it.each(['opening', 'ack'] as const)('invalidates a pending %s at 750 ms and still recovers from history', async (stage) => {
+    const opening = deferred<void>()
+    const ack = deferred<WireData>()
+    fake.plans.thread.push(stage === 'opening' ? { opening: opening.promise } : { ack: ack.promise })
+    start()
+    await tick(749)
+    const thread = fake.feeds.thread[0]
+    expect(fake.feeds.send).toHaveLength(0)
+    expect(thread.cancel).not.toHaveBeenCalled()
+    await tick(1)
+    expect(fake.feeds.send).toHaveLength(1)
+    expect(thread.cancel).toHaveBeenCalledTimes(stage === 'opening' ? 0 : 1)
+    opening.resolve()
+    ack.resolve({ ok: true })
+    await tick()
+    expect(thread.cancel).toHaveBeenCalledOnce()
+    thread.push('message.assistant', { ...own, text: 'stale' })
+    expect(updates).toEqual([])
+    fake.historyPayload = { events: [row('recovered')] }
+    await tick(2220)
+    await expect(turn).resolves.toMatchObject({ text: 'recovered' })
+    expect(thread.cancel).toHaveBeenCalledOnce()
+  })
+
+  it.each(['opening', 'ack'] as const)('sends immediately when thread %s rejects', async (stage) => {
+    const failure = deferred<never>()
+    fake.plans.thread.push({ [stage]: failure.promise })
+    start()
+    await tick()
+    failure.reject(new Error('unsupported subscription'))
+    await tick()
+    expect(fake.feeds.thread[0].cancel).toHaveBeenCalledTimes(stage === 'ack' ? 1 : 0)
+    expect(fake.feeds.send).toHaveLength(1)
+    fake.pushChatEvent('message.assistant', { ...own, text: 'ok' })
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'ok' })
+  })
+
+  it('retries after an empty feed and a failed read, then reconciles the final text once', async () => {
+    const first = deferred<unknown>()
+    fake.historyPayload = first.promise
+    start()
+    await tick()
+    fake.pushChatEvent('sessions.updated', { session_id: 'sess_1' })
+    fake.feeds.thread[0].push('delta.placeholder', { ...own, text: 'Waiting for the answer' }, 1)
+    await tick(2199)
+    expect(fake.historyCalls).toBe(0)
+    await tick(1)
+    expect(fake.requests).toEqual([{ method: 'chat.history', params: { session_id: 'sess_1', limit: 50 } }])
+    first.reject(new Error('temporary history failure'))
+    fake.historyPayload = { events: [row('first', { seq: 2 })] }
+    await tick(1999)
+    expect(fake.historyCalls).toBe(1)
+    await tick(1)
+    expect(updates.at(-1)).toMatchObject({ text: 'first', done: true })
+    fake.historyPayload = { events: [row('final', { seq: 3 })] }
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'final' })
+    expect(fake.historyCalls).toBe(3)
+  })
+
+  it('caps silent-turn checks at twelve without stopping the original live stream', async () => {
+    start()
+    await tick(120_000)
+    expect(fake.historyCalls).toBe(12)
+    expect(fake.feeds.send).toHaveLength(1)
+    fake.feeds.thread[0].push('message.assistant', { ...own, text: 'late' })
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'late' })
+    expect(fake.historyCalls).toBe(13)
+  })
+
+  it('stops checking on live text, including when a history request overlaps its first chunk', async () => {
+    const history = deferred<unknown>()
+    fake.historyPayload = history.promise
+    start()
+    await tick(2200)
+    const thread = fake.feeds.thread[0]
+    thread.push('delta.text_append', { ...own, text: ' world' }, 3)
+    history.resolve({ events: [row('Hello', { status: 'streaming', seq: 2 })] })
+    await tick()
+    thread.push('delta.text_append', { ...own, text: '!' }, 4)
+    thread.push('delta.text_replace', { ...own, start: 6, end: 11, text: 'Muse' }, 5)
+    fake.pushChatEvent('delta.text_replace', { ...own, start: 6, end: 11, text: 'Muse' }, 5)
+    await tick(20_000)
+    expect(fake.historyCalls).toBe(1)
+    expect(updates.map((u) => u.text)).toEqual([' world', 'Hello world', 'Hello world!', 'Hello Muse!'])
+    fake.historyPayload = { events: [] }
+    thread.push('delta.message_done', own, 6)
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'Hello Muse!' })
+    expect(fake.historyCalls).toBe(2)
+  })
+
+  it('recovers a lone streaming snapshot after idle grace without polling over it', async () => {
+    fake.historyPayload = { events: [row('Hi', { status: 'streaming', seq: 2 })] }
+    start()
+    await tick()
+    fake.pushChatEvent('delta.placeholder', { ...own, text: 'Generating...' }, 1)
+    await tick(2200)
+    expect(updates.at(-1)).toMatchObject({ text: 'Hi', done: false })
+    await tick(4999)
+    expect(fake.historyCalls).toBe(1)
+    expect(fake.feeds.thread[0].cancel).not.toHaveBeenCalled()
+    fake.historyPayload = { events: [row('Hi there', { seq: 3 })] }
+    await tick(21)
+    await expect(turn).resolves.toMatchObject({ text: 'Hi there' })
+    expect(fake.historyCalls).toBe(3) // initial, idle rescue, final
+  })
+
+  it('excludes foreign envelopes, timestamp-only guesses and next-turn replies through final reconciliation', async () => {
+    const now = Date.now()
+    const unrelated = [
+      { event: 'message.user', session_id: 'other', message_id: 'usr_1' },
+      { event: 'message.assistant', message_id: 'recent', display_text: 'wrong', occurred_at_ms: now + 1 },
+      row('wrong', { session_id: 'other', payload: { session_id: 'sess_1' } }),
+      row('wrong', { session_id: 'sess_1', payload: { session_id: 'other' } }),
+      row('wrong', { user_message_id: 'other' })
+    ]
+    fake.historyPayload = { result: { session_id: 'foreign', events: [row('wrong')] } }
+    start()
+    await tick(2200)
+    expect(updates).toEqual([])
+    fake.historyPayload = { events: unrelated }
+    await tick(2000)
+    expect(updates).toEqual([])
+    fake.historyPayload = { events: [
+      { event: 'message.user', payload: { message_id: 'usr_1', session_id: 'sess_1' } },
+      row('right', { user_message_id: undefined }),
+      row('wrong', { message_id: 'foreign', session_id: 'other' }),
+      row('wrong', { message_id: 'mismatch', user_message_id: 'other' }),
+      { type: 'message.user', id: 'usr_2' },
+      { role: 'assistant', id: 'next', content: 'wrong' }
+    ] }
+    await tick(2600)
+    expect(updates.map((u) => u.text)).toEqual(['right'])
+    fake.historyPayload = { events: [
+      ...unrelated, { role: 'assistant', id: 'bot', content: 'known' }
+    ] }
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ assistantMessageIds: ['bot'], text: 'known' })
+    expect(updates.map((u) => u.text)).toEqual(['right', 'known'])
+  })
+
+  it('keeps tools, approvals and subagents blocking settlement across multiple thread bubbles', async () => {
+    start()
+    await tick()
+    const thread = fake.feeds.thread[0]
+    thread.push('message.user', { message_id: 'usr_1' })
+    thread.push('delta.tool_start', { ...own, tool_id: 'a', name: 'lookup' }, 1)
+    thread.push('task.status', { task_id: 'b', kind: 'approval', status: 'pending' }, 2)
+    thread.push('task.status', { task_id: 'c', kind: 'subagent', status: 'running' }, 3)
+    await tick(2300)
+    expect(fake.historyCalls).toBe(0)
+    thread.push('message.assistant', { ...own, text: 'one' }, 4)
+    thread.push('delta.tool_done', { ...own, tool_id: 'a', name: 'lookup' }, 5)
+    await tick(6000)
+    thread.push('task.status', { task_id: 'b', kind: 'approval', status: 'completed' }, 6)
+    await tick(6000)
+    expect(fake.historyCalls).toBe(0)
+    expect(thread.cancel).not.toHaveBeenCalled()
+    thread.push('task.status', { task_id: 'c', kind: 'subagent', status: 'completed' }, 7)
+    thread.push('message.assistant', { message_id: 'second', text: 'two' }, 8)
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'one\n\ntwo' })
+  })
+
+  it('disposes before retrying a stale session and never reopens for the new ACK', async () => {
+    const first = deferred<WireData>()
+    const retry = deferred<WireData>()
+    fake.plans.send.push({ ack: first.promise }, { ack: retry.promise })
+    start()
+    await tick()
+    const thread = fake.feeds.thread[0]
+    thread.push('message.assistant', { ...own, text: 'stale' })
+    first.reject(new MuseGatewayError('chat.stream: invalid session origin or lifecycle', 'http', 400))
+    await tick()
+    expect(thread.cancel).toHaveBeenCalledOnce()
+    expect(fake.feeds.send).toHaveLength(2)
+    expect(fake.feeds.send[1].params).not.toHaveProperty('session_id')
+    retry.resolve({ session_id: 'fresh', message_id: 'usr_1' })
+    await tick(2300)
+    expect(fake.historyCalls).toBe(0)
+    channel.emit('resumed')
+    thread.push('message.assistant', { ...own, text: 'stale' })
+    await tick()
+    expect(fake.feeds.thread).toHaveLength(1)
+    expect(updates).toEqual([])
+    fake.pushChatEvent('message.assistant', { ...own, session_id: 'fresh', text: 'new' })
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ sessionId: 'fresh', text: 'new' })
+  })
+
+  it('aborts a pending prepare without sending or cancelling upstream', async () => {
+    const opening = deferred<void>()
+    fake.plans.thread.push({ opening: opening.promise })
+    start()
+    await tick()
+    controller.abort(MUSE_STREAM_STOPPED)
+    await expect(turn).rejects.toMatchObject({ name: 'AbortError' })
+    opening.resolve()
+    await tick()
+    expect(fake.feeds.thread[0].cancel).toHaveBeenCalledOnce()
+    expect(fake.feeds.send).toHaveLength(0)
+    expect(fake.requests).toEqual([])
+  })
+
+  it.each(['stop', 'lost ownership', 'supersede', 'deadline'])('releases a pending history read on %s', async (reason) => {
+    const pending = deferred<unknown>()
+    fake.historyPayload = pending.promise
+    start({ canCancel: () => reason !== 'lost ownership' }, 3000)
+    await tick(2200)
+    expect(fake.historyCalls).toBe(1)
+    if (reason === 'deadline') await tick(800)
+    else controller.abort(reason === 'supersede' ? MUSE_STREAM_SUPERSEDED : MUSE_STREAM_STOPPED)
+    await expect(turn).rejects.toThrow(reason === 'deadline' ? /timed out/ : reason === 'supersede' ? /superseded/ : /stopped/)
+    expect(fake.requests.filter((r) => r.method === 'chat.cancel')).toEqual(
+      reason === 'stop' ? [{ method: 'chat.cancel', params: { session_id: 'sess_1' } }] : []
+    )
+    expect(fake.feeds.thread[0].cancel).toHaveBeenCalledOnce()
+    expect(fake.feeds.send[0].cancel).toHaveBeenCalledOnce()
+    pending.resolve({ events: [row('stale')] })
+    fake.feeds.thread[0].push('message.assistant', { ...own, text: 'stale' })
+    await tick(10_000)
+    expect(updates).toEqual([])
+    expect(fake.historyCalls).toBe(1)
+  })
+
+  it('reopens once on account recovery, ignores stale callbacks and yields polling to backfill', async () => {
+    const pending = deferred<unknown>()
+    const opening = deferred<void>()
+    fake.historyPayload = pending.promise
+    start()
+    await tick()
+    const old = fake.feeds.thread[0]
+    old.end(new Error('thread ended'))
+    await tick()
+    expect(fake.feeds.thread).toHaveLength(1)
+    fake.plans.thread.push({ opening: opening.promise })
+    fake.endChatSubscribe()
+    await tick(1)
+    channel.emit('resumed')
+    channel.emit('resumed')
+    await tick()
+    expect(fake.feeds.account).toHaveLength(2)
+    expect(fake.feeds.thread).toHaveLength(2)
+    opening.resolve()
+    await tick()
+    channel.emit('resumed')
+    old.push('message.assistant', { ...own, text: 'stale' })
+    // Reconnect uses node:timers/promises, independent of the reply timer.
+    await vi.waitFor(() => expect(fake.historyCalls).toBe(1), { timeout: 2000 })
+    await tick(4500)
+    expect(fake.historyCalls).toBe(1)
+    expect(fake.feeds.thread).toHaveLength(2)
+    expect(fake.feeds.send).toHaveLength(1)
+    expect(updates).toEqual([])
+    pending.resolve({ events: [row('backfilled')] })
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'backfilled' })
+    expect(fake.feeds.thread[1].cancel).toHaveBeenCalledOnce()
+    expect(fake.historyCalls).toBe(2)
+  })
+
+  it('handles a rejected thread done promise before ack without unhandled rejection and still backchecks', async () => {
+    const err = new Error('thread closed before ack')
+    const subscribe = fake.subscribe.bind(fake)
+    const cancel = vi.fn()
+    let threadAttempts = 0
+    vi.spyOn(fake, 'subscribe').mockImplementation(async (method, params, onEvent, signal, onDispatched) => {
+      if (method === 'chat.subscribe' && params['session_id']) {
+        threadAttempts += 1
+        return {
+          ack: Promise.reject(err),
+          done: Promise.reject(err),
+          cancel
+        }
+      }
+      return subscribe(method, params, onEvent, signal, onDispatched)
+    })
+    fake.historyPayload = { events: [row('recovered after thread error')] }
+    start()
+    await tick()
+    expect(threadAttempts).toBe(1)
+    expect(fake.feeds.send).toHaveLength(1)
+    await tick(2200)
+    await tick(20)
+    await expect(turn).resolves.toMatchObject({ text: 'recovered after thread error' })
+    expect(fake.historyCalls).toBeGreaterThanOrEqual(1)
+  })
+})
 
 describe('Muse turn ownership and deadline', () => {
   it.each(['connect', 'chat.subscribe', 'send ACK', 'send stream end'] as const)('applies the same deadline while waiting for %s', async (stage) => {
