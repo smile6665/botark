@@ -1089,6 +1089,14 @@ interface CandidateAccum {
   latestRaw: unknown[]
 }
 
+export function isRealGeminiWebCandidateId(value: string | undefined): value is string {
+  return Boolean(value && value.startsWith('rc_') && value !== 'rc_pending')
+}
+
+export function isRealGeminiWebResponseId(value: string | undefined): value is string {
+  return Boolean(value && value.startsWith('r_'))
+}
+
 /**
  * Reassembles streamed `StreamGenerate` (`hNvQHb`) frames across candidates.
  * Gemini Web emits cumulative candidate snapshots (and occasionally delta chunks);
@@ -1117,9 +1125,10 @@ export class GeminiWebStreamAccumulator {
         }
         if (candidate.conversationId) this.fallbackConversationId = candidate.conversationId
         if (candidate.responseId) this.fallbackResponseId = candidate.responseId
-        const upgradingAnon = Boolean(candidate.candidateId && this.primaryId === ANON_PRIMARY_CANDIDATE_KEY)
+        const upgradingAnon = Boolean(isRealGeminiWebCandidateId(candidate.candidateId) && this.primaryId === ANON_PRIMARY_CANDIDATE_KEY)
         const anon = upgradingAnon ? this.candidates.get(ANON_PRIMARY_CANDIDATE_KEY) : undefined
-        const key = candidate.candidateId || ANON_PRIMARY_CANDIDATE_KEY
+        const realCandId = isRealGeminiWebCandidateId(candidate.candidateId) ? candidate.candidateId : ''
+        const key = realCandId || ANON_PRIMARY_CANDIDATE_KEY
         const existing = this.candidates.get(key)
         const text = mergeStreamText(existing?.text ?? anon?.text ?? '', candidate.text)
         const media = existing?.media ?? anon?.media ?? new Map<string, MuseMediaPartView>()
@@ -1128,7 +1137,7 @@ export class GeminiWebStreamAccumulator {
         this.candidates.set(key, {
           conversationId: candidate.conversationId || existing?.conversationId || anon?.conversationId || this.fallbackConversationId,
           responseId: candidate.responseId || existing?.responseId || anon?.responseId || this.fallbackResponseId,
-          candidateId: key,
+          candidateId: realCandId,
           text,
           thought,
           media,
@@ -1154,11 +1163,11 @@ export class GeminiWebStreamAccumulator {
   snapshot(done: boolean): GeminiWebTurnSnapshot | null {
     const primary = (this.primaryId ? this.candidates.get(this.primaryId) : undefined) ?? this.candidates.values().next().value
     if (!primary && !this.fallbackConversationId) return null
-    const candidateId = primary?.candidateId || 'rc_pending'
+    const candidateId = isRealGeminiWebCandidateId(primary?.candidateId) ? primary.candidateId : ''
     const conversationId = primary?.conversationId || this.fallbackConversationId
     const responseId = primary?.responseId || this.fallbackResponseId
     const raw = primary?.latestRaw ?? []
-    const tools = primary ? collectToolsFromCandidate(raw, conversationId, candidateId, done) : []
+    const tools = primary ? collectToolsFromCandidate(raw, conversationId, candidateId || 'pending', done) : []
     return {
       conversationId,
       responseId,

@@ -27,8 +27,9 @@ interface PendingTurn {
   id: string
   conversationId: string
   acceptedAt?: number
+  acceptedSessionId?: string
   hasReply: boolean
-  onAccepted?: () => void
+  onAccepted?: (sessionId?: string) => void
   resolve: (outcome: TurnOutcome) => void
   reject: (error: AdapterError) => void
   cleanupAbort?: () => void
@@ -121,11 +122,29 @@ export class GeminiWebAdapter implements PlatformAdapter {
     if (!turn || event.messageId !== turn.id) return
 
     if (event.type === 'accepted') {
-      this.acceptTurn(turn)
+      this.acceptTurn(turn, event.sessionId)
       return
     }
 
     if (event.error) {
+      const replyId = event.replyId || `geminiweb_reply_${turn.id}`
+      const tools = mergeThoughtTools(replyId, event.thought, event.tools, true)
+      const hasContent = Boolean(event.text || tools?.length || event.media?.length || event.richWidgets?.length)
+      if (hasContent) {
+        turn.hasReply = true
+        this.acceptTurn(turn, event.sessionId)
+        this.emit({
+          type: 'message_delta',
+          sessionId: event.sessionId || turn.acceptedSessionId,
+          messageId: replyId,
+          conversationId: turn.conversationId,
+          accountId: event.accountId,
+          text: event.text,
+          tools,
+          media: event.media,
+          richWidgets: event.richWidgets
+        })
+      }
       const wasAccepted = turn.acceptedAt !== undefined
       const failure = this.sendError(event.error.status, event.error.message, wasAccepted, event.error.code)
       this.clearTurn(event.accountId, turn)
@@ -135,7 +154,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
       this.setStatus(event.accountId, statusAfterSendFailure(failure), failure.message)
       return
     }
-    this.acceptTurn(turn)
+    this.acceptTurn(turn, event.sessionId)
 
     const replyId = event.replyId || `geminiweb_reply_${turn.id}`
     const tools = mergeThoughtTools(replyId, event.thought, event.tools, event.done)
@@ -184,7 +203,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
         })
       }
       this.setStatus(event.accountId, 'online')
-      turn.resolve({ hasReply: turn.hasReply, sessionId: event.sessionId })
+      turn.resolve({ hasReply: turn.hasReply, sessionId: event.sessionId || turn.acceptedSessionId })
     }
   }
 
@@ -199,15 +218,19 @@ export class GeminiWebAdapter implements PlatformAdapter {
     })
   }
 
-  private acceptTurn(turn: PendingTurn): void {
+  private acceptTurn(turn: PendingTurn, sessionId?: string): void {
+    if (sessionId && !turn.acceptedSessionId) {
+      turn.acceptedSessionId = sessionId
+    }
     if (turn.acceptedAt !== undefined) return
     turn.acceptedAt = Date.now()
-    turn.onAccepted?.()
+    turn.onAccepted?.(turn.acceptedSessionId)
   }
 
   private sendError(status: number, message: string, accepted: boolean, code?: string): AdapterError {
     if (accepted) {
-      const err = new AdapterError('no-reply', message)
+      const msg = code === 'STREAM_INTERRUPTED' ? '回复中断，已保留收到的内容' : message
+      const err = new AdapterError('no-reply', msg)
       if (status === 499) err.name = 'AbortError'
       return err
     }
@@ -229,7 +252,9 @@ export class GeminiWebAdapter implements PlatformAdapter {
         ? 'Gemini 网页版等待回复超时，请重试。'
         : code === 'TRANSPORT_ABORTED'
           ? 'Gemini 网页版请求在收到回复前被中断，请检查网络或代理节点。'
-          : message
+          : code === 'STREAM_INTERRUPTED'
+            ? '回复中断，已保留收到的内容'
+            : message
     const err = new AdapterError(resolved, resolvedMessage)
     if (status === 499) err.name = 'AbortError'
     return err
@@ -433,7 +458,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
       return {
         messageId: id,
         acceptedAt: turn.acceptedAt ?? Date.now(),
-        sessionId: response.sessionId || outcome.sessionId,
+        sessionId: turn.acceptedSessionId || outcome.sessionId || response.sessionId,
         ...(outcome.hasReply ? {} : { noReply: true })
       }
     } catch (error) {

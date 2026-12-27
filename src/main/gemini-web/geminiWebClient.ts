@@ -62,6 +62,8 @@ import {
   geminiWebAppUrl,
   isAllowedGeminiWebMediaUrl,
   isAllowedGeminiWebUploadUrl,
+  isRealGeminiWebCandidateId,
+  isRealGeminiWebResponseId,
   mergeGeminiWebCookies,
   parseGeminiWebConversation,
   parseGeminiWebConversations,
@@ -1234,16 +1236,27 @@ export async function sendAndStreamGeminiWebMessage(
   const controller = new AbortController()
   const sessionId = params.sessionId?.trim() ? normalizeGeminiWebConversationId(params.sessionId) : ''
 
+  let runFinished = false
+  const emitTerminal = (event: Extract<GeminiWebTurnEvent, { type: 'stream' }>): boolean => {
+    if (runFinished) return false
+    runFinished = true
+    if (activeRuns.get(accountId) === run) activeRuns.delete(accountId)
+    params.onEvent(event)
+    return true
+  }
+
   const run: ActiveRun = {
     controller,
     sessionId: sessionId || undefined,
-    cancel: () => params.onEvent({
-      type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
-      text: '', done: true, error: { status: 499, message: 'Gemini Web turn cancelled' }
-    })
+    cancel: () => {
+      emitTerminal({
+        type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
+        text: '', done: true, error: { status: 499, code: 'ABORTED', message: 'Gemini Web turn cancelled' }
+      })
+    }
   }
   activeRuns.set(accountId, run)
-  const ownsRun = () => activeRuns.get(accountId) === run && !controller.signal.aborted
+  const ownsRun = () => activeRuns.get(accountId) === run && !controller.signal.aborted && !runFinished
   const onEvent: SendGeminiWebMessageParams['onEvent'] = (event) => {
     if (ownsRun()) params.onEvent(event)
   }
@@ -1498,9 +1511,10 @@ export async function sendAndStreamGeminiWebMessage(
       startedAtMs,
       timings,
       streamState,
-      onEvent
+      onEvent,
+      emitTerminal
     }).catch((error: unknown) => {
-      if (!ownsRun()) return
+      if (runFinished) return
       const errCode = error instanceof GeminiWebRpcError
         ? error.code
         : error instanceof Error && error.name === 'TimeoutError'
@@ -1532,7 +1546,7 @@ export async function sendAndStreamGeminiWebMessage(
         frameLengthUnit: streamState.frameLengthUnit,
         ...timings
       })
-      onEvent({
+      emitTerminal({
         type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
         text: '', done: true, error: { status, message, ...(errCode ? { code: errCode } : {}) }
       })
@@ -1569,6 +1583,54 @@ interface GeminiWebStreamState {
   frameLengthUnit?: 'utf16-chars' | 'utf8-bytes'
 }
 
+type StreamTurnEvent = Extract<GeminiWebTurnEvent, { type: 'stream' }>
+
+interface DisplaySnapshot {
+  sessionId: string
+  replyId: string
+  text: string
+  thought?: string
+  tools?: StreamTurnEvent['tools']
+  media?: StreamTurnEvent['media']
+  richWidgets?: StreamTurnEvent['richWidgets']
+  source: 'stream' | 'history'
+}
+
+function hasDisplayContent(snap: {
+  text?: string
+  thought?: string
+  tools?: unknown[]
+  media?: unknown[]
+  richWidgets?: unknown[]
+} | null | undefined): boolean {
+  return Boolean(
+    snap && (
+      snap.text ||
+      snap.thought ||
+      (snap.tools && snap.tools.length > 0) ||
+      (snap.media && snap.media.length > 0) ||
+      (snap.richWidgets && snap.richWidgets.length > 0)
+    )
+  )
+}
+
+function mergeMediaDedup(
+  existing: StreamTurnEvent['media'],
+  incoming: StreamTurnEvent['media']
+): StreamTurnEvent['media'] {
+  if (!existing?.length) return incoming?.length ? incoming : undefined
+  if (!incoming?.length) return existing
+  const seen = new Set(existing.map((m) => m.path || m.name))
+  const out = [...existing]
+  for (const item of incoming) {
+    const key = item.path || item.name
+    if (key && seen.has(key)) continue
+    if (key) seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
 async function consumeGeminiWebStream(opts: {
   accountId: string
   conversationId: string
@@ -1585,6 +1647,7 @@ async function consumeGeminiWebStream(opts: {
   timings?: GeminiWebStreamTimings
   streamState?: GeminiWebStreamState
   onEvent: (event: GeminiWebTurnEvent) => void
+  emitTerminal?: (event: StreamTurnEvent) => boolean
 }): Promise<void> {
   const { accountId, conversationId, messageId, body, run, signal, onEvent } = opts
   const runGeneration = opts.runGeneration ?? getAccountGeneration(accountId)
@@ -1602,8 +1665,7 @@ async function consumeGeminiWebStream(opts: {
   const overallSignal = AbortSignal.any([streamSignal, overallController.signal])
 
   let accepted = false
-  let lastText = ''
-  let lastHasMedia = false
+  let lastDisplay: DisplaySnapshot | null = null
   let lastResponseId = ''
   let lastCandidateId = ''
   let lastMetaSig = ''
@@ -1613,6 +1675,47 @@ async function consumeGeminiWebStream(opts: {
   let streamFinished = false
   let stallTimer: ReturnType<typeof setTimeout> | undefined
   let stallCheckInFlight = false
+  let localTerminated = false
+
+  const finishOnce = (
+    event: StreamTurnEvent,
+    diag?: { phase: 'stream' | 'history-recovery' | 'first-frame'; outcome: GeminiWebAuthOutcome; httpStatus: number; errorCode?: string; userCancelled?: boolean }
+  ): boolean => {
+    if (localTerminated) return false
+    localTerminated = true
+    streamFinished = true
+    clearStallCheck()
+    clearTimeout(overallTimer)
+    const sent = opts.emitTerminal ? opts.emitTerminal(event) : (onEvent(event), true)
+    if (sent && diag) {
+      timings.totalMs = Date.now() - startedAtMs
+      logGeminiWebStreamDiagnostic({
+        phase: diag.phase,
+        outcome: diag.outcome,
+        httpStatus: diag.httpStatus,
+        errorCode: diag.errorCode,
+        elapsedMs: timings.totalMs,
+        headersReceived: true,
+        firstFrameReceived: streamState.firstFrameReceived,
+        accepted: streamState.accepted,
+        connectTimedOut: false,
+        userCancelled: Boolean(diag.userCancelled),
+        stallChecks: streamState.stallChecks,
+        frameLengthUnit: streamState.frameLengthUnit,
+        ...timings
+      })
+    }
+    return sent
+  }
+
+  const ensureReplyId = (candidateId?: string): string => {
+    if (!replyId) {
+      replyId = isRealGeminiWebCandidateId(candidateId)
+        ? `geminiweb_${candidateId}`
+        : `geminiweb_reply_${messageId}`
+    }
+    return replyId
+  }
 
   const clearStallCheck = () => {
     if (stallTimer !== undefined) {
@@ -1625,6 +1728,7 @@ async function consumeGeminiWebStream(opts: {
     clearStallCheck()
     if (
       streamFinished ||
+      localTerminated ||
       overallSignal.aborted ||
       !accepted ||
       !run.sessionId ||
@@ -1638,6 +1742,7 @@ async function consumeGeminiWebStream(opts: {
       stallTimer = undefined
       if (
         streamFinished ||
+        localTerminated ||
         overallSignal.aborted ||
         !accepted ||
         !run.sessionId ||
@@ -1667,26 +1772,45 @@ async function consumeGeminiWebStream(opts: {
           maxAttempts: 1
         }
       ).then((recovered) => {
-        if (streamFinished || overallSignal.aborted || getAccountGeneration(accountId) !== runGeneration) return
-        if (recovered) {
-          const hasMoreText = recovered.text.length > lastText.length
-          const hasNewMedia = Boolean(recovered.media?.length) && !lastHasMedia
-          if (hasMoreText || hasNewMedia) {
-            if (!replyId && recovered.replyId) replyId = recovered.replyId
-            if (hasMoreText) lastText = recovered.text
-            if (hasNewMedia) lastHasMedia = true
-            const now = Date.now()
-            if (recovered.text && timings.firstTextMs === undefined) timings.firstTextMs = now - startedAtMs
-            if (timings.streamEmitMs === undefined) timings.streamEmitMs = now - startedAtMs
-            // Monotonic incremental catch-up only: keep the live stream open until a real terminal state.
-            onEvent({
-              ...recovered,
-              replyId: replyId || recovered.replyId,
-              text: lastText,
-              done: false
-            })
-          }
+        if (streamFinished || localTerminated || overallSignal.aborted || getAccountGeneration(accountId) !== runGeneration) return
+        if (!recovered) return
+        const currentText = lastDisplay?.text ?? ''
+        const isStrictExtension = recovered.text.length > currentText.length && recovered.text.startsWith(currentText)
+        const mergedMedia = mergeMediaDedup(lastDisplay?.media, recovered.media)
+        const hasNewMedia = (mergedMedia?.length ?? 0) > (lastDisplay?.media?.length ?? 0)
+        if (!isStrictExtension && !hasNewMedia) return
+
+        const activeReplyId = ensureReplyId()
+        const nextText = isStrictExtension ? recovered.text : currentText
+        const nextDisplay: DisplaySnapshot = {
+          sessionId: recovered.sessionId || run.sessionId || opts.initialSessionId,
+          replyId: activeReplyId,
+          text: nextText,
+          thought: lastDisplay?.thought ?? recovered.thought,
+          tools: lastDisplay?.tools?.length ? lastDisplay.tools : recovered.tools,
+          media: mergedMedia,
+          richWidgets: lastDisplay?.richWidgets?.length ? lastDisplay.richWidgets : recovered.richWidgets,
+          source: lastDisplay?.source === 'stream' && !isStrictExtension ? 'stream' : 'history'
         }
+        lastDisplay = nextDisplay
+        const now = Date.now()
+        if (nextText && timings.firstTextMs === undefined) timings.firstTextMs = now - startedAtMs
+        if (timings.streamEmitMs === undefined) timings.streamEmitMs = now - startedAtMs
+        // Monotonic incremental catch-up only: keep the live stream open until a real terminal state.
+        onEvent({
+          type: 'stream',
+          accountId,
+          conversationId,
+          sessionId: nextDisplay.sessionId,
+          messageId,
+          replyId: activeReplyId,
+          text: nextDisplay.text,
+          done: false,
+          thought: nextDisplay.thought,
+          tools: nextDisplay.tools,
+          media: nextDisplay.media,
+          richWidgets: nextDisplay.richWidgets
+        })
       }).catch(() => undefined).finally(() => {
         stallCheckInFlight = false
         scheduleStallCheck()
@@ -1737,59 +1861,144 @@ async function consumeGeminiWebStream(opts: {
 
   const publish = (done: boolean) => {
     const snap = accumulator.snapshot(done)
-    if (!snap) return
-    if (snap.conversationId) markAccepted(snap.conversationId)
-    if (snap.responseId && snap.responseId !== opts.preSendCursor?.responseId) {
-      lastResponseId = snap.responseId
+    if (snap) {
+      if (snap.conversationId) markAccepted(snap.conversationId)
+      if (isRealGeminiWebResponseId(snap.responseId) && snap.responseId !== opts.preSendCursor?.responseId) {
+        lastResponseId = snap.responseId
+      }
+      if (isRealGeminiWebCandidateId(snap.candidateId) && snap.candidateId !== opts.preSendCursor?.candidateId) {
+        lastCandidateId = snap.candidateId
+      }
     }
-    if (snap.candidateId.startsWith('rc_') && snap.candidateId !== opts.preSendCursor?.candidateId) {
-      lastCandidateId = snap.candidateId
+
+    const streamHasContent = hasDisplayContent(snap)
+    if (!done && !streamHasContent) return
+
+    if (done) {
+      if (!lastDisplay && !streamHasContent) return
+      const activeReplyId = ensureReplyId(snap?.candidateId)
+      const currentText = lastDisplay?.text ?? ''
+      const effectiveText = snap && snap.text.length >= currentText.length ? snap.text : currentText
+      const mergedMedia = mergeMediaDedup(lastDisplay?.media, snap?.media)
+      const finalTools = snap?.tools.length ? snap.tools : lastDisplay?.tools
+      const finalThought = snap?.thought ?? lastDisplay?.thought
+      const finalWidgets = snap?.richWidgets.length ? snap.richWidgets : lastDisplay?.richWidgets
+      const finalSessionId = snap?.conversationId || lastDisplay?.sessionId || run.sessionId || opts.initialSessionId
+      const isStreamBacked = lastDisplay?.source === 'stream' || streamHasContent
+      const finalDisplay: DisplaySnapshot = {
+        sessionId: finalSessionId,
+        replyId: activeReplyId,
+        text: effectiveText,
+        thought: finalThought,
+        tools: finalTools?.length ? finalTools : undefined,
+        media: mergedMedia,
+        richWidgets: finalWidgets?.length ? finalWidgets : undefined,
+        source: isStreamBacked ? 'stream' : 'history'
+      }
+      lastDisplay = finalDisplay
+
+      if (
+        isStreamBacked &&
+        finalSessionId &&
+        isRealGeminiWebResponseId(lastResponseId) &&
+        isRealGeminiWebCandidateId(lastCandidateId)
+      ) {
+        setSessionCursor(
+          accountId,
+          finalSessionId,
+          {
+            conversationId: finalSessionId,
+            responseId: lastResponseId,
+            candidateId: lastCandidateId
+          },
+          { expectedGeneration: runGeneration }
+        )
+      }
+
+      if (!isStreamBacked) {
+        finishOnce({
+          type: 'stream',
+          accountId,
+          conversationId,
+          sessionId: finalDisplay.sessionId,
+          messageId,
+          replyId: activeReplyId,
+          text: finalDisplay.text,
+          done: true,
+          thought: finalDisplay.thought,
+          tools: finalDisplay.tools,
+          media: finalDisplay.media,
+          richWidgets: finalDisplay.richWidgets,
+          error: { status: 502, code: 'STREAM_INTERRUPTED', message: '回复中断，已保留收到的内容' }
+        }, {
+          phase: 'history-recovery',
+          outcome: 'network',
+          httpStatus: 502,
+          errorCode: 'STREAM_INTERRUPTED'
+        })
+        return
+      }
+
+      finishOnce({
+        type: 'stream',
+        accountId,
+        conversationId,
+        sessionId: finalDisplay.sessionId,
+        messageId,
+        replyId: activeReplyId,
+        text: finalDisplay.text,
+        done: true,
+        thought: finalDisplay.thought,
+        tools: finalDisplay.tools,
+        media: finalDisplay.media,
+        richWidgets: finalDisplay.richWidgets
+      }, {
+        phase: 'stream',
+        outcome: 'ok',
+        httpStatus: 200
+      })
+      return
     }
-    if (!replyId) {
-      replyId = snap.candidateId.startsWith('rc_') ? `geminiweb_${snap.candidateId}` : `geminiweb_reply_${messageId}`
-    }
-    const effectiveText = snap.text.length >= lastText.length ? snap.text : lastText
-    const hasMedia = snap.media.length > 0 || lastHasMedia
-    const metaSig = JSON.stringify([snap.thought, snap.tools, snap.media])
-    if (!done && effectiveText === lastText && metaSig === lastMetaSig) return
-    const textChanged = effectiveText.length > lastText.length
+
+    const activeReplyId = ensureReplyId(snap!.candidateId)
+    const currentText = lastDisplay?.text ?? ''
+    const effectiveText = snap!.text.length >= currentText.length ? snap!.text : currentText
+    const mergedMedia = mergeMediaDedup(lastDisplay?.media, snap!.media)
+    const metaSig = JSON.stringify([snap!.thought, snap!.tools, mergedMedia])
+    if (effectiveText === currentText && metaSig === lastMetaSig) return
+    const textChanged = effectiveText.length > currentText.length
     const metaChanged = metaSig !== lastMetaSig
     const now = Date.now()
     if (effectiveText && timings.firstTextMs === undefined) timings.firstTextMs = now - startedAtMs
-    if ((effectiveText || snap.media.length > 0 || snap.tools.length > 0) && timings.streamEmitMs === undefined) {
-      timings.streamEmitMs = now - startedAtMs
-    }
-    if (textChanged || done) lastText = effectiveText
-    if (hasMedia) lastHasMedia = true
+    if (timings.streamEmitMs === undefined) timings.streamEmitMs = now - startedAtMs
     lastMetaSig = metaSig
-    if (!done && (textChanged || metaChanged)) {
-      scheduleStallCheck()
+    const nextDisplay: DisplaySnapshot = {
+      sessionId: snap!.conversationId || run.sessionId || opts.initialSessionId,
+      replyId: activeReplyId,
+      text: effectiveText,
+      thought: snap!.thought ?? lastDisplay?.thought,
+      tools: snap!.tools.length > 0 ? snap!.tools : lastDisplay?.tools,
+      media: mergedMedia,
+      richWidgets: snap!.richWidgets.length > 0 ? snap!.richWidgets : lastDisplay?.richWidgets,
+      source: 'stream'
     }
-    if (done && snap.conversationId && snap.candidateId.startsWith('rc_')) {
-      setSessionCursor(
-        accountId,
-        snap.conversationId,
-        {
-          conversationId: snap.conversationId,
-          responseId: snap.responseId,
-          candidateId: snap.candidateId
-        },
-        { expectedGeneration: runGeneration }
-      )
+    lastDisplay = nextDisplay
+    if (textChanged || metaChanged) {
+      scheduleStallCheck()
     }
     onEvent({
       type: 'stream',
       accountId,
       conversationId,
-      sessionId: snap.conversationId || run.sessionId || opts.initialSessionId,
+      sessionId: nextDisplay.sessionId,
       messageId,
-      replyId,
-      text: effectiveText,
-      done,
-      thought: snap.thought,
-      tools: snap.tools.length > 0 ? snap.tools : undefined,
-      media: snap.media.length > 0 ? snap.media : undefined,
-      richWidgets: snap.richWidgets.length > 0 ? snap.richWidgets : undefined
+      replyId: activeReplyId,
+      text: nextDisplay.text,
+      done: false,
+      thought: nextDisplay.thought,
+      tools: nextDisplay.tools,
+      media: nextDisplay.media,
+      richWidgets: nextDisplay.richWidgets
     })
   }
 
@@ -1843,12 +2052,9 @@ async function consumeGeminiWebStream(opts: {
     streamFinished = true
     clearStallCheck()
     const finalSnap = accumulator.snapshot(true)
-    const hasFinalContent = Boolean(
-      (finalSnap && (finalSnap.text || finalSnap.media.length > 0 || finalSnap.tools.length > 0)) ||
-      lastText ||
-      lastHasMedia
-    )
-    if (!hasFinalContent) {
+    const streamHasFinal = hasDisplayContent(finalSnap)
+    const hasAnyContent = Boolean(streamHasFinal || hasDisplayContent(lastDisplay))
+    if (!hasAnyContent) {
       recoveryAttempted = true
       const recovered = await recoverGeminiWebReplyFromHistory(
         accountId,
@@ -1868,55 +2074,51 @@ async function consumeGeminiWebStream(opts: {
       )
       if (recovered) {
         markAccepted(run.sessionId || '')
-        timings.totalMs = Date.now() - startedAtMs
-        logGeminiWebStreamDiagnostic({
+        const activeReplyId = ensureReplyId()
+        finishOnce({
+          ...recovered,
+          replyId: activeReplyId,
+          done: true,
+          error: { status: 502, code: 'STREAM_INTERRUPTED', message: '回复中断，已保留收到的内容' }
+        }, {
           phase: 'history-recovery',
-          outcome: 'ok',
-          httpStatus: 200,
-          elapsedMs: timings.totalMs,
-          headersReceived: true,
-          firstFrameReceived: streamState.firstFrameReceived,
-          accepted: true,
-          connectTimedOut: false,
-          userCancelled: false,
-          stallChecks: streamState.stallChecks,
-          frameLengthUnit: streamState.frameLengthUnit,
-          ...timings
-        })
-        onEvent(recovered)
-        return
-      }
-      if (!finalSnap || (!finalSnap.conversationId && !finalSnap.text && !finalSnap.media.length && !finalSnap.tools.length)) {
-        const emptyError = new GeminiWebRpcError(502, 'Gemini Web returned no StreamGenerate payload')
-        if (!accepted) throw emptyError
-        onEvent({
-          type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
-          text: '', done: true, error: { status: emptyError.status, message: emptyError.message }
+          outcome: 'network',
+          httpStatus: 502,
+          errorCode: 'STREAM_INTERRUPTED'
         })
         return
       }
+      const emptyError = new GeminiWebRpcError(502, 'Gemini Web returned no StreamGenerate payload')
+      if (!accepted) throw emptyError
+      finishOnce({
+        type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
+        text: '', done: true, error: { status: emptyError.status, message: emptyError.message }
+      }, {
+        phase: 'first-frame',
+        outcome: 'network',
+        httpStatus: emptyError.status
+      })
+      return
     }
     markAccepted(run.sessionId || '')
     publish(true)
-    timings.totalMs = Date.now() - startedAtMs
-    logGeminiWebStreamDiagnostic({
-      phase: 'stream',
-      outcome: 'ok',
-      httpStatus: 200,
-      elapsedMs: timings.totalMs,
-      headersReceived: true,
-      firstFrameReceived: streamState.firstFrameReceived,
-      accepted: true,
-      connectTimedOut: false,
-      userCancelled: false,
-      stallChecks: streamState.stallChecks,
-      frameLengthUnit: streamState.frameLengthUnit,
-      ...timings
-    })
   } catch (error) {
     streamFinished = true
     clearStallCheck()
-    if (signal.aborted) throw error
+    if (signal.aborted) {
+      finishOnce({
+        type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
+        text: lastDisplay?.text ?? '', replyId: lastDisplay?.replyId,
+        done: true, error: { status: 499, code: 'ABORTED', message: 'Gemini Web turn cancelled' }
+      }, {
+        phase: streamState.firstFrameReceived ? 'stream' : 'first-frame',
+        outcome: 'error',
+        httpStatus: 499,
+        errorCode: 'ABORTED',
+        userCancelled: true
+      })
+      return
+    }
     if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
       throw error
     }
@@ -1938,24 +2140,49 @@ async function consumeGeminiWebStream(opts: {
         }
       ).catch(() => null)
       if (recovered) {
-        timings.totalMs = Date.now() - startedAtMs
-        logGeminiWebStreamDiagnostic({
+        const activeReplyId = ensureReplyId()
+        const currentText = lastDisplay?.text ?? ''
+        const useRecoveredText = recovered.text.length >= currentText.length && recovered.text.startsWith(currentText)
+        finishOnce({
+          ...recovered,
+          replyId: activeReplyId,
+          text: useRecoveredText ? recovered.text : currentText,
+          media: mergeMediaDedup(lastDisplay?.media, recovered.media),
+          thought: lastDisplay?.thought ?? recovered.thought,
+          tools: lastDisplay?.tools?.length ? lastDisplay.tools : recovered.tools,
+          done: true,
+          error: { status: 502, code: 'STREAM_INTERRUPTED', message: '回复中断，已保留收到的内容' }
+        }, {
           phase: 'history-recovery',
-          outcome: 'ok',
-          httpStatus: 200,
-          elapsedMs: timings.totalMs,
-          headersReceived: true,
-          firstFrameReceived: streamState.firstFrameReceived,
-          accepted: true,
-          connectTimedOut: false,
-          userCancelled: false,
-          stallChecks: streamState.stallChecks,
-          frameLengthUnit: streamState.frameLengthUnit,
-          ...timings
+          outcome: 'network',
+          httpStatus: 502,
+          errorCode: 'STREAM_INTERRUPTED'
         })
-        onEvent(recovered)
         return
       }
+    }
+    if (lastDisplay && hasDisplayContent(lastDisplay)) {
+      finishOnce({
+        type: 'stream',
+        accountId,
+        conversationId,
+        sessionId: lastDisplay.sessionId,
+        messageId,
+        replyId: lastDisplay.replyId,
+        text: lastDisplay.text,
+        thought: lastDisplay.thought,
+        tools: lastDisplay.tools,
+        media: lastDisplay.media,
+        richWidgets: lastDisplay.richWidgets,
+        done: true,
+        error: { status: 502, code: 'STREAM_INTERRUPTED', message: '回复中断，已保留收到的内容' }
+      }, {
+        phase: 'stream',
+        outcome: 'network',
+        httpStatus: 502,
+        errorCode: 'STREAM_INTERRUPTED'
+      })
+      return
     }
     throw error
   } finally {

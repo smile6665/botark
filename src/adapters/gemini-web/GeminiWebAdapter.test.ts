@@ -361,4 +361,33 @@ describe('GeminiWebAdapter', () => {
     await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Hi' }))
       .rejects.toMatchObject({ code: expectedCode, message: expect.stringContaining(textPart) })
   })
+
+  it('preserves received content via message_delta and exits busy on STREAM_INTERRUPTED error', async () => {
+    const adapter = new GeminiWebAdapter()
+    const events: AdapterEvent[] = []
+    adapter.subscribe((e) => events.push(e))
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({
+          type: 'stream',
+          accountId: req.accountId,
+          conversationId: req.conversationId,
+          sessionId: 'c_int_1',
+          messageId: req.clientMessageId!,
+          replyId: 'geminiweb_reply_int',
+          text: 'Preserved answer',
+          done: true,
+          error: { status: 502, code: 'STREAM_INTERRUPTED', message: 'raw interrupted' }
+        } as GeminiWebMainEvent)
+      })
+      return { ok: true as const, sessionId: 'c_int_1', messageId: req.clientMessageId! }
+    })
+
+    const onAccepted = vi.fn()
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Hi', onAccepted }))
+      .rejects.toMatchObject({ code: 'no-reply', message: '回复中断，已保留收到的内容' })
+    expect(onAccepted).toHaveBeenCalledWith('c_int_1')
+    expect(events.some((e) => e.type === 'message_delta' && e.messageId === 'geminiweb_reply_int' && e.text === 'Preserved answer')).toBe(true)
+    expect(adapter.getStatus('a')).toBe('online')
+  })
 })

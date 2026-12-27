@@ -356,7 +356,10 @@ describe('Gemini Web StreamGenerate turns', () => {
     await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
     const last = events.filter((e) => e.type === 'stream').at(-1)
     expect(last).toMatchObject({ done: true, text: 'Recovered reply', sessionId: 'c_rec1234567890' })
-    expect(last && 'error' in last ? last.error : undefined).toBeUndefined()
+    expect(last && 'error' in last ? last.error : undefined).toMatchObject({
+      status: 502,
+      code: 'STREAM_INTERRUPTED'
+    })
   })
 
   it('reuses the streamed rc_ replyId when history recovery finishes an interrupted rc_ chunk', async () => {
@@ -1398,6 +1401,92 @@ describe('Gemini Web attachment uploads', () => {
     await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
     const last = events.filter((e) => e.type === 'stream').at(-1)
     expect(last).toMatchObject({ done: true, text: 'A red square.', sessionId: 'c_imgrec12345678' })
-    expect(last && 'error' in last ? last.error : undefined).toBeUndefined()
+    expect(last && 'error' in last ? last.error : undefined).toMatchObject({
+      status: 502,
+      code: 'STREAM_INTERRUPTED'
+    })
+  })
+
+  it('emits exactly one STREAM_INTERRUPTED terminal event when wrb.fr [] gets history Answer at 12s then EOF at 12.5s', async () => {
+    vi.useFakeTimers()
+    try {
+      const preConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_0", ["Q0"], null, [1700000000, 0]], [["rc_0", ["A0"], null, [1700000001, 0]]]]]]});</script></html>`
+      const updatedConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [
+          [["r_0", ["Q0"], null, [1700000000, 0]], [["rc_0", ["A0"], null, [1700000001, 0]]]],
+          [["r_1", ["Q1"], null, [1700000010, 0]], [["rc_1", ["Answer"], null, [1700000012, 0]]]]
+        ]]});</script></html>`
+      fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/eof1234567890`))
+      await fetchGeminiWebConversation('acct', 'c_eof1234567890')
+      fetchRpc.mockClear()
+
+      let controllerRef!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controllerRef = controller }
+      })
+      fetchRpc.mockImplementation((url) => {
+        if (url.endsWith('/app')) return Promise.resolve(htmlResponse(APP_HTML))
+        if (url.includes('/StreamGenerate')) return Promise.resolve(new Response(body, { status: 200 }))
+        return Promise.resolve(htmlResponse(updatedConvHtml, `${GEMINI_WEB_ORIGIN}/app/eof1234567890`))
+      })
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        sessionId: 'c_eof1234567890',
+        clientMessageId: 'msg-eof-hang',
+        text: 'Q1',
+        onEvent: (e) => events.push(e)
+      })
+      // Inner empty wrb.fr [] payload -> accumulator.snapshot() is null.
+      controllerRef.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [])))
+      await vi.advanceTimersByTimeAsync(12_100)
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === 'Answer' && !e.done)).toBe(true))
+
+      await vi.advanceTimersByTimeAsync(400)
+      controllerRef.close()
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+      const terminals = events.filter((e) => e.type === 'stream' && e.done)
+      expect(terminals).toHaveLength(1)
+      expect(terminals[0]).toMatchObject({
+        done: true,
+        text: 'Answer',
+        error: { status: 502, code: 'STREAM_INTERRUPTED' }
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('never emits geminiweb_rc_pending across consecutive turns that start with [[sid, r_N]] metadata frames', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [['c_meta123456789', 'r_1']]),
+      wrb('hNvQHb', [[[['c_meta123456789', 'r_1', 'rc_1']], ['First reply']]])
+    ]))
+    const events1: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', clientMessageId: 'm1', text: 'Q1', onEvent: (e) => events1.push(e)
+    })
+    await vi.waitFor(() => expect(events1.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [['c_meta123456789', 'r_2']]),
+      wrb('hNvQHb', [[[['c_meta123456789', 'r_2', 'rc_2']], ['Second reply']]])
+    ]))
+    const events2: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_meta123456789', clientMessageId: 'm2', text: 'Q2', onEvent: (e) => events2.push(e)
+    })
+    await vi.waitFor(() => expect(events2.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    const ids1 = new Set(events1.filter((e) => e.type === 'stream').map((e) => e.replyId))
+    const ids2 = new Set(events2.filter((e) => e.type === 'stream').map((e) => e.replyId))
+    expect([...ids1]).toEqual(['geminiweb_rc_1'])
+    expect([...ids2]).toEqual(['geminiweb_rc_2'])
+    expect([...ids1, ...ids2]).not.toContain('geminiweb_rc_pending')
   })
 })
