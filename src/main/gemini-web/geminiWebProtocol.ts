@@ -123,7 +123,7 @@ export interface GeminiWebTurnSnapshot {
 }
 
 export type GeminiWebTurnEvent = import('@shared/ipc').GeminiWebMainEvent & {
-  error?: { status: number; message: string }
+  error?: { status: number; message: string; code?: string }
 }
 
 function matchesHostSuffix(hostname: string, domain: string): boolean {
@@ -641,10 +641,45 @@ const LENGTH_LINE_RE = /^[ \t]*(\d{1,9})[ \t]*\r?\n/
 const PARTIAL_LENGTH_LINE_RE = /^[ \t]*\d{0,9}[ \t]*\r?$/
 const MAX_HEADER_BUFFER_CHARS = 64
 
+function utf16IndexForUtf8Bytes(
+  str: string,
+  start: number,
+  targetBytes: number
+): { index: number; byteCount: number } {
+  let byteCount = 0
+  let i = start
+  while (i < str.length && byteCount < targetBytes) {
+    const cp = str.codePointAt(i)!
+    if (cp <= 0x7f) {
+      byteCount += 1
+      i += 1
+    } else if (cp <= 0x7ff) {
+      byteCount += 2
+      i += 1
+    } else if (cp <= 0xffff) {
+      byteCount += 3
+      i += 1
+    } else {
+      byteCount += 4
+      i += 2
+    }
+  }
+  return { index: i, byteCount }
+}
+
+function tryParseJson(raw: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(raw) }
+  } catch {
+    return { ok: false }
+  }
+}
+
 export class GeminiWebBatchexecuteParser {
   private buffer = ''
   private strippedXssi = false
   private sawFrame = false
+  private lastLengthUnit?: 'utf16-chars' | 'utf8-bytes'
 
   constructor(private readonly maxFrameChars = 8 * 1024 * 1024) {}
 
@@ -676,34 +711,68 @@ export class GeminiWebBatchexecuteParser {
       const len = Number(m[1])
       if (len > this.maxFrameChars) throw new Error('Gemini Web batchexecute frame exceeds its size limit')
       const bodyStart = m[0].length
-      if (this.buffer.length - bodyStart < len) break
+      const availChars = this.buffer.length - bodyStart
+
+      if (availChars < len) {
+        // UTF-8 byte-counted frames with multi-byte chars (e.g. CJK/emoji) can be complete
+        // even when availChars < len. Each UTF-16 code unit encodes to at most 3 UTF-8 bytes.
+        if (availChars * 3 < len) break
+        const { index, byteCount } = utf16IndexForUtf8Bytes(this.buffer, bodyStart, len)
+        if (byteCount !== len) break
+        const utf8Candidate = this.buffer.slice(bodyStart, index)
+        const parsedUtf8 = tryParseJson(utf8Candidate)
+        if (!parsedUtf8.ok || !Array.isArray(parsedUtf8.value)) break
+        this.buffer = this.buffer.slice(index)
+        this.sawFrame = true
+        this.lastLengthUnit = 'utf8-bytes'
+        this.processParsedFrame(parsedUtf8.value, events)
+        continue
+      }
+
       const rawFrame = this.buffer.slice(bodyStart, bodyStart + len)
-      this.buffer = this.buffer.slice(bodyStart + len)
-      this.sawFrame = true
-      this.decodeFrame(rawFrame, events)
+      const parsedChar = tryParseJson(rawFrame)
+      if (parsedChar.ok) {
+        this.buffer = this.buffer.slice(bodyStart + len)
+        this.sawFrame = true
+        this.lastLengthUnit = 'utf16-chars'
+        this.processParsedFrame(parsedChar.value, events)
+        continue
+      }
+
+      // Some servers/proxies count UTF-8 bytes instead of UTF-16 code units.
+      const { index: byteEnd, byteCount } = utf16IndexForUtf8Bytes(this.buffer, bodyStart, len)
+      if (byteCount === len) {
+        const utf8Frame = this.buffer.slice(bodyStart, byteEnd)
+        const parsedUtf8 = tryParseJson(utf8Frame)
+        if (parsedUtf8.ok) {
+          this.buffer = this.buffer.slice(byteEnd)
+          this.sawFrame = true
+          this.lastLengthUnit = 'utf8-bytes'
+          this.processParsedFrame(parsedUtf8.value, events)
+          continue
+        }
+      }
+
+      // Fallback: recover up to the line end if length still misaligned.
+      const lineEnd = rawFrame.indexOf('\n')
+      if (lineEnd > 0) {
+        const recovered = rawFrame.slice(0, lineEnd)
+        const parsedLine = tryParseJson(recovered)
+        if (parsedLine.ok) {
+          this.buffer = rawFrame.slice(lineEnd + 1) + this.buffer.slice(bodyStart + len)
+          this.sawFrame = true
+          this.lastLengthUnit = 'utf8-bytes'
+          this.processParsedFrame(parsedLine.value, events)
+          continue
+        }
+      }
+
+      throw new Error('Invalid JSON in Gemini Web batchexecute frame')
     }
     return events
   }
 
-  private decodeFrame(rawFrame: string, events: BatchexecuteEvent[]): void {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(rawFrame)
-    } catch {
-      // Some proxies count UTF-8 bytes instead of UTF-16 code units; recover up to the line end.
-      const lineEnd = rawFrame.indexOf('\n')
-      if (lineEnd > 0) {
-        const recovered = rawFrame.slice(0, lineEnd)
-        this.buffer = rawFrame.slice(lineEnd + 1) + this.buffer
-        try {
-          parsed = JSON.parse(recovered)
-        } catch {
-          throw new Error('Invalid JSON in Gemini Web batchexecute frame')
-        }
-      } else {
-        throw new Error('Invalid JSON in Gemini Web batchexecute frame')
-      }
-    }
+  private processParsedFrame(parsed: unknown, events: BatchexecuteEvent[]): void {
     const rows = asArr(parsed)
     if (!rows) return
     for (const row of rows) {
@@ -736,6 +805,10 @@ export class GeminiWebBatchexecuteParser {
 
   get hasFrames(): boolean {
     return this.sawFrame
+  }
+
+  get detectedLengthUnit(): 'utf16-chars' | 'utf8-bytes' | undefined {
+    return this.lastLengthUnit
   }
 }
 

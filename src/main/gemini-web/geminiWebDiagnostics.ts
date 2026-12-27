@@ -228,6 +228,76 @@ function appendDiagnosticLogFile(line: string): void {
   }
 }
 
+export interface GeminiWebStreamDiagnostic {
+  phase: 'connect' | 'headers' | 'first-frame' | 'first-text' | 'stream' | 'history-recovery'
+  outcome: GeminiWebAuthOutcome
+  httpStatus?: number
+  errorCode?: string
+  redirectKind?: GeminiWebRedirectKind
+  elapsedMs: number
+  headersReceived: boolean
+  firstFrameReceived: boolean
+  accepted: boolean
+  connectTimedOut: boolean
+  userCancelled: boolean
+  prepareMs?: number
+  cursorMs?: number
+  bootstrapMs?: number
+  uploadMs?: number
+  headersMs?: number
+  firstFrameMs?: number
+  firstTextMs?: number
+  renderEmitMs?: number
+  totalMs?: number
+  bootstrapCacheHit?: boolean
+  cursorCacheHit?: boolean
+  stallChecks?: number
+  frameLengthUnit?: 'utf16-chars' | 'utf8-bytes'
+}
+
+export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): void {
+  const entry: Record<string, unknown> = {
+    stage: 'stream',
+    endpoint: 'StreamGenerate',
+    phase: event.phase,
+    outcome: event.outcome,
+    elapsedMs: Math.max(0, Math.round(event.elapsedMs)),
+    headersReceived: Boolean(event.headersReceived),
+    firstFrameReceived: Boolean(event.firstFrameReceived),
+    accepted: Boolean(event.accepted),
+    connectTimedOut: Boolean(event.connectTimedOut),
+    userCancelled: Boolean(event.userCancelled)
+  }
+  if (typeof event.httpStatus === 'number' && Number.isFinite(event.httpStatus)) entry.httpStatus = event.httpStatus
+  const code = sanitizeReason(event.errorCode)
+  if (code) entry.errorCode = code
+  if (event.redirectKind && REDIRECT_KINDS.has(event.redirectKind)) entry.redirectKind = event.redirectKind
+  const timingFields = [
+    'prepareMs', 'cursorMs', 'bootstrapMs', 'uploadMs',
+    'headersMs', 'firstFrameMs', 'firstTextMs', 'renderEmitMs', 'totalMs'
+  ] as const
+  for (const field of timingFields) {
+    const val = event[field]
+    if (typeof val === 'number' && Number.isFinite(val)) entry[field] = Math.max(0, Math.round(val))
+  }
+  if (typeof event.bootstrapCacheHit === 'boolean') entry.bootstrapCacheHit = event.bootstrapCacheHit
+  if (typeof event.cursorCacheHit === 'boolean') entry.cursorCacheHit = event.cursorCacheHit
+  if (typeof event.stallChecks === 'number' && Number.isFinite(event.stallChecks) && event.stallChecks > 0) {
+    entry.stallChecks = Math.round(event.stallChecks)
+  }
+  if (event.frameLengthUnit === 'utf16-chars' || event.frameLengthUnit === 'utf8-bytes') {
+    entry.frameLengthUnit = event.frameLengthUnit
+  }
+  const signature = JSON.stringify(entry)
+  const now = Date.now()
+  if (event.outcome === 'ok') {
+    console.info('[gemini-web-stream]', signature)
+  } else {
+    console.warn('[gemini-web-stream]', signature)
+  }
+  appendDiagnosticLogFile(`${new Date(now).toISOString()} [gemini-web-stream] ${signature}`)
+}
+
 export function logGeminiWebAuthDiagnostic(event: GeminiWebAuthDiagnostic): void {
   const entry = buildGeminiWebAuthLogEntry(event)
   const signature = JSON.stringify(entry)

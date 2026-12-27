@@ -8,6 +8,7 @@ import {
   fetchGeminiWebConversations,
   fetchGeminiWebMedia,
   getGeminiWebAuthUser,
+  preloadGeminiWebSession,
   probeGeminiWebSession,
   renameGeminiWebConversation,
   sendAndStreamGeminiWebMessage,
@@ -16,13 +17,14 @@ import {
 import { GEMINI_WEB_ORIGIN, type GeminiWebTurnEvent } from './geminiWebProtocol'
 import { desktopNotices } from '../../renderer/src/lib/desktopNotices'
 
-const { fetchRpc, getUserAgent, getCookies, savedAuthUsers } = vi.hoisted(() => ({
+const { fetchRpc, getUserAgent, getCookies, applyProxy, savedAuthUsers } = vi.hoisted(() => ({
   fetchRpc: vi.fn<(url: string, opts: RequestInit) => Promise<Response>>(),
   getUserAgent: vi.fn(() => 'Mozilla/5.0 Chrome/140.0.0.0 Electron/45.0.0 BotArk/0.21.0'),
   getCookies: vi.fn(async (_filter: { url: string }) => [
     { name: 'SAPISID', value: 'fixture-sapisid' },
     { name: '__Secure-1PSID', value: 'fixture-1psid' }
   ]),
+  applyProxy: vi.fn(async (_accountId: string) => undefined),
   savedAuthUsers: new Map<string, { name: string; value: string }>()
 }))
 
@@ -44,7 +46,7 @@ vi.mock('electron', () => ({
     })
   }
 }))
-vi.mock('../muse/accountProxy', () => ({ applyProxyToPartition: async () => undefined }))
+vi.mock('../muse/accountProxy', () => ({ applyProxyToPartition: applyProxy }))
 vi.mock('../webContentsViewManager', () => ({ partitionForAccount: (id: string) => id }))
 
 const APP_HTML = `<!doctype html><html><body>
@@ -444,6 +446,265 @@ describe('Gemini Web StreamGenerate turns', () => {
     const [, followReq] = fetchRpc.mock.lastCall!
     const freq = JSON.parse(new URLSearchParams(String(followReq.body)).get('f.req')!)
     expect(JSON.parse(freq[1])[2].slice(0, 3)).toEqual(['c_late123456789', 'r_late', 'rc_late'])
+  })
+
+  it('uses manual redirects on StreamGenerate and surfaces /sorry/ as CAPTCHA_BLOCKED without retrying', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(new Response(null, {
+      status: 302,
+      headers: { location: 'https://www.google.com/sorry/index?continue=https://gemini.google.com/' }
+    }))
+
+    await expect(sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-captcha',
+      text: 'Hello',
+      onEvent: () => undefined
+    })).rejects.toMatchObject({ status: 429, code: 'CAPTCHA_BLOCKED' })
+
+    const [, streamReq] = fetchRpc.mock.calls[1]!
+    expect(streamReq.redirect).toBe('manual')
+    expect(fetchRpc).toHaveBeenCalledTimes(2)
+  })
+
+  it('classifies pre-header StreamGenerate AbortError as TRANSPORT_ABORTED (502)', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockRejectedValueOnce(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }))
+
+    await expect(sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-abort',
+      text: 'Hello',
+      onEvent: () => undefined
+    })).rejects.toMatchObject({ status: 502, code: 'TRANSPORT_ABORTED' })
+  })
+
+  it('clears the connect timeout once StreamGenerate headers arrive so slow first frames succeed', async () => {
+    vi.useFakeTimers()
+    try {
+      fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+      let controllerRef!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controllerRef = controller }
+      })
+      fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        clientMessageId: 'msg-slow-first',
+        text: 'Hello',
+        onEvent: (e) => events.push(e)
+      })
+      await vi.advanceTimersByTimeAsync(30_000)
+      controllerRef.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_slow123456789', 'r_s', 'rc_s'], ['Delayed reply']]]])))
+      controllerRef.close()
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+      const last = events.filter((e) => e.type === 'stream').at(-1)
+      expect(last).toMatchObject({ done: true, text: 'Delayed reply' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reuses one prepared session (1 proxy check, 1 cookie scan) on cached follow-up turns', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_reuse12345678', 'r_1', 'rc_1']], ['First']]])
+    ]))
+    const firstEvents: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-reuse-1',
+      text: 'One',
+      onEvent: (e) => firstEvents.push(e)
+    })
+    await vi.waitFor(() => expect(firstEvents.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    applyProxy.mockClear()
+    getCookies.mockClear()
+    fetchRpc.mockClear()
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_reuse12345678', 'r_2', 'rc_2']], ['Second']]])
+    ]))
+    const secondEvents: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      sessionId: 'c_reuse12345678',
+      clientMessageId: 'msg-reuse-2',
+      text: 'Two',
+      onEvent: (e) => secondEvents.push(e)
+    })
+    await vi.waitFor(() => expect(secondEvents.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    expect(applyProxy).toHaveBeenCalledTimes(1)
+    // One batch of origin cookie lookups (not repeated for bootstrap + send).
+    expect(getCookies.mock.calls.length).toBeLessThanOrEqual(4)
+    expect(fetchRpc).toHaveBeenCalledTimes(1)
+  })
+
+  it('fetches missing cursor and bootstrap concurrently when opening an uncached old conversation', async () => {
+    const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_old", ["Earlier"], null, [1700000000, 0]], [["rc_old", ["Earlier reply"], null, [1700000001, 0]]]]]]});</script></html>`
+    let resolveConv!: (res: Response) => void
+    let resolveBoot!: (res: Response) => void
+    const requestedUrls: string[] = []
+    fetchRpc.mockImplementation((url) => {
+      requestedUrls.push(url)
+      if (url.includes('/app/par1234567890')) {
+        return new Promise((r) => { resolveConv = r })
+      }
+      if (url.endsWith('/app')) {
+        return new Promise((r) => { resolveBoot = r })
+      }
+      return Promise.resolve(streamResponse([
+        ")]}'\n\n" + wrb('hNvQHb', [[[['c_par1234567890', 'r_new', 'rc_new']], ['Parallel ok']]])
+      ]))
+    })
+
+    const events: GeminiWebTurnEvent[] = []
+    const sendPromise = sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      sessionId: 'c_par1234567890',
+      clientMessageId: 'msg-par',
+      text: 'Hi',
+      onEvent: (e) => events.push(e)
+    })
+
+    await vi.waitFor(() => {
+      expect(requestedUrls.some((u) => u.includes('/app/par1234567890'))).toBe(true)
+      expect(requestedUrls.some((u) => u.endsWith('/app'))).toBe(true)
+    })
+    resolveBoot(htmlResponse(APP_HTML))
+    resolveConv(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/par1234567890`))
+    await sendPromise
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ done: true, text: 'Parallel ok' })
+  })
+
+  it('preloads bootstrap and missing cursor and deduplicates overlapping conversation fetches', async () => {
+    const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_pre", ["Pre"], null, [1700000000, 0]], [["rc_pre", ["Pre reply"], null, [1700000001, 0]]]]]]});</script></html>`
+    let resolveConv!: (res: Response) => void
+    fetchRpc.mockImplementation((url) => {
+      if (url.includes('/app/pre1234567890')) {
+        return new Promise((r) => { resolveConv = r })
+      }
+      return Promise.resolve(htmlResponse(APP_HTML))
+    })
+
+    const preloadPromise = preloadGeminiWebSession('acct', { conversationId: 'c_pre1234567890' })
+    await vi.waitFor(() => expect(resolveConv).toBeDefined())
+    const concurrentConv = fetchGeminiWebConversation('acct', 'c_pre1234567890')
+    resolveConv(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/pre1234567890`))
+
+    const [warmed, transcript] = await Promise.all([preloadPromise, concurrentConv])
+    expect(warmed).toEqual({ ready: true, bootstrapWarmed: true, cursorWarmed: true })
+    expect(transcript.lastTurn).toEqual({ conversationId: 'c_pre1234567890', responseId: 'r_pre', candidateId: 'rc_pre' })
+    expect(fetchRpc.mock.calls.filter(([u]) => u.includes('/app/pre1234567890'))).toHaveLength(1)
+  })
+
+  it('recovers a stalled partial Chinese reply from history after 12s while skipping pre-send duplicate turns', async () => {
+    vi.useFakeTimers()
+    try {
+      const preConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_prev", ["继续"], null, [1700000000, 0]], [["rc_prev", ["旧回复"], null, [1700000001, 0]]]]]]});</script></html>`
+      const updatedConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [
+          [["r_prev", ["继续"], null, [1700000000, 0]], [["rc_prev", ["旧回复"], null, [1700000001, 0]]]],
+          [["r_curr", ["继续"], null, [1700000010, 0]], [["rc_curr", ["你好，这是完整恢复的中文回复。"], null, [1700000012, 0]]]]
+        ]]});</script></html>`
+
+      fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/stall12345678`))
+      await fetchGeminiWebConversation('acct', 'c_stall12345678')
+      fetchRpc.mockClear()
+
+      let controllerRef!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controllerRef = controller }
+      })
+      fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+      fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+      fetchRpc.mockResolvedValueOnce(htmlResponse(updatedConvHtml, `${GEMINI_WEB_ORIGIN}/app/stall12345678`))
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        sessionId: 'c_stall12345678',
+        clientMessageId: 'msg-stall',
+        text: '继续',
+        onEvent: (e) => events.push(e)
+      })
+
+      const frameJson = JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify([[[['c_stall12345678', 'r_curr', 'rc_curr']], ['你好，']]]), null]])
+      const utf8Len = new TextEncoder().encode(frameJson).byteLength
+      controllerRef.enqueue(new TextEncoder().encode(`)]}'\n\n${utf8Len}\n${frameJson}`))
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === '你好，')).toBe(true))
+
+      await vi.advanceTimersByTimeAsync(12_100)
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+      const last = events.filter((e) => e.type === 'stream').at(-1)
+      expect(last).toMatchObject({
+        done: true,
+        text: '你好，这是完整恢复的中文回复。',
+        replyId: 'geminiweb_rc_curr',
+        sessionId: 'c_stall12345678'
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('skips repeated prompt from pre-send turn during recovery until the new turn appears', async () => {
+    vi.useFakeTimers()
+    try {
+      const preConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_prev", ["ok"], null, [1700000000, 0]], [["rc_prev", ["stale reply"], null, [1700000001, 0]]]]]]});</script></html>`
+      fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/dup1234567890`))
+      await fetchGeminiWebConversation('acct', 'c_dup1234567890')
+      fetchRpc.mockClear()
+
+      let controllerRef!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controllerRef = controller }
+      })
+      fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+      fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+      // First stall check still only sees the pre-send turn -> must NOT emit stale reply.
+      fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/dup1234567890`))
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        sessionId: 'c_dup1234567890',
+        clientMessageId: 'msg-dup',
+        text: 'ok',
+        onEvent: (e) => events.push(e)
+      })
+      controllerRef.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_dup1234567890', 'r_new', 'rc_new']], ['partial']]])))
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === 'partial')).toBe(true))
+
+      await vi.advanceTimersByTimeAsync(12_100)
+      await Promise.resolve()
+      expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+      expect(events.some((e) => e.type === 'stream' && e.text === 'stale reply')).toBe(false)
+
+      // Finish normally.
+      controllerRef.enqueue(new TextEncoder().encode(wrb('hNvQHb', [[[['c_dup1234567890', 'r_new', 'rc_new']], ['partial done']]])))
+      controllerRef.close()
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+      expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ done: true, text: 'partial done' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

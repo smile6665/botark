@@ -343,4 +343,22 @@ describe('GeminiWebAdapter', () => {
       .rejects.toMatchObject({ name: 'AbortError', code: 'no-reply' })
     expect(onAccepted).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    [504, 'CONNECT_TIMEOUT', 'timeout', '连接超时'],
+    [504, 'STREAM_IDLE_TIMEOUT', 'timeout', '等待回复超时'],
+    [504, 'TURN_TIMEOUT', 'timeout', '等待回复超时'],
+    [502, 'TRANSPORT_ABORTED', 'network', '被中断'],
+    [401, 'SIGN_IN_REDIRECT', 'not-connected', 'expired']
+  ] as const)('maps error code %s (%i) to adapter code %s', async (status, errorCode, expectedCode, textPart) => {
+    const adapter = new GeminiWebAdapter()
+    bridge.sendMessage.mockResolvedValueOnce({
+      ok: false,
+      status,
+      code: errorCode,
+      message: errorCode === 'SIGN_IN_REDIRECT' ? 'Session expired' : `raw ${errorCode}`
+    })
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Hi' }))
+      .rejects.toMatchObject({ code: expectedCode, message: expect.stringContaining(textPart) })
+  })
 })

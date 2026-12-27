@@ -31,6 +31,7 @@ import {
   classifyGeminiWebRedirectUrl,
   getGeminiWebProxyModeForDiagnostics,
   logGeminiWebAuthDiagnostic,
+  logGeminiWebStreamDiagnostic,
   summarizeGeminiWebCookies,
   type GeminiWebAuthOutcome,
   type GeminiWebAuthStage,
@@ -93,12 +94,16 @@ const UPLOAD_TIMEOUT_MS = 60_000
 const STREAM_IDLE_TIMEOUT_MS = 45_000
 const TURN_TIMEOUT_MS = 300_000
 const BOOTSTRAP_TTL_MS = 5 * 60_000
+const GEMINI_WEB_STALL_RECOVERY_MS = 12_000
+const MAX_STALL_RECOVERY_CHECKS = 3
 
 const accountPrefs = new Map<string, GeminiWebAccountPrefs>()
 const activeRuns = new Map<string, ActiveRun>()
 const knownAccounts = new Set<string>()
 const bootstrapCache = new Map<string, { bootstrap: GeminiWebBootstrap; fetchedAt: number }>()
 const sessionCursors = new Map<string, GeminiWebTurnCursor>()
+const inFlightBootstrap = new Map<string, Promise<{ bootstrap: GeminiWebBootstrap; authUser: string }>>()
+const inFlightConversation = new Map<string, Promise<GeminiWebConversationTranscript>>()
 let reqIdCounter = Math.floor(100000 + Math.random() * 800000)
 
 // Reserved origin cookie stores the verified Google multi-account index inside
@@ -170,6 +175,12 @@ export function clearGeminiWebAccountState(accountId: string): void {
   for (const key of [...sessionCursors.keys()]) {
     if (key.startsWith(`${accountId}:`)) sessionCursors.delete(key)
   }
+  for (const key of [...inFlightBootstrap.keys()]) {
+    if (key.startsWith(`${accountId}:`)) inFlightBootstrap.delete(key)
+  }
+  for (const key of [...inFlightConversation.keys()]) {
+    if (key.startsWith(`${accountId}:`)) inFlightConversation.delete(key)
+  }
 }
 
 export function cancelGeminiWebRun(accountId: string): void {
@@ -225,6 +236,7 @@ interface PreparedGeminiWebSession {
   ses: Electron.Session
   userAgent: string
   authUser: string
+  cookies: Array<{ name: string; value: string }>
 }
 
 async function prepareGeminiWebSession(accountId: string, authUser?: string): Promise<PreparedGeminiWebSession | null> {
@@ -236,7 +248,7 @@ async function prepareGeminiWebSession(accountId: string, authUser?: string): Pr
   const cookies = await getPartitionCookies(accountId)
   if (!cookies.some((c) => c.value && isGoogleSigningCookie(c.name))) return null
   const selectedAuthUser = parseGoogleAuthUser(authUser) ?? await getGeminiWebAuthUser(accountId) ?? '0'
-  return { ses, userAgent, authUser: selectedAuthUser }
+  return { ses, userAgent, authUser: selectedAuthUser, cookies }
 }
 
 /**
@@ -374,11 +386,12 @@ export async function fetchGeminiWebBootstrap(
     authUser?: string
     gemId?: string
     forceRefresh?: boolean
+    prepared?: PreparedGeminiWebSession
     signal?: AbortSignal
   }
-): Promise<{ bootstrap: GeminiWebBootstrap; authUser: string }> {
+): Promise<{ bootstrap: GeminiWebBootstrap; authUser: string; cacheHit?: boolean }> {
   opts?.signal?.throwIfAborted()
-  const prepared = await withDeadline(
+  const prepared = opts?.prepared ?? await withDeadline(
     prepareGeminiWebSession(accountId, opts?.authUser),
     opts?.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(RPC_TIMEOUT_MS)]) : AbortSignal.timeout(RPC_TIMEOUT_MS)
   )
@@ -389,69 +402,93 @@ export async function fetchGeminiWebBootstrap(
   const key = cacheKey(accountId, prepared.authUser, pathKey)
   const cached = bootstrapCache.get(key)
   if (!opts?.forceRefresh && !opts?.conversationId && cached && Date.now() - cached.fetchedAt < BOOTSTRAP_TTL_MS && cached.bootstrap.atToken) {
-    return { bootstrap: cached.bootstrap, authUser: prepared.authUser }
+    return { bootstrap: cached.bootstrap, authUser: prepared.authUser, cacheHit: true }
+  }
+
+  const canShare = !opts?.forceRefresh && !opts?.conversationId
+  if (canShare) {
+    const existing = inFlightBootstrap.get(key)
+    if (existing) {
+      const result = opts?.signal ? await withDeadline(existing, opts.signal) : await existing
+      return { ...result, cacheHit: true }
+    }
+  }
+
+  const runFetch = async (signal: AbortSignal): Promise<{ bootstrap: GeminiWebBootstrap; authUser: string }> => {
+    const startUrl = geminiWebAppUrl(opts?.conversationId, prepared.authUser, opts?.gemId)
+    let lastRedirectKind: GeminiWebRedirectKind | undefined
+    let lastRedirectHops = 0
+    let sawCookieRotation = false
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { res, html, finalUrl, redirectHops, redirectKind, cookiesRotated } = await fetchBootstrapOnce(
+          prepared,
+          startUrl,
+          prepared.authUser,
+          signal
+        )
+        lastRedirectKind = redirectKind
+        lastRedirectHops = redirectHops
+        sawCookieRotation ||= cookiesRotated
+        if (!res.ok) {
+          if (res.status === 429) throw new GeminiWebRpcError(429, 'Gemini Web rate limit reached (HTTP 429). Try again shortly.', 'RATE_LIMITED')
+          if (res.status === 401 || res.status === 403) {
+            throw new GeminiWebRpcError(res.status, `Gemini Web session rejected (HTTP ${res.status})`, 'UNAUTHORIZED')
+          }
+          throw new GeminiWebRpcError(res.status, `Gemini Web bootstrap HTTP ${res.status}`, res.status === 404 ? 'NOT_FOUND' : undefined)
+        }
+        const bootstrap = extractGeminiWebBootstrap(html, finalUrl)
+        if (!bootstrap.signedIn) {
+          if (/\/sorry\/|unusual traffic|异常流量/i.test(html)) {
+            throw new GeminiWebRpcError(429, 'Gemini Web triggered a Google security check', 'CAPTCHA_BLOCKED', 'captcha')
+          }
+          // SetOSID / cookie rotation during bootstrap can land on a transient shell before the
+          // newly issued host cookies are sent; retry once with the updated partition jar.
+          if (attempt === 0 && sawCookieRotation) continue
+          throw new GeminiWebRpcError(
+            401,
+            'Gemini Web session expired or not signed in',
+            redirectKind === 'google-signin' || redirectKind === 'account-chooser' ? 'SIGN_IN_REDIRECT' : 'SESSION_EXPIRED',
+            redirectKind
+          )
+        }
+        bootstrap.authUser = prepared.authUser
+        if (!opts?.conversationId) bootstrapCache.set(key, { bootstrap, fetchedAt: Date.now() })
+        return { bootstrap, authUser: prepared.authUser }
+      }
+      throw new GeminiWebRpcError(401, 'Gemini Web session expired or not signed in', 'SESSION_EXPIRED', lastRedirectKind)
+    } catch (error) {
+      if (signal.aborted && !canShare) throw error
+      if (error instanceof GeminiWebRpcError) {
+        if (error.code === 'CAPTCHA_BLOCKED' || error.code === 'COOKIE_MISMATCH' || error.code === 'AUTH_USER_NOT_FOUND') {
+          lastRedirectKind = error.redirectKind ?? lastRedirectKind
+        }
+        void logBootstrapFailureDiagnostic(accountId, error, prepared.authUser, lastRedirectKind, lastRedirectHops, sawCookieRotation)
+        throw error
+      }
+      const msg = error instanceof Error && error.name === 'TimeoutError'
+        ? 'Gemini Web bootstrap timed out'
+        : error instanceof Error ? error.message : String(error)
+      const wrapped = new GeminiWebRpcError(504, msg, 'NETWORK')
+      void logBootstrapFailureDiagnostic(accountId, wrapped, prepared.authUser, lastRedirectKind, lastRedirectHops, sawCookieRotation)
+      throw wrapped
+    }
+  }
+
+  if (canShare) {
+    const sharedDeadline = AbortSignal.timeout(RPC_TIMEOUT_MS)
+    const promise = runFetch(sharedDeadline).finally(() => {
+      if (inFlightBootstrap.get(key) === promise) inFlightBootstrap.delete(key)
+    })
+    inFlightBootstrap.set(key, promise)
+    const result = opts?.signal ? await withDeadline(promise, opts.signal) : await promise
+    return { ...result, cacheHit: false }
   }
 
   const deadline = AbortSignal.timeout(RPC_TIMEOUT_MS)
   const signal = opts?.signal ? AbortSignal.any([opts.signal, deadline]) : deadline
-  const startUrl = geminiWebAppUrl(opts?.conversationId, prepared.authUser, opts?.gemId)
-  let lastRedirectKind: GeminiWebRedirectKind | undefined
-  let lastRedirectHops = 0
-  let sawCookieRotation = false
-  try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const { res, html, finalUrl, redirectHops, redirectKind, cookiesRotated } = await fetchBootstrapOnce(
-        prepared,
-        startUrl,
-        prepared.authUser,
-        signal
-      )
-      lastRedirectKind = redirectKind
-      lastRedirectHops = redirectHops
-      sawCookieRotation ||= cookiesRotated
-      if (!res.ok) {
-        if (res.status === 429) throw new GeminiWebRpcError(429, 'Gemini Web rate limit reached (HTTP 429). Try again shortly.', 'RATE_LIMITED')
-        if (res.status === 401 || res.status === 403) {
-          throw new GeminiWebRpcError(res.status, `Gemini Web session rejected (HTTP ${res.status})`, 'UNAUTHORIZED')
-        }
-        throw new GeminiWebRpcError(res.status, `Gemini Web bootstrap HTTP ${res.status}`, res.status === 404 ? 'NOT_FOUND' : undefined)
-      }
-      const bootstrap = extractGeminiWebBootstrap(html, finalUrl)
-      if (!bootstrap.signedIn) {
-        if (/\/sorry\/|unusual traffic|异常流量/i.test(html)) {
-          throw new GeminiWebRpcError(429, 'Gemini Web triggered a Google security check', 'CAPTCHA_BLOCKED', 'captcha')
-        }
-        // SetOSID / cookie rotation during bootstrap can land on a transient shell before the
-        // newly issued host cookies are sent; retry once with the updated partition jar.
-        if (attempt === 0 && sawCookieRotation) continue
-        throw new GeminiWebRpcError(
-          401,
-          'Gemini Web session expired or not signed in',
-          redirectKind === 'google-signin' || redirectKind === 'account-chooser' ? 'SIGN_IN_REDIRECT' : 'SESSION_EXPIRED',
-          redirectKind
-        )
-      }
-      bootstrap.authUser = prepared.authUser
-      if (!opts?.conversationId) bootstrapCache.set(key, { bootstrap, fetchedAt: Date.now() })
-      return { bootstrap, authUser: prepared.authUser }
-    }
-    throw new GeminiWebRpcError(401, 'Gemini Web session expired or not signed in', 'SESSION_EXPIRED', lastRedirectKind)
-  } catch (error) {
-    if (opts?.signal?.aborted) throw error
-    if (error instanceof GeminiWebRpcError) {
-      if (error.code === 'CAPTCHA_BLOCKED' || error.code === 'COOKIE_MISMATCH' || error.code === 'AUTH_USER_NOT_FOUND') {
-        lastRedirectKind = error.redirectKind ?? lastRedirectKind
-      }
-      void logBootstrapFailureDiagnostic(accountId, error, prepared.authUser, lastRedirectKind, lastRedirectHops, sawCookieRotation)
-      throw error
-    }
-    const msg = error instanceof Error && error.name === 'TimeoutError'
-      ? 'Gemini Web bootstrap timed out'
-      : error instanceof Error ? error.message : String(error)
-    const wrapped = new GeminiWebRpcError(504, msg, 'NETWORK')
-    void logBootstrapFailureDiagnostic(accountId, wrapped, prepared.authUser, lastRedirectKind, lastRedirectHops, sawCookieRotation)
-    throw wrapped
-  }
+  const result = await runFetch(signal)
+  return { ...result, cacheHit: false }
 }
 
 async function logBootstrapFailureDiagnostic(
@@ -503,17 +540,22 @@ async function callGeminiWebRpc(
     payload: unknown
     sourcePath?: string
     gemId?: string
+    prepared?: PreparedGeminiWebSession
     signal?: AbortSignal
     retryOnAuth?: boolean
   }
 ): Promise<unknown> {
   opts.signal?.throwIfAborted()
+  const prepared = opts.prepared ?? await withDeadline(
+    prepareGeminiWebSession(accountId),
+    opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(RPC_TIMEOUT_MS)]) : AbortSignal.timeout(RPC_TIMEOUT_MS)
+  )
+  if (!prepared) throw new GeminiWebRpcError(401, 'Not signed in to Gemini Web', 'CREDENTIALS_MISSING')
   const { bootstrap, authUser } = await fetchGeminiWebBootstrap(accountId, {
     gemId: opts.gemId,
+    prepared,
     signal: opts.signal
   })
-  const prepared = await prepareGeminiWebSession(accountId, authUser)
-  if (!prepared) throw new GeminiWebRpcError(401, 'Not signed in to Gemini Web', 'CREDENTIALS_MISSING')
 
   const url = buildGeminiWebBatchexecuteUrl({
     rpcId: opts.rpcId,
@@ -736,28 +778,72 @@ export function normalizeGeminiWebConversationId(conversationId: string): string
 
 export async function fetchGeminiWebConversation(
   accountId: string,
-  conversationId: string
+  conversationId: string,
+  opts?: { prepared?: PreparedGeminiWebSession; signal?: AbortSignal }
 ): Promise<GeminiWebConversationTranscript> {
+  opts?.signal?.throwIfAborted()
   const normalizedId = normalizeGeminiWebConversationId(conversationId)
-  const { bootstrap } = await fetchGeminiWebBootstrap(accountId, { conversationId: normalizedId, forceRefresh: true })
-  let transcript = parseGeminiWebConversation(bootstrap.initData, normalizedId)
-  if (transcript.messages.length === 0) {
-    try {
-      const raw = await callGeminiWebRpc(accountId, {
-        rpcId: GEMINI_WEB_RPC_IDS.GET_CONVERSATION,
-        payload: buildGetConversationPayload(normalizedId),
-        sourcePath: `${'/app'}/${normalizedId.replace(/^c_/, '')}`
-      })
-      const fromRpc = parseGeminiWebConversation(raw, normalizedId)
-      if (fromRpc.messages.length > 0) transcript = fromRpc
-    } catch (error) {
-      if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403)) throw error
+  const key = cursorKey(accountId, normalizedId)
+  const existing = inFlightConversation.get(key)
+  if (existing) {
+    return opts?.signal ? withDeadline(existing, opts.signal) : existing
+  }
+  const run = async (): Promise<GeminiWebConversationTranscript> => {
+    const prepared = opts?.prepared ?? await prepareGeminiWebSession(accountId)
+    if (!prepared) {
+      throw new GeminiWebRpcError(401, 'Not signed in to Gemini Web (missing SAPISID cookies)', 'CREDENTIALS_MISSING')
     }
+    const { bootstrap } = await fetchGeminiWebBootstrap(accountId, {
+      conversationId: normalizedId,
+      forceRefresh: true,
+      prepared
+    })
+    let transcript = parseGeminiWebConversation(bootstrap.initData, normalizedId)
+    if (transcript.messages.length === 0) {
+      try {
+        const raw = await callGeminiWebRpc(accountId, {
+          rpcId: GEMINI_WEB_RPC_IDS.GET_CONVERSATION,
+          payload: buildGetConversationPayload(normalizedId),
+          sourcePath: `${'/app'}/${normalizedId.replace(/^c_/, '')}`,
+          prepared
+        })
+        const fromRpc = parseGeminiWebConversation(raw, normalizedId)
+        if (fromRpc.messages.length > 0) transcript = fromRpc
+      } catch (error) {
+        if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403)) throw error
+      }
+    }
+    if (transcript.lastTurn?.responseId) {
+      sessionCursors.set(key, transcript.lastTurn)
+    }
+    return transcript
   }
-  if (transcript.lastTurn?.responseId) {
-    sessionCursors.set(cursorKey(accountId, normalizedId), transcript.lastTurn)
-  }
-  return transcript
+  const promise = run().finally(() => {
+    if (inFlightConversation.get(key) === promise) inFlightConversation.delete(key)
+  })
+  inFlightConversation.set(key, promise)
+  return opts?.signal ? withDeadline(promise, opts.signal) : promise
+}
+
+export async function preloadGeminiWebSession(
+  accountId: string,
+  opts?: { conversationId?: string; gemId?: string }
+): Promise<{ ready: boolean; bootstrapWarmed: boolean; cursorWarmed: boolean }> {
+  const prepared = await prepareGeminiWebSession(accountId).catch(() => null)
+  if (!prepared) return { ready: false, bootstrapWarmed: false, cursorWarmed: false }
+  const prefs = getGeminiWebAccountPrefs(accountId)
+  const gemId = opts?.gemId ?? prefs.gemId
+  const normalizedId = opts?.conversationId?.trim()
+    ? normalizeGeminiWebConversationId(opts.conversationId)
+    : ''
+  const needCursor = Boolean(normalizedId && !sessionCursors.has(cursorKey(accountId, normalizedId)))
+  const [bootOk, cursorOk] = await Promise.all([
+    fetchGeminiWebBootstrap(accountId, { gemId, prepared }).then(() => true, () => false),
+    needCursor
+      ? fetchGeminiWebConversation(accountId, normalizedId, { prepared }).then(() => true, () => false)
+      : Promise.resolve(false)
+  ])
+  return { ready: true, bootstrapWarmed: bootOk, cursorWarmed: cursorOk }
 }
 
 export async function renameGeminiWebConversation(
@@ -937,7 +1023,9 @@ async function uploadOneGeminiWebImage(
 ): Promise<string> {
   const postUpload = async (url: string, command: 'start' | 'upload, finalize', body?: Uint8Array): Promise<Response> => {
     throwIfGeminiWebUploadAborted(signal)
-    const cookies = await getPartitionCookies(accountId)
+    const cookies = command === 'start' && prepared.cookies.length > 0
+      ? prepared.cookies
+      : await getPartitionCookies(accountId)
     const authorization = geminiWebUploadAuthorization(cookies)
     const deadline = AbortSignal.timeout(UPLOAD_TIMEOUT_MS)
     try {
@@ -1108,22 +1196,70 @@ export async function sendAndStreamGeminiWebMessage(
   const prefs = getGeminiWebAccountPrefs(accountId)
   const gemId = params.gemId ?? prefs.gemId
 
+  const startedAtMs = Date.now()
+  const timings: {
+    prepareMs?: number
+    cursorMs?: number
+    bootstrapMs?: number
+    uploadMs?: number
+    headersMs?: number
+    firstFrameMs?: number
+    firstTextMs?: number
+    renderEmitMs?: number
+    bootstrapCacheHit?: boolean
+    cursorCacheHit?: boolean
+  } = {}
+
   try {
-    let cursor: GeminiWebTurnCursor | undefined = sessionId ? sessionCursors.get(cursorKey(accountId, sessionId)) : undefined
-    if (sessionId && !cursor) {
-      const history = await fetchGeminiWebConversation(accountId, sessionId)
-      controller.signal.throwIfAborted()
-      cursor = history.lastTurn
-    }
-
-    const { bootstrap, authUser } = await fetchGeminiWebBootstrap(accountId, {
-      gemId,
-      signal: controller.signal
-    })
-    controller.signal.throwIfAborted()
-    const prepared = await prepareGeminiWebSession(accountId, authUser)
+    const prepareStart = Date.now()
+    const prepared = await withDeadline(
+      prepareGeminiWebSession(accountId),
+      AbortSignal.any([controller.signal, AbortSignal.timeout(RPC_TIMEOUT_MS)])
+    )
+    timings.prepareMs = Date.now() - prepareStart
     if (!prepared) throw new GeminiWebRpcError(401, 'Not signed in to Gemini Web', 'CREDENTIALS_MISSING')
+    controller.signal.throwIfAborted()
 
+    let cursor: GeminiWebTurnCursor | undefined = sessionId ? sessionCursors.get(cursorKey(accountId, sessionId)) : undefined
+    timings.cursorCacheHit = Boolean(sessionId && cursor)
+
+    let bootstrapResult: { bootstrap: GeminiWebBootstrap; authUser: string; cacheHit?: boolean }
+    if (sessionId && !cursor) {
+      const cursorStart = Date.now()
+      const bootStart = Date.now()
+      const cursorPromise = fetchGeminiWebConversation(accountId, sessionId, {
+        prepared,
+        signal: controller.signal
+      }).then((history) => {
+        timings.cursorMs = Date.now() - cursorStart
+        return history
+      })
+      const bootPromise = fetchGeminiWebBootstrap(accountId, {
+        gemId,
+        prepared,
+        signal: controller.signal
+      }).then((res) => {
+        timings.bootstrapMs = Date.now() - bootStart
+        return res
+      })
+      const [history, boot] = await Promise.all([cursorPromise, bootPromise])
+      cursor = history.lastTurn
+      bootstrapResult = boot
+    } else {
+      timings.cursorMs = 0
+      const bootStart = Date.now()
+      bootstrapResult = await fetchGeminiWebBootstrap(accountId, {
+        gemId,
+        prepared,
+        signal: controller.signal
+      })
+      timings.bootstrapMs = Date.now() - bootStart
+    }
+    controller.signal.throwIfAborted()
+    const { bootstrap, authUser } = bootstrapResult
+    timings.bootstrapCacheHit = Boolean(bootstrapResult.cacheHit)
+
+    const uploadStart = Date.now()
     const uploadedAttachments = preflight.items.length > 0
       ? await uploadGeminiWebAttachmentsWithSession(accountId, prepared, preflight.items, controller.signal, () => {
         onEvent({
@@ -1136,6 +1272,7 @@ export async function sendAndStreamGeminiWebMessage(
         })
       })
       : []
+    timings.uploadMs = preflight.items.length > 0 ? Date.now() - uploadStart : 0
 
     const clientTurnId = randomUUID().toUpperCase()
     const url = buildGeminiWebStreamGenerateUrl({
@@ -1163,56 +1300,184 @@ export async function sendAndStreamGeminiWebMessage(
       busy: true
     })
 
-    const connectDeadline = AbortSignal.timeout(RPC_TIMEOUT_MS)
+    const connectController = new AbortController()
+    const connectTimer = setTimeout(() => {
+      connectController.abort(new DOMException('Gemini Web StreamGenerate timed out', 'TimeoutError'))
+    }, RPC_TIMEOUT_MS)
     let response: Response
     try {
       response = await prepared.ses.fetch(url, {
         method: 'POST',
         credentials: 'include',
-        redirect: 'error',
+        redirect: 'manual',
         headers: {
           ...buildGeminiWebRpcHeaders(prepared.userAgent),
           'x-goog-ext-525005358-jspb': JSON.stringify([clientTurnId, 1]),
           Accept: 'text/plain, */*'
         },
         body: buildStreamGenerateBody(payload, bootstrap.atToken),
-        signal: AbortSignal.any([controller.signal, connectDeadline])
+        signal: AbortSignal.any([controller.signal, connectController.signal])
       })
     } catch (error) {
-      if (controller.signal.aborted) throw new GeminiWebRpcError(499, 'Gemini Web turn cancelled')
-      const msg = error instanceof Error && error.name === 'TimeoutError'
-        ? 'Gemini Web StreamGenerate timed out'
-        : error instanceof Error ? error.message : String(error)
-      throw new GeminiWebRpcError(504, msg, 'NETWORK')
+      const connectTimedOut = connectController.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+      const userCancelled = controller.signal.aborted
+      const isAbort = error instanceof Error && error.name === 'AbortError'
+      const errObj = userCancelled
+        ? new GeminiWebRpcError(499, 'Gemini Web turn cancelled', 'ABORTED')
+        : connectTimedOut
+          ? new GeminiWebRpcError(504, 'Gemini Web StreamGenerate timed out', 'CONNECT_TIMEOUT')
+          : isAbort
+            ? new GeminiWebRpcError(502, 'Gemini Web StreamGenerate connection was aborted', 'TRANSPORT_ABORTED')
+            : new GeminiWebRpcError(502, error instanceof Error ? error.message : String(error), 'NETWORK')
+      logGeminiWebStreamDiagnostic({
+        phase: 'connect',
+        outcome: userCancelled ? 'error' : 'network',
+        errorCode: errObj.code,
+        elapsedMs: Date.now() - startedAtMs,
+        headersReceived: false,
+        firstFrameReceived: false,
+        accepted: false,
+        connectTimedOut,
+        userCancelled,
+        ...timings
+      })
+      throw errObj
+    } finally {
+      clearTimeout(connectTimer)
     }
+    timings.headersMs = Date.now() - startedAtMs
     observeServerClock(response.headers)
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      void response.body?.cancel().catch(() => undefined)
+      let nextUrl = ''
+      try {
+        nextUrl = location ? new URL(location, url).href : ''
+      } catch {
+        nextUrl = ''
+      }
+      const kind = nextUrl ? classifyGeminiWebRedirectUrl(nextUrl) : undefined
+      const redirectErr = !location || !nextUrl
+        ? new GeminiWebRpcError(502, `Gemini Web StreamGenerate redirected (HTTP ${response.status}, Location unavailable)`, 'REDIRECT_UNAVAILABLE')
+        : kind === 'captcha'
+          ? new GeminiWebRpcError(429, 'Google 要求安全验证，请在官方页面手动完成验证。', 'CAPTCHA_BLOCKED', kind)
+          : kind === 'cookie-mismatch'
+            ? new GeminiWebRpcError(401, 'Google rejected the cookies for this domain (CookieMismatch)', 'COOKIE_MISMATCH', kind)
+            : kind === 'account-chooser' || kind === 'google-signin'
+              ? (invalidateGeminiWebBootstrap(accountId), new GeminiWebRpcError(401, 'Gemini Web session expired or not signed in', 'SIGN_IN_REDIRECT', kind))
+              : kind === 'consent'
+                ? new GeminiWebRpcError(403, 'Google 要求在官方页面完成同意授权。', 'CONSENT_REQUIRED', kind)
+                : new GeminiWebRpcError(502, `Gemini Web StreamGenerate redirected unexpectedly (HTTP ${response.status})`, 'UNEXPECTED_REDIRECT', kind)
+      logGeminiWebStreamDiagnostic({
+        phase: 'headers',
+        outcome: kind === 'captcha' ? 'captcha-blocked' : kind === 'cookie-mismatch' ? 'cookie-mismatch' : kind === 'account-chooser' || kind === 'google-signin' ? 'sign-in-redirect' : 'error',
+        httpStatus: response.status,
+        errorCode: redirectErr.code,
+        redirectKind: kind,
+        elapsedMs: timings.headersMs,
+        headersReceived: true,
+        firstFrameReceived: false,
+        accepted: false,
+        connectTimedOut: false,
+        userCancelled: false,
+        ...timings
+      })
+      throw redirectErr
+    }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined)
       if (response.status === 401 || response.status === 403) invalidateGeminiWebBootstrap(accountId)
-      if (response.status === 429) throw new GeminiWebRpcError(429, 'Gemini Web rate limit reached (HTTP 429)', 'RATE_LIMITED')
-      throw new GeminiWebRpcError(response.status, `Gemini Web StreamGenerate HTTP ${response.status}`)
+      const httpErr = response.status === 429
+        ? new GeminiWebRpcError(429, 'Gemini Web rate limit reached (HTTP 429)', 'RATE_LIMITED')
+        : new GeminiWebRpcError(response.status, `Gemini Web StreamGenerate HTTP ${response.status}`)
+      logGeminiWebStreamDiagnostic({
+        phase: 'headers',
+        outcome: response.status === 429 ? 'rate-limited' : response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden' : 'error',
+        httpStatus: response.status,
+        errorCode: httpErr.code,
+        elapsedMs: timings.headersMs,
+        headersReceived: true,
+        firstFrameReceived: false,
+        accepted: false,
+        connectTimedOut: false,
+        userCancelled: false,
+        ...timings
+      })
+      throw httpErr
     }
-    if (!response.body) throw new GeminiWebRpcError(502, 'Gemini Web stream has no response body')
+    if (!response.body) {
+      logGeminiWebStreamDiagnostic({
+        phase: 'headers',
+        outcome: 'error',
+        httpStatus: response.status,
+        errorCode: 'EMPTY_BODY',
+        elapsedMs: timings.headersMs,
+        headersReceived: true,
+        firstFrameReceived: false,
+        accepted: false,
+        connectTimedOut: false,
+        userCancelled: false,
+        ...timings
+      })
+      throw new GeminiWebRpcError(502, 'Gemini Web stream has no response body', 'EMPTY_BODY')
+    }
 
+    const streamState: GeminiWebStreamState = {
+      firstFrameReceived: false,
+      accepted: false,
+      stallChecks: 0
+    }
     void consumeGeminiWebStream({
       accountId,
       conversationId,
       initialSessionId: sessionId,
       messageId,
       promptText: text,
+      preSendCursor: cursor,
+      prepared,
       body: response.body,
       run,
       signal: controller.signal,
+      startedAtMs,
+      timings,
+      streamState,
       onEvent
     }).catch((error: unknown) => {
       if (!ownsRun()) return
+      const errCode = error instanceof GeminiWebRpcError
+        ? error.code
+        : error instanceof Error && error.name === 'TimeoutError'
+          ? 'STREAM_IDLE_TIMEOUT'
+          : error instanceof Error && error.name === 'AbortError'
+            ? 'TRANSPORT_ABORTED'
+            : 'NETWORK'
       const status = error instanceof GeminiWebRpcError ? error.status
         : error instanceof Error && error.name === 'TimeoutError' ? 504 : 502
-      const message = status === 504 ? 'Gemini Web timed out while streaming its response'
-        : error instanceof Error ? error.message : String(error)
+      const message = errCode === 'TURN_TIMEOUT'
+        ? 'Gemini Web turn timed out while streaming its response'
+        : status === 504
+          ? 'Gemini Web timed out while streaming its response'
+          : errCode === 'TRANSPORT_ABORTED'
+            ? 'Gemini Web stream connection was aborted'
+            : error instanceof Error ? error.message : String(error)
+      logGeminiWebStreamDiagnostic({
+        phase: streamState.firstFrameReceived ? 'stream' : 'first-frame',
+        outcome: status === 429 ? 'rate-limited' : status === 401 ? 'unauthorized' : status === 403 ? 'forbidden' : 'network',
+        httpStatus: status,
+        errorCode: errCode,
+        elapsedMs: Date.now() - startedAtMs,
+        headersReceived: true,
+        firstFrameReceived: streamState.firstFrameReceived,
+        accepted: streamState.accepted,
+        connectTimedOut: false,
+        userCancelled: controller.signal.aborted,
+        stallChecks: streamState.stallChecks,
+        frameLengthUnit: streamState.frameLengthUnit,
+        ...timings
+      })
       onEvent({
         type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
-        text: '', done: true, error: { status, message }
+        text: '', done: true, error: { status, message, ...(errCode ? { code: errCode } : {}) }
       })
     }).finally(() => {
       if (activeRuns.get(accountId) === run) activeRuns.delete(accountId)
@@ -1226,32 +1491,161 @@ export async function sendAndStreamGeminiWebMessage(
   }
 }
 
+interface GeminiWebStreamTimings {
+  prepareMs?: number
+  cursorMs?: number
+  bootstrapMs?: number
+  uploadMs?: number
+  headersMs?: number
+  firstFrameMs?: number
+  firstTextMs?: number
+  renderEmitMs?: number
+  totalMs?: number
+  bootstrapCacheHit?: boolean
+  cursorCacheHit?: boolean
+}
+
+interface GeminiWebStreamState {
+  firstFrameReceived: boolean
+  accepted: boolean
+  stallChecks: number
+  frameLengthUnit?: 'utf16-chars' | 'utf8-bytes'
+}
+
 async function consumeGeminiWebStream(opts: {
   accountId: string
   conversationId: string
   initialSessionId: string
   messageId: string
   promptText: string
+  preSendCursor?: GeminiWebTurnCursor
+  prepared?: PreparedGeminiWebSession
   body: ReadableStream<Uint8Array>
   run: ActiveRun
   signal: AbortSignal
+  startedAtMs?: number
+  timings?: GeminiWebStreamTimings
+  streamState?: GeminiWebStreamState
   onEvent: (event: GeminiWebTurnEvent) => void
 }): Promise<void> {
   const { accountId, conversationId, messageId, body, run, signal, onEvent } = opts
+  const streamState: GeminiWebStreamState = opts.streamState ?? { firstFrameReceived: false, accepted: false, stallChecks: 0 }
+  const startedAtMs = opts.startedAtMs ?? Date.now()
+  const timings = opts.timings ?? {}
   const accumulator = new GeminiWebStreamAccumulator()
   const parser = new GeminiWebBatchexecuteParser()
   const transport = new AbortController()
   const streamSignal = AbortSignal.any([signal, transport.signal])
-  const withIdle = <T>(op: Promise<T>) =>
-    withDeadline(op, AbortSignal.any([streamSignal, AbortSignal.timeout(STREAM_IDLE_TIMEOUT_MS)]))
-  const overallDeadline = AbortSignal.timeout(TURN_TIMEOUT_MS)
-  const overallSignal = AbortSignal.any([streamSignal, overallDeadline])
+  const overallController = new AbortController()
+  const overallTimer = setTimeout(() => {
+    overallController.abort(new DOMException('Gemini Web turn timed out', 'TimeoutError'))
+  }, TURN_TIMEOUT_MS)
+  const overallSignal = AbortSignal.any([streamSignal, overallController.signal])
 
   let accepted = false
   let lastText = ''
+  let lastCandidateId = ''
   let lastMetaSig = ''
   let replyId = ''
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let recoveryAttempted = false
+
+  type StreamReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
+  const readWithIdleAndStallRecovery = async (
+    op: Promise<StreamReadResult>
+  ): Promise<{ kind: 'read'; result: StreamReadResult } | { kind: 'recovered'; event: Extract<GeminiWebTurnEvent, { type: 'stream' }> }> => {
+    const idleController = new AbortController()
+    const idleTimer = setTimeout(() => {
+      idleController.abort(new DOMException('Gemini Web stream idle timed out', 'TimeoutError'))
+    }, STREAM_IDLE_TIMEOUT_MS)
+    const combinedSignal = AbortSignal.any([overallSignal, idleController.signal])
+    let stallTimer: ReturnType<typeof setTimeout> | undefined
+    let finished = false
+    const clearStall = () => {
+      if (stallTimer !== undefined) {
+        clearTimeout(stallTimer)
+        stallTimer = undefined
+      }
+    }
+
+    const abortPromise = new Promise<never>((_, reject) => {
+      const onAbort = () => reject(combinedSignal.reason ?? new DOMException('Aborted', 'AbortError'))
+      combinedSignal.addEventListener('abort', onAbort, { once: true })
+      if (combinedSignal.aborted) onAbort()
+      // Cleanup listener on completion via finally below.
+      op.finally(() => combinedSignal.removeEventListener('abort', onAbort)).catch(() => undefined)
+    })
+
+    const readOutcome = op.then((result) => ({ kind: 'read' as const, result }))
+
+    const waitForStallRecovery = (): Promise<{ kind: 'recovered'; event: Extract<GeminiWebTurnEvent, { type: 'stream' }> }> =>
+      new Promise((resolve) => {
+        const schedule = () => {
+          if (finished || combinedSignal.aborted) return
+          if (!accepted || !run.sessionId || recoveryAttempted || streamState.stallChecks >= MAX_STALL_RECOVERY_CHECKS) return
+          stallTimer = setTimeout(() => {
+            stallTimer = undefined
+            if (finished || combinedSignal.aborted || !accepted || !run.sessionId || recoveryAttempted) return
+            if (streamState.stallChecks >= MAX_STALL_RECOVERY_CHECKS) return
+            streamState.stallChecks += 1
+            const attemptNum = streamState.stallChecks
+            void recoverGeminiWebReplyFromHistory(
+              accountId,
+              conversationId,
+              messageId,
+              run.sessionId,
+              opts.promptText,
+              replyId,
+              combinedSignal,
+              {
+                preSendResponseId: opts.preSendCursor?.responseId,
+                preSendCandidateId: opts.preSendCursor?.candidateId,
+                expectedCandidateId: lastCandidateId || undefined,
+                prepared: opts.prepared,
+                maxAttempts: 1
+              }
+            ).then((recovered) => {
+              if (finished || combinedSignal.aborted) return
+              if (recovered) {
+                const hasMoreText = recovered.text.length > lastText.length
+                const hasNewMedia = Boolean(recovered.media?.length) && !lastText
+                const stableComplete = attemptNum >= 2 && Boolean(recovered.text) && recovered.text.length >= lastText.length
+                if (hasMoreText || hasNewMedia || stableComplete) {
+                  finished = true
+                  resolve({ kind: 'recovered', event: recovered })
+                  return
+                }
+              }
+              schedule()
+            }).catch(() => {
+              if (!finished && !combinedSignal.aborted) schedule()
+            })
+          }, GEMINI_WEB_STALL_RECOVERY_MS)
+        }
+        schedule()
+      })
+
+    try {
+      const outcome = await Promise.race([
+        readOutcome,
+        abortPromise,
+        ...(accepted && run.sessionId && streamState.stallChecks < MAX_STALL_RECOVERY_CHECKS ? [waitForStallRecovery()] : [])
+      ])
+      return outcome
+    } catch (error) {
+      if (overallController.signal.aborted && !signal.aborted) {
+        throw new GeminiWebRpcError(504, 'Gemini Web turn timed out while streaming its response', 'TURN_TIMEOUT')
+      }
+      if (idleController.signal.aborted && !signal.aborted) {
+        throw new GeminiWebRpcError(504, 'Gemini Web timed out while streaming its response', 'STREAM_IDLE_TIMEOUT')
+      }
+      throw error
+    } finally {
+      finished = true
+      clearStall()
+      clearTimeout(idleTimer)
+    }
+  }
 
   const markAccepted = (sid: string) => {
     if (sid) {
@@ -1260,6 +1654,7 @@ async function consumeGeminiWebStream(opts: {
     }
     if (accepted) return
     accepted = true
+    streamState.accepted = true
     onEvent({
       type: 'accepted',
       accountId,
@@ -1273,11 +1668,17 @@ async function consumeGeminiWebStream(opts: {
     const snap = accumulator.snapshot(done)
     if (!snap) return
     if (snap.conversationId) markAccepted(snap.conversationId)
+    if (snap.candidateId.startsWith('rc_')) lastCandidateId = snap.candidateId
     if (!replyId) {
       replyId = snap.candidateId.startsWith('rc_') ? `geminiweb_${snap.candidateId}` : `geminiweb_reply_${messageId}`
     }
     const metaSig = JSON.stringify([snap.thought, snap.tools, snap.media])
     if (!done && snap.text === lastText && metaSig === lastMetaSig) return
+    const now = Date.now()
+    if (snap.text && timings.firstTextMs === undefined) timings.firstTextMs = now - startedAtMs
+    if ((snap.text || snap.media.length > 0 || snap.tools.length > 0) && timings.renderEmitMs === undefined) {
+      timings.renderEmitMs = now - startedAtMs
+    }
     if (snap.text.length > lastText.length || done) lastText = snap.text
     lastMetaSig = metaSig
     if (done && snap.conversationId && snap.candidateId.startsWith('rc_')) {
@@ -1303,8 +1704,6 @@ async function consumeGeminiWebStream(opts: {
     })
   }
 
-  let recoveryAttempted = false
-
   const toStreamRpcError = (event: Extract<import('./geminiWebProtocol').BatchexecuteEvent, { kind: 'error' }>): GeminiWebRpcError => {
     const status = event.code === 16 || event.code === 401 ? 401
       : event.code === 7 || event.code === 403 ? 403
@@ -1319,6 +1718,11 @@ async function consumeGeminiWebStream(opts: {
       if (event.kind === 'error') {
         throw toStreamRpcError(event)
       }
+      if (!streamState.firstFrameReceived) {
+        streamState.firstFrameReceived = true
+        timings.firstFrameMs = Date.now() - startedAtMs
+      }
+      if (parser.detectedLengthUnit) streamState.frameLengthUnit = parser.detectedLengthUnit
       accumulator.push(event.payload)
       markAccepted(run.sessionId || accumulator.snapshot(false)?.conversationId || '')
       publish(false)
@@ -1329,13 +1733,39 @@ async function consumeGeminiWebStream(opts: {
     reader = body.getReader()
     const decoder = new TextDecoder()
     for (;;) {
-      const { value, done } = await withIdle(reader.read())
+      const outcome = await readWithIdleAndStallRecovery(reader.read())
+      if (outcome.kind === 'recovered') {
+        recoveryAttempted = true
+        timings.totalMs = Date.now() - startedAtMs
+        logGeminiWebStreamDiagnostic({
+          phase: 'history-recovery',
+          outcome: 'ok',
+          httpStatus: 200,
+          elapsedMs: timings.totalMs,
+          headersReceived: true,
+          firstFrameReceived: streamState.firstFrameReceived,
+          accepted: true,
+          connectTimedOut: false,
+          userCancelled: false,
+          stallChecks: streamState.stallChecks,
+          frameLengthUnit: streamState.frameLengthUnit,
+          ...timings
+        })
+        onEvent(outcome.event)
+        return
+      }
+      const { value, done } = outcome.result
       overallSignal.throwIfAborted()
       if (done) {
         const tail = decoder.decode()
         if (tail) handleChunk(tail)
         for (const event of parser.finish()) {
           if (event.kind === 'error') throw toStreamRpcError(event)
+          if (!streamState.firstFrameReceived) {
+            streamState.firstFrameReceived = true
+            timings.firstFrameMs = Date.now() - startedAtMs
+          }
+          if (parser.detectedLengthUnit) streamState.frameLengthUnit = parser.detectedLengthUnit
           accumulator.push(event.payload)
         }
         break
@@ -1346,9 +1776,38 @@ async function consumeGeminiWebStream(opts: {
     const hasFinalContent = Boolean(finalSnap && (finalSnap.text || finalSnap.media.length > 0 || finalSnap.tools.length > 0))
     if (!hasFinalContent) {
       recoveryAttempted = true
-      const recovered = await recoverGeminiWebReplyFromHistory(accountId, conversationId, messageId, run.sessionId, opts.promptText, replyId, overallSignal)
+      const recovered = await recoverGeminiWebReplyFromHistory(
+        accountId,
+        conversationId,
+        messageId,
+        run.sessionId,
+        opts.promptText,
+        replyId,
+        overallSignal,
+        {
+          preSendResponseId: opts.preSendCursor?.responseId,
+          preSendCandidateId: opts.preSendCursor?.candidateId,
+          expectedCandidateId: lastCandidateId || undefined,
+          prepared: opts.prepared
+        }
+      )
       if (recovered) {
         markAccepted(run.sessionId || '')
+        timings.totalMs = Date.now() - startedAtMs
+        logGeminiWebStreamDiagnostic({
+          phase: 'history-recovery',
+          outcome: 'ok',
+          httpStatus: 200,
+          elapsedMs: timings.totalMs,
+          headersReceived: true,
+          firstFrameReceived: streamState.firstFrameReceived,
+          accepted: true,
+          connectTimedOut: false,
+          userCancelled: false,
+          stallChecks: streamState.stallChecks,
+          frameLengthUnit: streamState.frameLengthUnit,
+          ...timings
+        })
         onEvent(recovered)
         return
       }
@@ -1364,21 +1823,65 @@ async function consumeGeminiWebStream(opts: {
     }
     markAccepted(run.sessionId || '')
     publish(true)
+    timings.totalMs = Date.now() - startedAtMs
+    logGeminiWebStreamDiagnostic({
+      phase: 'stream',
+      outcome: 'ok',
+      httpStatus: 200,
+      elapsedMs: timings.totalMs,
+      headersReceived: true,
+      firstFrameReceived: streamState.firstFrameReceived,
+      accepted: true,
+      connectTimedOut: false,
+      userCancelled: false,
+      stallChecks: streamState.stallChecks,
+      frameLengthUnit: streamState.frameLengthUnit,
+      ...timings
+    })
   } catch (error) {
     if (signal.aborted) throw error
     if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
       throw error
     }
     if (accepted && run.sessionId && !recoveryAttempted) {
-      const recovered = await recoverGeminiWebReplyFromHistory(accountId, conversationId, messageId, run.sessionId, opts.promptText, replyId, signal)
-        .catch(() => null)
+      const recovered = await recoverGeminiWebReplyFromHistory(
+        accountId,
+        conversationId,
+        messageId,
+        run.sessionId,
+        opts.promptText,
+        replyId,
+        overallSignal,
+        {
+          preSendResponseId: opts.preSendCursor?.responseId,
+          preSendCandidateId: opts.preSendCursor?.candidateId,
+          expectedCandidateId: lastCandidateId || undefined,
+          prepared: opts.prepared
+        }
+      ).catch(() => null)
       if (recovered) {
+        timings.totalMs = Date.now() - startedAtMs
+        logGeminiWebStreamDiagnostic({
+          phase: 'history-recovery',
+          outcome: 'ok',
+          httpStatus: 200,
+          elapsedMs: timings.totalMs,
+          headersReceived: true,
+          firstFrameReceived: streamState.firstFrameReceived,
+          accepted: true,
+          connectTimedOut: false,
+          userCancelled: false,
+          stallChecks: streamState.stallChecks,
+          frameLengthUnit: streamState.frameLengthUnit,
+          ...timings
+        })
         onEvent(recovered)
         return
       }
     }
     throw error
   } finally {
+    clearTimeout(overallTimer)
     transport.abort()
     if (reader) {
       try {
@@ -1393,8 +1896,8 @@ async function consumeGeminiWebStream(opts: {
 }
 
 /**
- * Fallback when the streaming transport closes early or omits frames: read the
- * conversation's own bootstrap history and emit the assistant turn after our prompt.
+ * Fallback when the streaming transport closes early, stalls, or omits frames: read the
+ * conversation's own bootstrap history and emit the assistant turn strictly after our prompt.
  */
 async function recoverGeminiWebReplyFromHistory(
   accountId: string,
@@ -1403,21 +1906,40 @@ async function recoverGeminiWebReplyFromHistory(
   sessionId: string | undefined,
   promptText: string,
   fallbackReplyId: string,
-  signal: AbortSignal
-): Promise<GeminiWebTurnEvent | null> {
+  signal: AbortSignal,
+  opts?: {
+    preSendResponseId?: string
+    preSendCandidateId?: string
+    expectedCandidateId?: string
+    prepared?: PreparedGeminiWebSession
+    maxAttempts?: number
+  }
+): Promise<Extract<GeminiWebTurnEvent, { type: 'stream' }> | null> {
   if (!sessionId) return null
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const maxAttempts = opts?.maxAttempts ?? 3
+  const normalizedPrompt = promptText.trim()
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     signal.throwIfAborted()
     if (attempt > 0) await sleep(1200 * attempt, undefined, { signal })
-    const transcript = await fetchGeminiWebConversation(accountId, sessionId)
+    const transcript = await fetchGeminiWebConversation(accountId, sessionId, {
+      prepared: opts?.prepared,
+      signal
+    })
     signal.throwIfAborted()
-    const normalizedPrompt = promptText.trim()
     const promptIdx = transcript.messages.findLastIndex((m) =>
       m.role === 'user' &&
+      (!opts?.preSendResponseId || m.id !== opts.preSendResponseId) &&
       (normalizedPrompt ? m.text.trim() === normalizedPrompt : !m.text.trim() && Boolean(m.media?.length))
     )
     if (promptIdx < 0) continue
-    const reply = transcript.messages.slice(promptIdx + 1).find((m) => m.role === 'assistant' && (m.text || m.media?.length))
+    const candidates = transcript.messages.slice(promptIdx + 1).filter((m) =>
+      m.role === 'assistant' &&
+      (m.text || m.media?.length) &&
+      (!opts?.preSendCandidateId || m.id !== opts.preSendCandidateId)
+    )
+    const reply = opts?.expectedCandidateId
+      ? candidates.find((m) => m.id === opts.expectedCandidateId)
+      : candidates[0]
     if (!reply) continue
     return {
       type: 'stream',

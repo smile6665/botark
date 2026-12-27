@@ -127,7 +127,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
 
     if (event.error) {
       const wasAccepted = turn.acceptedAt !== undefined
-      const failure = this.sendError(event.error.status, event.error.message, wasAccepted)
+      const failure = this.sendError(event.error.status, event.error.message, wasAccepted, event.error.code)
       this.clearTurn(event.accountId, turn)
       this.emit({ type: 'typing', conversationId: turn.conversationId, accountId: event.accountId, isTyping: false })
       this.emitIdle(event.accountId)
@@ -216,14 +216,21 @@ export class GeminiWebAdapter implements PlatformAdapter {
       code === 'TOO_MANY_ATTACHMENTS' ||
       code === 'EMPTY_ATTACHMENT' ||
       code === 'MISSING_DATA'
-    const resolved = status === 401 || status === 403
+    const resolved = status === 401 || status === 403 || code === 'SIGN_IN_REDIRECT' || code === 'COOKIE_MISMATCH' || code === 'CONSENT_REQUIRED'
       ? 'not-connected'
-      : status === 504
+      : status === 504 || code === 'CONNECT_TIMEOUT' || code === 'STREAM_IDLE_TIMEOUT' || code === 'TURN_TIMEOUT'
         ? 'timeout'
         : unsupportedCode
           ? 'unsupported'
           : 'network'
-    const err = new AdapterError(resolved, message)
+    const resolvedMessage = code === 'CONNECT_TIMEOUT'
+      ? 'Gemini 网页版连接超时，请检查网络或代理节点。'
+      : code === 'STREAM_IDLE_TIMEOUT' || code === 'TURN_TIMEOUT'
+        ? 'Gemini 网页版等待回复超时，请重试。'
+        : code === 'TRANSPORT_ABORTED'
+          ? 'Gemini 网页版请求在收到回复前被中断，请检查网络或代理节点。'
+          : message
+    const err = new AdapterError(resolved, resolvedMessage)
     if (status === 499) err.name = 'AbortError'
     return err
   }

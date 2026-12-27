@@ -1490,6 +1490,13 @@ export const useBotStore = create<BotHubState>()(
         }
         if (nextBot && nextAcc && (nextAcc.status === 'online' || nextAcc.status === 'busy' || nextAcc.status === 'attention')) {
           void get().refreshBotHistory(nextBot.id, { reason: 'select' })
+          if (nextBot.platformId === 'gemini-web') {
+            void electronBridge()?.geminiWeb?.rpc?.({
+              accountId: nextAcc.id,
+              action: 'preload',
+              ...(nextBot.activeSessionId ? { conversationId: nextBot.activeSessionId } : {})
+            }).catch(() => undefined)
+          }
         }
         if (nextBot?.platformId === 'orca' && nextAcc && (nextAcc.status === 'online' || nextAcc.status === 'busy' || nextAcc.status === 'attention')) {
           void hydrateOrcaHistoryForBot(nextAcc.id, nextBot)
@@ -2681,6 +2688,10 @@ export const useBotStore = create<BotHubState>()(
       if (!bot || bot.platformId !== 'gemini-web') return
       markSessionSelection(botId)
       setFreshSession(bot, undefined)
+      void electronBridge()?.geminiWeb?.rpc?.({
+        accountId: bot.activeAccountId,
+        action: 'preload'
+      }).catch(() => undefined)
     },
 
     deleteGeminiWebSession: async (botId, sessionId) => {

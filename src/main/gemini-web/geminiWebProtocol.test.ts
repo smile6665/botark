@@ -675,3 +675,71 @@ describe('image-only user turns in Gemini Web history', () => {
   })
 })
 
+describe('GeminiWebBatchexecuteParser UTF-8 byte & UTF-16 char framing', () => {
+  it('emits Chinese and emoji frames immediately for every split point in both UTF-8 byte and UTF-16 char length modes', () => {
+    const payload = [[[['c_utf8', 'r_1', 'rc_1']], ['你好，世界！这是中文流式测试，包含 emoji 🚀 和多行内容。\n第二行：继续输出。']]]
+    const rows = [['wrb.fr', 'hNvQHb', JSON.stringify(payload), null]]
+    const json = JSON.stringify(rows)
+    const expected = [{ kind: 'rpc', rpcId: 'hNvQHb', payload }]
+
+    const utf8Bytes = new TextEncoder().encode(json).byteLength
+    expect(utf8Bytes).toBeGreaterThan(json.length)
+
+    for (const mode of ['utf8-bytes', 'utf16-chars'] as const) {
+      const len = mode === 'utf8-bytes' ? utf8Bytes : json.length
+      const wire = `)]}'\n\n${len}\n${json}\n`
+      for (let split = 0; split <= wire.length; split++) {
+        const parser = new GeminiWebBatchexecuteParser()
+        const events = [
+          ...parser.push(wire.slice(0, split)),
+          ...parser.push(wire.slice(split)),
+          ...parser.finish()
+        ]
+        expect(events).toEqual(expected)
+        expect(parser.detectedLengthUnit).toBe(mode)
+      }
+
+      // Frame must emit immediately upon receiving the final JSON char (before trailing newline arrives).
+      const parser = new GeminiWebBatchexecuteParser()
+      const immediate = parser.push(`)]}'\n\n${len}\n${json}`)
+      expect(immediate).toEqual(expected)
+      expect(parser.detectedLengthUnit).toBe(mode)
+      expect(parser.finish()).toEqual([])
+    }
+  })
+
+  it('handles multi-frame mixed Chinese streams with UTF-8 byte lengths across CRLF and LF', () => {
+    const p1 = [[[['c_multi', 'r_1', 'rc_1']], ['第一段中文回复']]]
+    const p2 = [[[['c_multi', 'r_1', 'rc_1']], ['第一段中文回复，第二段追加内容 🎉']]]
+    const frame = (p: unknown, eol: string) => {
+      const json = JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify(p), null]])
+      return `${new TextEncoder().encode(json).byteLength}${eol}${json}${eol}`
+    }
+    const wire = `)]}'\r\n${frame(p1, '\r\n')}${frame(p2, '\n')}`
+    const parser = new GeminiWebBatchexecuteParser()
+    const collected = []
+    for (const ch of wire) {
+      collected.push(...parser.push(ch))
+    }
+    collected.push(...parser.finish())
+    expect(collected).toEqual([
+      { kind: 'rpc', rpcId: 'hNvQHb', payload: p1 },
+      { kind: 'rpc', rpcId: 'hNvQHb', payload: p2 }
+    ])
+    expect(parser.detectedLengthUnit).toBe('utf8-bytes')
+  })
+
+  it('does not prematurely parse or fail on a partial UTF-16 char-counted Chinese frame', () => {
+    const text = '测试中文'.repeat(20)
+    const payload = [[[['c_partial', 'r_1', 'rc_1']], [text]]]
+    const json = JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify(payload), null]])
+    const header = `)]}'\n${json.length}\n`
+    const partial = header + json.slice(0, Math.floor(json.length * 0.6))
+    const parser = new GeminiWebBatchexecuteParser()
+    expect(parser.push(partial)).toEqual([])
+    const rest = parser.push(json.slice(Math.floor(json.length * 0.6)) + '\n')
+    expect(rest).toEqual([{ kind: 'rpc', rpcId: 'hNvQHb', payload }])
+    expect(parser.finish()).toEqual([])
+  })
+})
+

@@ -23,6 +23,7 @@ import {
   getGeminiWebAccountPrefs,
   listGeminiWebAccounts,
   listGeminiWebCookieNames,
+  preloadGeminiWebSession,
   probeGeminiWebSession,
   renameGeminiWebConversation,
   sendAndStreamGeminiWebMessage,
@@ -287,6 +288,13 @@ export function registerGeminiWebIpc(): void {
             ...(req.gemName !== undefined ? { gemName: req.gemName || undefined } : {})
           })
           return { ok: true, status: 200, data: next }
+        }
+        case 'preload': {
+          const warmed = await preloadGeminiWebSession(req.accountId, {
+            conversationId: req.conversationId,
+            gemId: req.gemId
+          })
+          return { ok: true, status: 200, data: warmed }
         }
         default:
           return { ok: false, status: 400, message: 'Unknown gemini-web RPC action' }

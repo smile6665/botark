@@ -2347,6 +2347,7 @@ export interface GeminiWebRpcRequest {
     | 'deleteConversation'
     | 'fetchMedia'
     | 'setPrefs'
+    | 'preload'
   pageSize?: number
   conversationId?: string
   title?: string

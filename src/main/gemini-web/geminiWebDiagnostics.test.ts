@@ -162,4 +162,47 @@ describe('geminiWebDiagnostics', () => {
     expect(output).not.toContain('alice@example.com')
     expect(output).not.toContain('SAPISIDHASH ')
   })
+
+  it('logs redacted stream stage timings without leaking prompt or secret data', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    const { logGeminiWebStreamDiagnostic } = await import('./geminiWebDiagnostics')
+    logGeminiWebStreamDiagnostic({
+      phase: 'stream',
+      outcome: 'ok',
+      httpStatus: 200,
+      elapsedMs: 1234.4,
+      headersReceived: true,
+      firstFrameReceived: true,
+      accepted: true,
+      connectTimedOut: false,
+      userCancelled: false,
+      prepareMs: 12,
+      cursorMs: 0,
+      bootstrapMs: 0,
+      uploadMs: 0,
+      headersMs: 320,
+      firstFrameMs: 410,
+      firstTextMs: 425,
+      renderEmitMs: 426,
+      totalMs: 1234,
+      bootstrapCacheHit: true,
+      cursorCacheHit: true,
+      stallChecks: 1,
+      frameLengthUnit: 'utf8-bytes'
+    })
+    const output = info.mock.calls.map((call) => call.map(String).join(' ')).join('\n')
+    expect(output).toContain('[gemini-web-stream]')
+    expect(output).toContain('"phase":"stream"')
+    expect(output).toContain('"outcome":"ok"')
+    expect(output).toContain('"prepareMs":12')
+    expect(output).toContain('"headersMs":320')
+    expect(output).toContain('"firstFrameMs":410')
+    expect(output).toContain('"firstTextMs":425')
+    expect(output).toContain('"renderEmitMs":426')
+    expect(output).toContain('"totalMs":1234')
+    expect(output).toContain('"bootstrapCacheHit":true')
+    expect(output).toContain('"cursorCacheHit":true')
+    expect(output).toContain('"frameLengthUnit":"utf8-bytes"')
+    expect(output).toContain('"stallChecks":1')
+  })
 })
