@@ -620,8 +620,10 @@ export async function streamChat(
       if (!waitingForBody) {
         if (allBubblesDone()) {
           clearStallCheck()
-        } else if (hasRealBody(id)) {
-          const currentText = texts.get(id) ?? ''
+        } else {
+          // A later bubble may stall at its start or placeholder. Arm once
+          // for that bubble, but don't let placeholder churn defer recovery.
+          const currentText = hasRealBody(id) ? texts.get(id) ?? '' : ''
           if (lastBodyTexts.get(id) !== currentText) {
             lastBodyTexts.set(id, currentText)
             stallChecks = 0
@@ -890,8 +892,8 @@ export async function streamChat(
     }
     switch (e.name) {
       case 'delta.message_start':
-        if (!started) break
-        if (!id) break
+        // A slower feed may replay the start after the other feed finished.
+        if (!id || doneIds.has(id)) break
         ensureBubble(id)
         updateWidgets(id)
         clearSettle()
@@ -931,7 +933,7 @@ export async function streamChat(
         break
       }
       case 'delta.placeholder': {
-        if (!started || !id) break
+        if (!id || doneIds.has(id)) break
         ensureBubble(id)
         updateWidgets(id)
         if (!texts.get(id)) {
@@ -1212,9 +1214,13 @@ export async function streamChat(
     if (initialSessionId) params['session_id'] = initialSessionId
     if (input.messageOrigin) params['message_origin'] = input.messageOrigin
     sending = true
+    let sendAttempt = 0
     const openSend = async (sendParams: Record<string, unknown>): Promise<{ handle: SubscriptionHandle; value: Record<string, unknown> }> => {
+      const attempt = ++sendAttempt
       const handle = await abortable(signal, async () => {
         const h = await gw.subscribe('chat.stream', sendParams, (raw) => {
+          // A rejected stream must not bind its session to the fresh retry.
+          if (attempt !== sendAttempt) return
           const event = chatEvent(raw)
           if (event) onEvent(event, true)
         }, signal, () => { dispatched = true })

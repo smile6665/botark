@@ -1965,6 +1965,25 @@ describe('Muse room late thread sync and mid-reply stall recovery', () => {
     await expect(turn).resolves.toMatchObject({ sessionId: 'sess_fresh_room', text: 'Fresh rotated reply' })
   })
 
+  it('ignores late events from a rejected send while waiting for a fresh room session', async () => {
+    const first = deferred<WireData>()
+    fake.plans.send.push({ ack: first.promise }, { ack: Promise.resolve({ message_id: 'usr_new' }) })
+    const onSessionId = vi.fn()
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'old', threadSync: true, allowLateThreadSync: true, onSessionId
+    }, (u) => updates.push(u), { signal: controller.signal })
+    await tick()
+    first.reject(new MuseGatewayError('chat.stream: invalid session origin or lifecycle', 'http', 400))
+    await tick()
+    fake.feeds.send[0]!.push('message.assistant', {
+      session_id: 'old', message_id: 'stale', display_text: 'Stale'
+    })
+    fake.pushChatEvent('message.user', { session_id: 'fresh', message_id: 'usr_new' })
+    expect(onSessionId).toHaveBeenCalledExactlyOnceWith('fresh')
+    expect(updates).toEqual([])
+    expect(fake.feeds.send).toHaveLength(2)
+  })
+
   it('completes when reply arrives only through the independent thread subscription', async () => {
     fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_thread_only', message_id: 'usr_t1' }) })
     turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
@@ -2012,6 +2031,39 @@ describe('Muse room late thread sync and mid-reply stall recovery', () => {
       text: '先说半句，后面已经完整补齐了。'
     })
     expect(updates.filter((u) => u.done)).toHaveLength(1)
+  })
+
+  it('recovers a second bubble when the first completed and only the next placeholder arrived', async () => {
+    const own = { session_id: 'sess_1', parent_message_id: 'usr_1' }
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'sess_1', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal })
+    await tick()
+    fake.pushChatEvent('message.assistant', { ...own, message_id: 'a', display_text: 'First' }, 1)
+    fake.pushChatEvent('delta.placeholder', { ...own, message_id: 'b', text: 'Working…' }, 2)
+    fake.historyPayload = {
+      events: [{ type: 'message.assistant', ...own, message_id: 'b', display_text: 'Second', status: 'completed' }]
+    }
+    await tick(12_000)
+    expect(fake.historyCalls).toBe(1)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({ text: 'First\n\nSecond' })
+    expect(fake.feeds.send).toHaveLength(1)
+  })
+
+  it.each(['delta.message_start', 'delta.placeholder'])('ignores a delayed %s from the other feed after completion', async (name) => {
+    const own = { session_id: 'sess_1', parent_message_id: 'usr_1', message_id: 'a' }
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'sess_1', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal })
+    await tick()
+    fake.feeds.thread[0]!.push('message.assistant', { ...own, display_text: 'Final' }, 3)
+    await tick(1000)
+    fake.pushChatEvent(name, { ...own, text: 'Working…' }, 1)
+    await tick(500)
+    expect(updates.map((u) => [u.text, u.done])).toEqual([['Final', true]])
+    expect(fake.feeds.thread[0]!.cancel).toHaveBeenCalledOnce()
+    await expect(turn).resolves.toMatchObject({ text: 'Final' })
   })
 
   it('does not poll history during normal streaming', async () => {

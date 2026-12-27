@@ -1175,10 +1175,17 @@ async function memberReply(
     }
     publishLiveReply()
   }) : member.platform === 'meta-muse' ? getBridge()?.muse?.onEvent?.((event) => {
-    if (signal.aborted || event.type !== 'stream' || event.conversationId !== conversationId ||
+    if (signal.aborted || (event.type !== 'stream' && event.type !== 'room-session') || event.conversationId !== conversationId ||
         event.accountId !== member.accountId) return
+    if (event.type === 'room-session') {
+      if (accepted) rememberAcceptedSession(event.sessionId)
+      return
+    }
     const eventSessionId = (event as { sessionId?: string }).sessionId
-    if (eventSessionId && !sessionId) sessionId = eventSessionId
+    if (eventSessionId && !sessionId) {
+      if (accepted) rememberAcceptedSession(eventSessionId)
+      else sessionId = eventSessionId
+    }
     const text = stripFinalPrefix(event.text)
     if (text.trim() || event.media?.length) {
       live.set(event.messageId, { text, media: event.media, sessionId: eventSessionId })

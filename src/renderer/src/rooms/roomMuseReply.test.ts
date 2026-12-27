@@ -142,6 +142,44 @@ describe('Collaboration room Muse completion and live preview (#237)', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps a late Muse session when ACK had no session and the stream fails mid-reply', async () => {
+    const { room, emitMuseStream } = setupMuseRoom({
+      startSession: async () => ({ sessionId: null }),
+      museSend: async (msg) => {
+        msg.onAccepted?.()
+        emitMuseStream({
+          type: 'stream', accountId: msg.accountId, conversationId: msg.conversationId,
+          sessionId: 'sess_late', messageId: 'a', text: 'Partial', done: false
+        })
+        throw new Error('stream failed')
+      }
+    })
+    await submitBrief(room.id, '@Muse review this')
+    expect(useRooms.getState().rooms[0]!.members[0]!.sessionId).toBe('sess_late')
+    expect(useRooms.getState().rooms[0]!.messages.some((m) => m.text === 'Partial')).toBe(false)
+  })
+
+  it('persists a late session before any bubble, only for the accepted room turn and account', async () => {
+    let beforeMatch: string | undefined
+    const { room, emitMuseStream } = setupMuseRoom({
+      museSend: async (msg) => {
+        const event = {
+          type: 'room-session' as const, accountId: msg.accountId, conversationId: msg.conversationId, sessionId: 'rotated'
+        }
+        emitMuseStream(event)
+        msg.onAccepted?.()
+        emitMuseStream({ ...event, accountId: 'other' })
+        emitMuseStream({ ...event, conversationId: 'room-turn-other' })
+        beforeMatch = useRooms.getState().rooms[0]!.members[0]!.sessionId
+        emitMuseStream(event)
+        throw new Error('stream failed before reply')
+      }
+    })
+    await submitBrief(room.id, '@Muse review this')
+    expect(beforeMatch).toBe('sess_muse')
+    expect(useRooms.getState().rooms[0]!.members[0]).toMatchObject({ sessionId: 'rotated', cursor: 0 })
+  })
+
   it('shows Muse live preview in liveReplies while sendMessage is still pending, then publishes once', async () => {
     const pending = deferred<SendReceipt>()
     let request: OutgoingMessage | undefined

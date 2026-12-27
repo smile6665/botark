@@ -232,6 +232,52 @@ describe('Muse session lifecycle', () => {
     }
   })
 
+  it('reports a room session from a late user event without a second acceptance or a direct session switch', async () => {
+    vi.useFakeTimers()
+    vi.stubEnv('BOTHUB_MUSE_TRANSPORT', 'native')
+    mocks.getCookies.mockResolvedValue([hatch('signed-in')])
+    const subscribe = vi.fn(async (method: string): Promise<SubscriptionHandle> => {
+      const done = deferred<void>()
+      return {
+        ack: Promise.resolve(method === 'chat.stream' ? { message_id: 'user' } : { ok: true }),
+        done: done.promise,
+        cancel: () => done.resolve()
+      }
+    })
+    const gateway = Object.assign(new EventEmitter(), {
+      isReady: () => true, connect: async () => undefined, request: vi.fn().mockResolvedValue({}), subscribe
+    })
+    const chat = new MuseChatChannel(gateway as unknown as MuseNativeGateway)
+    const internals = manager as unknown as {
+      native: { get: (account: string) => unknown }
+      sessions: Map<string, { activeSessionId?: string; roomSessions: Set<string> }>
+    }
+    vi.spyOn(internals.native, 'get').mockReturnValue({ accountId: 'account', nodeId: 'dev', gateway, chat })
+    const events: Array<{ type: string }> = []
+    manager.onEvent((event) => events.push(event))
+    try {
+      const send = manager.rpc('account', 'chat.stream', { items: [] }, 'room-turn-late', 'send')
+      await vi.advanceTimersByTimeAsync(0)
+      const session = internals.sessions.get('account')!
+      session.activeSessionId = 'direct'
+      chat.emit('event', { name: 'message.user', seq: 1, payload: { message_id: 'user', session_id: 'room' } })
+      expect(events.filter((e) => e.type === 'sent')).toHaveLength(1)
+      expect(events.filter((e) => e.type === 'room-session')).toEqual([{
+        type: 'room-session', accountId: 'account', conversationId: 'room-turn-late', sendId: 'send', sessionId: 'room'
+      }])
+      expect(session.activeSessionId).toBe('direct')
+      expect(session.roomSessions.has('room')).toBe(true)
+      chat.emit('event', { name: 'message.assistant', seq: 2, payload: {
+        message_id: 'a', session_id: 'room', parent_message_id: 'user', display_text: 'reply'
+      } })
+      await vi.advanceTimersByTimeAsync(1500)
+      await expect(send).resolves.toMatchObject({ text: 'reply', session_id: 'room' })
+    } finally {
+      chat.stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('does not deliver room or unscoped watcher messages to the direct chat', async () => {
     await manager.ensure('direct-bot', 'account')
     const internals = manager as unknown as {

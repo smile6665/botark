@@ -1229,7 +1229,13 @@ export class MuseSessionManager {
         ? (params['message_origin'] as Record<string, unknown>) : undefined,
       items: extractChatItems(params),
       onAck: (resolved) => this.acceptTurn(accountId, turn, resolved),
-      onSessionId: (resolved) => this.bindTurnSession(accountId, turn, resolved),
+      onSessionId: (resolved) => {
+        this.bindTurnSession(accountId, turn, resolved)
+        // A matching message.user can be the last event before a disconnect.
+        if (turn.room && conversationId && this.activeStreams.get(accountId) === turn) {
+          this.emit({ type: 'room-session', accountId, conversationId, sendId: turn.id, sessionId: resolved })
+        }
+      },
       canCancel: () => turn.generation.latestTurn === turn && !turn.generation.controller.signal.aborted
     }, (update) => {
       const messageId = `muse_native_${update.messageId}`

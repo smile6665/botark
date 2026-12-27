@@ -360,6 +360,8 @@ export type MuseMainEvent =
   | { type: 'status'; status: MuseSessionStatus }
   /** The platform acknowledged the user message of the turn in flight. */
   | { type: 'sent'; accountId: string; conversationId?: string }
+  /** A matching event supplied the room session after the send ACK. */
+  | { type: 'room-session'; accountId: string; conversationId: string; sessionId: string }
   | { type: 'approvals'; accountId: string; pending: unknown[] }
   | {
       type: 'stream'
