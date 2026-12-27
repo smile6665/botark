@@ -199,6 +199,7 @@ export function GeminiWebConversationsSection({
     const reqSeq = ++refreshSeqRef.current
     loadingMoreHandleRef.current = null
     setLoading(true)
+    setLoadingMore(false)
     setError(null)
     setLoadMoreError(null)
     try {
@@ -271,16 +272,19 @@ export function GeminiWebConversationsSection({
     setItems([])
     setNextPageHandle(undefined)
     setHasMore(false)
+    setLoadingMore(false)
     setLoadMoreError(null)
     setError(null)
+    loadingMoreHandleRef.current = null
     void refresh()
+    return () => {
+      refreshSeqRef.current += 1
+      loadingMoreHandleRef.current = null
+    }
   }, [refresh])
 
-  useEffect(() => {
-    if (!activeSessionId) return
-    void refresh()
-  }, [activeSessionId, refresh])
-
+  // Do NOT reset loaded pages back to page 1 when selecting an already-visible conversation.
+  // Only pin a truly new c_* session id not present in the loaded list.
   const displayItems = useMemo(() => {
     if (!activeSessionId || !/^c_[\w-]+$/.test(activeSessionId)) return items
     if (items.some((c) => c.conversationId === activeSessionId)) return items

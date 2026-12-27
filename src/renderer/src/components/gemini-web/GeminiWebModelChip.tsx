@@ -12,7 +12,13 @@ function foldLabel(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim()
 }
 
-export function GeminiWebModelChip({ accountId }: { accountId: string }) {
+export function GeminiWebModelChip({
+  accountId,
+  activeSessionId
+}: {
+  accountId: string
+  activeSessionId?: string
+}) {
   useDesktopLocale()
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -66,14 +72,19 @@ export function GeminiWebModelChip({ accountId }: { accountId: string }) {
   }, [accountId, loadPrefs])
 
   useEffect(() => {
+    setReportedModel(undefined)
+  }, [activeSessionId])
+
+  useEffect(() => {
     const b = gwBridge()
     if (!b?.onEvent || !accountId) return
     return b.onEvent((event) => {
-      if (event.type === 'stream' && event.accountId === accountId && event.reportedModel) {
-        setReportedModel(event.reportedModel)
-      }
+      if (event.type !== 'stream' || event.accountId !== accountId || !event.reportedModel) return
+      // Scope reported model strictly to the currently viewed session when known.
+      if (activeSessionId && event.sessionId && event.sessionId !== activeSessionId) return
+      setReportedModel(event.reportedModel)
     })
-  }, [accountId])
+  }, [accountId, activeSessionId])
 
   useEffect(() => {
     if (!open) return
@@ -97,6 +108,8 @@ export function GeminiWebModelChip({ accountId }: { accountId: string }) {
     if (res.ok) {
       setSelectedId(opt?.id)
       setSelectedLabel(opt?.label)
+      // Separate "next-send selection" from the previous turn's reported model.
+      setReportedModel(undefined)
       setOpen(false)
     } else {
       setError(res.message)

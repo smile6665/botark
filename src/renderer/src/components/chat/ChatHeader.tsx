@@ -143,7 +143,11 @@ export const ChatHeader = memo(function ChatHeader({ bot, showTranscriptSearch }
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {bot.platformId === 'hark' && <HarkProjects key={bot.activeAccountId} botId={bot.id} compact />}
         {bot.platformId === 'gemini-web' && bot.activeAccountId && (
-          <GeminiWebModelChip key={bot.activeAccountId} accountId={bot.activeAccountId} />
+          <GeminiWebModelChip
+            key={bot.activeAccountId}
+            accountId={bot.activeAccountId}
+            activeSessionId={bot.activeSessionId}
+          />
         )}
         {activityLine ? (
           <span
