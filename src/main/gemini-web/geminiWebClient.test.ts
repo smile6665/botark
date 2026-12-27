@@ -1820,4 +1820,64 @@ describe('Gemini Web attachment uploads', () => {
       reportedModel: '3.6 Flash'
     })
   })
+
+  it('freezes the chosen model before awaiting /app so mid-flight pref changes cannot hijack the turn', async () => {
+    const { fetchGeminiWebModels, setGeminiWebAccountPrefs } = await import('./geminiWebClient')
+    const modelPayload = Array.from({ length: 16 }, () => null as unknown)
+    modelPayload[15] = [
+      ['56fdd199312815e2', 'Flash', 'Fast'],
+      ['e6fa609c3fa255c0', 'Pro', 'Reasoning']
+    ]
+    let releaseApp!: (r: Response) => void
+    fetchRpc.mockImplementation((url) => {
+      if (String(url).endsWith('/app')) return new Promise<Response>((r) => { releaseApp = r })
+      if (String(url).includes('batchexecute')) {
+        return Promise.resolve(new Response(`)]}'\n\n${wrb('otAQ7b', modelPayload)}`, { status: 200 }))
+      }
+      return Promise.resolve(streamResponse([
+        ")]}'\n\n" + wrb('hNvQHb', [[[['c_frz1234567890', 'r_f1', 'rc_f1']], ['Done']]])
+      ]))
+    })
+
+    setGeminiWebAccountPrefs('acct', { modelId: 'e6fa609c3fa255c0', modelLabel: 'Pro' })
+    const events: GeminiWebTurnEvent[] = []
+    const sendPromise = sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-freeze-model',
+      text: 'Test freeze',
+      onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(releaseApp).toBeDefined())
+    // User switches to Flash WHILE /app is still in flight
+    setGeminiWebAccountPrefs('acct', { modelId: '56fdd199312815e2', modelLabel: 'Flash' })
+    releaseApp(htmlResponse(APP_HTML))
+    await sendPromise
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    const streamCall = fetchRpc.mock.calls.find(([url]) => String(url).includes('/StreamGenerate'))!
+    expect(new Headers(streamCall[1].headers).get('x-goog-ext-525001261-jspb')).toContain('"e6fa609c3fa255c0"')
+    expect(await fetchGeminiWebModels('acct')).toHaveLength(2)
+  })
+
+  it('invalidates cached models and page handles on invalidateGeminiWebBootstrap', async () => {
+    const { fetchGeminiWebModels, fetchGeminiWebConversationPage, invalidateGeminiWebBootstrap } = await import('./geminiWebClient')
+    const modelPayload = Array.from({ length: 16 }, () => null as unknown)
+    modelPayload[15] = [['56fdd199312815e2', 'Flash', 'Fast']]
+    fetchRpc
+      .mockResolvedValueOnce(htmlResponse(APP_HTML))
+      .mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('otAQ7b', modelPayload)}`, { status: 200 }))
+      .mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('MaZiqc', [null, 'CUR_2', [['c_1', 'One', [1700000500, 0]]]])}`, { status: 200 }))
+    expect(await fetchGeminiWebModels('acct')).toHaveLength(1)
+    const page1 = await fetchGeminiWebConversationPage('acct', 30)
+    expect(page1.nextPageHandle).toBeDefined()
+
+    invalidateGeminiWebBootstrap('acct')
+    // Old page handle must now be rejected after credential invalidation
+    await expect(fetchGeminiWebConversationPage('acct', 30, page1.nextPageHandle)).rejects.toMatchObject({ status: 409 })
+    // Model catalog failure after invalidation must NOT serve stale pre-invalidation catalog
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(new Response('Error', { status: 500 }))
+    expect(await fetchGeminiWebModels('acct')).toEqual([])
+  })
 })

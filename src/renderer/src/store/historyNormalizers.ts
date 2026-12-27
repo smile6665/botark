@@ -498,6 +498,10 @@ function isOmittedPlaceholderText(text: string): boolean {
   return text.startsWith('[消息内容较大') || text.startsWith('[Message body omitted')
 }
 
+function hasFollowUpsWidget(widgets: unknown[] | undefined): boolean {
+  return Boolean(widgets?.some((w) => typeof w === 'object' && w !== null && (w as { kind?: string }).kind === 'gemini_web_follow_ups'))
+}
+
 export function mergeIncomingReply(
   prev: ChatMessage | undefined,
   incoming: IncomingMessage,
@@ -505,11 +509,16 @@ export function mergeIncomingReply(
   authoritative: boolean
 ): ChatMessage {
   const incomingText = incoming.text && !isOmittedPlaceholderText(incoming.text) ? incoming.text : ''
-  const stalePrefix = Boolean(
+  const cleanedFollowUpUpdate = Boolean(
+    hasFollowUpsWidget(incoming.richWidgets) &&
+    prev?.text &&
+    /<(?:FollowUp|ElicitationsGroup|Elicitation)\b/.test(prev.text)
+  )
+  const stalePrefix = !cleanedFollowUpUpdate && Boolean(
     prev?.text && incomingText && !isOmittedPlaceholderText(prev.text) &&
     prev.text.length > incomingText.length && prev.text.startsWith(incomingText)
   )
-  const text = authoritative
+  const text = authoritative || cleanedFollowUpUpdate
     ? incoming.text
     : incomingText && !stalePrefix
       ? incoming.text
@@ -538,8 +547,16 @@ type ReplyDelta = Pick<ChatMessage, 'text' | 'widgets' | 'tools' | 'media' | 'ri
 
 export function mergeReplyDelta(prev: ChatMessage, delta: ReplyDelta, finalized: boolean): ChatMessage {
   // Reconnect can send shorter snapshots. An omitted-body placeholder may be replaced by real text.
-  const text = delta.text && ((delta.text.length > prev.text.length && !finalized) ||
-    (isOmittedPlaceholderText(prev.text) && !isOmittedPlaceholderText(delta.text))) ? delta.text : prev.text
+  const cleanedFollowUpUpdate = Boolean(
+    hasFollowUpsWidget(delta.richWidgets) &&
+    prev.text &&
+    /<(?:FollowUp|ElicitationsGroup|Elicitation)\b/.test(prev.text)
+  )
+  const text = cleanedFollowUpUpdate ||
+    (delta.text && ((delta.text.length > prev.text.length && !finalized) ||
+      (isOmittedPlaceholderText(prev.text) && !isOmittedPlaceholderText(delta.text))))
+    ? delta.text
+    : prev.text
   const widgets = delta.widgets?.length ? delta.widgets : prev.widgets
   const tools = delta.tools?.length ? delta.tools : prev.tools
   const media = prevMediaMerge(prev.media, delta.media)
