@@ -1253,6 +1253,10 @@ export const useBotStore = create<BotHubState>()(
       if (current?.delivery === 'sending') updateMessage(botId, messageId, { delivery: 'accepted', error: undefined })
       ensureAccountLive(message.accountId, 'online', { onlyFrom: ['offline', 'error'] })
     }
+    const onSessionResolved = (sessionId: string) => {
+      if (!isCurrent()) return
+      bindActiveSendSession(sessionId)
+    }
     const applyError = (error: unknown, late = false) => {
       if (!isCurrent()) return
       if (error instanceof SendTimeoutError && isCurrentSession(bot, selection)) get().finishReply(botId)
@@ -1299,6 +1303,7 @@ export const useBotStore = create<BotHubState>()(
           replyToId: message.replyToId,
           replyQuote: message.replyQuote,
           onAccepted,
+          onSessionResolved,
           ...(abortController ? { signal: abortController.signal } : {})
         }),
         SEND_HARD_TIMEOUT_MS,

@@ -859,6 +859,10 @@ export class GeminiWebBatchexecuteParser {
   get detectedLengthUnit(): 'utf16-chars' | 'utf8-bytes' | undefined {
     return this.lastLengthUnit
   }
+
+  get pendingTailLength(): number {
+    return this.buffer.length
+  }
 }
 
 // --- Media, thought, and tool extraction ---

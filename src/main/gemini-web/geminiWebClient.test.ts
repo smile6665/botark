@@ -1697,4 +1697,44 @@ describe('Gemini Web attachment uploads', () => {
     expect(after.bootstrap.atToken).toBe('fresh-token')
     expect(after.cacheHit).toBe(true)
   })
+
+  it('ignores empty wrb.fr [] for acceptance and logs redacted streamErrorKind on trailing parser error', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      fetchRpc
+        .mockResolvedValueOnce(htmlResponse(APP_HTML))
+        .mockResolvedValueOnce(streamResponse([
+          ")]}'\n\n" + wrb('hNvQHb', []),
+          wrb('hNvQHb', [[[['c_diag123456789', 'r_d1', 'rc_d1']], ['Hello']]]),
+          '42\n[["wrb.fr","hNvQHb","truncated'
+        ]))
+        .mockResolvedValueOnce(htmlResponse('<html></html>'))
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        clientMessageId: 'msg-diag-empty',
+        text: 'Diag test',
+        onEvent: (e) => events.push(e)
+      })
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+      const acceptedEvent = events.find((e) => e.type === 'accepted')
+      expect(acceptedEvent).toMatchObject({ sessionId: 'c_diag123456789' })
+      expect(events.filter((e) => e.type === 'accepted')).toHaveLength(1)
+
+      const streamWarn = warnSpy.mock.calls.find((c) => c[0] === '[gemini-web-stream]')
+      expect(streamWarn).toBeDefined()
+      const entry = JSON.parse(String(streamWarn![1]))
+      expect(entry.streamErrorKind).toBe('PARSER_TRUNCATED')
+      expect(entry.isNewChat).toBe(true)
+      expect(entry.hadSessionOnAccept).toBe(true)
+      expect(entry.eofReason).toBe('ERROR')
+      expect(entry.bufferTailLen).toBeGreaterThan(0)
+      expect(entry.recoveryOutcome).toBe('MISS')
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })

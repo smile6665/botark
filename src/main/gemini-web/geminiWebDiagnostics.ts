@@ -253,6 +253,13 @@ export interface GeminiWebStreamDiagnostic {
   cursorCacheHit?: boolean
   stallChecks?: number
   frameLengthUnit?: 'utf16-chars' | 'utf8-bytes'
+  streamErrorKind?: string
+  isNewChat?: boolean
+  hadSessionOnAccept?: boolean
+  sessionLateBound?: boolean
+  eofReason?: string
+  recoveryOutcome?: string
+  bufferTailLen?: number
 }
 
 export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): void {
@@ -287,6 +294,18 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
   }
   if (event.frameLengthUnit === 'utf16-chars' || event.frameLengthUnit === 'utf8-bytes') {
     entry.frameLengthUnit = event.frameLengthUnit
+  }
+  const streamErrorKind = sanitizeReason(event.streamErrorKind)
+  if (streamErrorKind) entry.streamErrorKind = streamErrorKind
+  if (typeof event.isNewChat === 'boolean') entry.isNewChat = event.isNewChat
+  if (typeof event.hadSessionOnAccept === 'boolean') entry.hadSessionOnAccept = event.hadSessionOnAccept
+  if (typeof event.sessionLateBound === 'boolean') entry.sessionLateBound = event.sessionLateBound
+  const eofReason = sanitizeReason(event.eofReason)
+  if (eofReason) entry.eofReason = eofReason
+  const recoveryOutcome = sanitizeReason(event.recoveryOutcome)
+  if (recoveryOutcome) entry.recoveryOutcome = recoveryOutcome
+  if (typeof event.bufferTailLen === 'number' && Number.isFinite(event.bufferTailLen) && event.bufferTailLen >= 0) {
+    entry.bufferTailLen = Math.round(event.bufferTailLen)
   }
   const signature = JSON.stringify(entry)
   const now = Date.now()

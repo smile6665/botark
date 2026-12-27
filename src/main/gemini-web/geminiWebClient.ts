@@ -1570,7 +1570,8 @@ export async function sendAndStreamGeminiWebMessage(
     const streamState: GeminiWebStreamState = {
       firstFrameReceived: false,
       accepted: false,
-      stallChecks: 0
+      stallChecks: 0,
+      isNewChat: !sessionId
     }
     void consumeGeminiWebStream({
       accountId,
@@ -1621,6 +1622,13 @@ export async function sendAndStreamGeminiWebMessage(
         userCancelled: controller.signal.aborted,
         stallChecks: streamState.stallChecks,
         frameLengthUnit: streamState.frameLengthUnit,
+        streamErrorKind: streamState.streamErrorKind,
+        isNewChat: streamState.isNewChat,
+        hadSessionOnAccept: streamState.hadSessionOnAccept,
+        sessionLateBound: streamState.sessionLateBound,
+        eofReason: streamState.eofReason,
+        recoveryOutcome: streamState.recoveryOutcome,
+        bufferTailLen: streamState.bufferTailLen,
         ...timings
       })
       emitTerminal({
@@ -1658,6 +1666,32 @@ interface GeminiWebStreamState {
   accepted: boolean
   stallChecks: number
   frameLengthUnit?: 'utf16-chars' | 'utf8-bytes'
+  isNewChat?: boolean
+  hadSessionOnAccept?: boolean
+  sessionLateBound?: boolean
+  eofReason?: string
+  recoveryOutcome?: string
+  streamErrorKind?: string
+  bufferTailLen?: number
+}
+
+function classifyGeminiWebStreamError(error: unknown): string {
+  if (error instanceof GeminiWebRpcError) {
+    if (error.code === 'STREAM_IDLE_TIMEOUT' || error.code === 'TURN_TIMEOUT' || error.code === 'ABORTED' || error.code === 'TRANSPORT_ABORTED') {
+      return error.code
+    }
+    return 'RPC_ERROR'
+  }
+  const name = error instanceof Error ? error.name : ''
+  const msg = error instanceof Error ? error.message : String(error)
+  if (name === 'TimeoutError') return 'STREAM_IDLE_TIMEOUT'
+  if (name === 'AbortError') return 'TRANSPORT_ABORTED'
+  if (msg.includes('Truncated Gemini Web batchexecute response')) return 'PARSER_TRUNCATED'
+  if (msg.includes('Invalid Gemini Web batchexecute frame header')) return 'PARSER_HEADER'
+  if (msg.includes('exceeds its size limit')) return 'PARSER_SIZE_LIMIT'
+  if (msg.includes('Invalid inner JSON')) return 'PARSER_INNER_JSON'
+  if (msg.includes('Invalid JSON in Gemini Web batchexecute frame')) return 'PARSER_JSON'
+  return 'NETWORK_ERROR'
 }
 
 type StreamTurnEvent = Extract<GeminiWebTurnEvent, { type: 'stream' }>
@@ -1815,6 +1849,13 @@ async function consumeGeminiWebStream(opts: {
         userCancelled: Boolean(diag.userCancelled),
         stallChecks: streamState.stallChecks,
         frameLengthUnit: streamState.frameLengthUnit,
+        streamErrorKind: streamState.streamErrorKind,
+        isNewChat: streamState.isNewChat,
+        hadSessionOnAccept: streamState.hadSessionOnAccept,
+        sessionLateBound: streamState.sessionLateBound,
+        eofReason: streamState.eofReason,
+        recoveryOutcome: streamState.recoveryOutcome,
+        bufferTailLen: streamState.bufferTailLen,
         ...timings
       })
     }
@@ -1963,6 +2004,9 @@ async function consumeGeminiWebStream(opts: {
         cursorSessionId = sid
         cursorEpoch = cursorEpochs.get(cursorKey(accountId, sid)) ?? 0
       }
+      if (accepted && streamState.hadSessionOnAccept === false && !run.sessionId) {
+        streamState.sessionLateBound = true
+      }
       run.sessionId = sid
       if (getAccountGeneration(accountId) === runGeneration) {
         knownAccounts.add(accountId)
@@ -1971,6 +2015,7 @@ async function consumeGeminiWebStream(opts: {
     if (accepted) return
     accepted = true
     streamState.accepted = true
+    streamState.hadSessionOnAccept = Boolean(run.sessionId)
     onEvent({
       type: 'accepted',
       accountId,
@@ -2139,7 +2184,17 @@ async function consumeGeminiWebStream(opts: {
       }
       if (parser.detectedLengthUnit) streamState.frameLengthUnit = parser.detectedLengthUnit
       accumulator.push(event.payload)
-      markAccepted(run.sessionId || accumulator.snapshot(false)?.conversationId || '')
+      const currentSnap = accumulator.snapshot(false)
+      const hasMeaningfulSignal = Boolean(
+        run.sessionId ||
+        currentSnap?.conversationId ||
+        isRealGeminiWebResponseId(currentSnap?.responseId) ||
+        isRealGeminiWebCandidateId(currentSnap?.candidateId) ||
+        hasDisplayContent(currentSnap)
+      )
+      if (hasMeaningfulSignal) {
+        markAccepted(run.sessionId || currentSnap?.conversationId || '')
+      }
       publish(false)
     }
   }
@@ -2169,6 +2224,8 @@ async function consumeGeminiWebStream(opts: {
       if (value) handleChunk(decoder.decode(value, { stream: true }))
     }
     streamFinished = true
+    streamState.eofReason = 'CLEAN_EOF'
+    streamState.bufferTailLen = parser.pendingTailLength
     clearStallCheck()
     const finalSnap = accumulator.snapshot(true)
     const streamHasFinal = hasDisplayContent(finalSnap)
@@ -2200,6 +2257,7 @@ async function consumeGeminiWebStream(opts: {
         )
         : null
       if (match) {
+        streamState.recoveryOutcome = 'MATCHED'
         const { event: recovered, cursor: matchedCursor } = match
         if (matchedCursor) {
           recoveredCursor = matchedCursor
@@ -2222,6 +2280,7 @@ async function consumeGeminiWebStream(opts: {
         })
         return
       }
+      streamState.recoveryOutcome = remainingChecks > 0 ? 'MISS' : 'SKIPPED'
       const emptyError = new GeminiWebRpcError(502, 'Gemini Web returned no StreamGenerate payload')
       if (!accepted) throw emptyError
       finishOnce({
@@ -2238,6 +2297,9 @@ async function consumeGeminiWebStream(opts: {
     publish(true)
   } catch (error) {
     streamFinished = true
+    streamState.streamErrorKind = classifyGeminiWebStreamError(error)
+    streamState.eofReason = streamState.eofReason || (signal.aborted ? 'USER_CANCELLED' : 'ERROR')
+    streamState.bufferTailLen = parser.pendingTailLength
     clearStallCheck()
     if (signal.aborted) {
       const saved = getLastDisplay()
@@ -2278,6 +2340,7 @@ async function consumeGeminiWebStream(opts: {
         }
       ).catch(() => null)
       if (match) {
+        streamState.recoveryOutcome = 'MATCHED'
         const { event: recovered, cursor: matchedCursor } = match
         if (matchedCursor) {
           recoveredCursor = matchedCursor
@@ -2306,6 +2369,7 @@ async function consumeGeminiWebStream(opts: {
         })
         return
       }
+      streamState.recoveryOutcome = 'MISS'
     }
     const saved = getLastDisplay()
     if (saved && hasDisplayContent(saved)) {

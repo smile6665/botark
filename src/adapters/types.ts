@@ -86,6 +86,11 @@ export interface OutgoingMessage {
    * would post the message twice.
    */
   onAccepted?: (sessionId?: string) => void
+  /**
+   * Called once when the platform reveals a real remote session/thread id
+   * (including late bindings that arrive after `onAccepted` fired with no id).
+   */
+  onSessionResolved?: (sessionId: string) => void
   /** Optional abort signal (e.g. Collaboration Room Stop) to cancel waiting for the turn. */
   signal?: AbortSignal
 }

@@ -390,4 +390,39 @@ describe('GeminiWebAdapter', () => {
     expect(events.some((e) => e.type === 'message_delta' && e.messageId === 'geminiweb_reply_int' && e.text === 'Preserved answer')).toBe(true)
     expect(adapter.getStatus('a')).toBe('online')
   })
+
+  it('invokes onSessionResolved once when sessionId arrives late after accepted with empty sessionId', async () => {
+    const adapter = new GeminiWebAdapter()
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({ type: 'accepted', accountId: req.accountId, conversationId: req.conversationId, sessionId: '', messageId: req.clientMessageId! })
+        emitMain({
+          type: 'stream',
+          accountId: req.accountId,
+          conversationId: req.conversationId,
+          sessionId: 'c_late_999',
+          messageId: req.clientMessageId!,
+          replyId: 'geminiweb_reply_late',
+          text: 'Late session reply',
+          done: true,
+          error: { status: 502, code: 'STREAM_INTERRUPTED', message: 'interrupted' }
+        } as GeminiWebMainEvent)
+      })
+      return { ok: true as const, sessionId: '', messageId: req.clientMessageId! }
+    })
+
+    const onAccepted = vi.fn()
+    const onSessionResolved = vi.fn()
+    await expect(adapter.sendMessage({
+      accountId: 'a',
+      conversationId: 'bot-1',
+      text: 'Hi',
+      onAccepted,
+      onSessionResolved
+    })).rejects.toMatchObject({ code: 'no-reply' })
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(onAccepted).toHaveBeenCalledWith(undefined)
+    expect(onSessionResolved).toHaveBeenCalledTimes(1)
+    expect(onSessionResolved).toHaveBeenCalledWith('c_late_999')
+  })
 })

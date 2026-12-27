@@ -1,5 +1,5 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Loader2, MessageSquare, Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import type {
   GeminiWebConversationSummary,
@@ -172,27 +172,51 @@ export function GeminiWebConversationsSection({
   const [busyId, setBusyId] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const refreshSeqRef = useRef(0)
+  const activeAccountRef = useRef(accountId)
+  activeAccountRef.current = accountId
 
   const refresh = useCallback(async () => {
     const b = gwBridge()
     if (!b?.rpc) return
+    const reqAccountId = accountId
+    const reqSeq = ++refreshSeqRef.current
     setLoading(true)
     setError(null)
     try {
-      const res = await b.rpc({ accountId, action: 'listConversations', pageSize: 30 })
+      const res = await b.rpc({ accountId: reqAccountId, action: 'listConversations', pageSize: 30 })
+      if (reqSeq !== refreshSeqRef.current || activeAccountRef.current !== reqAccountId) return
       if (res.ok && Array.isArray(res.data)) {
         setItems(res.data as GeminiWebConversationSummary[])
       } else if (!res.ok) {
         setError(cleanSidebarError(res.message) ?? null)
       }
     } finally {
-      setLoading(false)
+      if (reqSeq === refreshSeqRef.current && activeAccountRef.current === reqAccountId) {
+        setLoading(false)
+      }
     }
   }, [accountId])
 
   useEffect(() => {
+    setItems([])
+    setError(null)
     void refresh()
-  }, [refresh, activeSessionId])
+  }, [refresh])
+
+  useEffect(() => {
+    if (!activeSessionId) return
+    void refresh()
+  }, [activeSessionId, refresh])
+
+  const displayItems = useMemo(() => {
+    if (!activeSessionId || !/^c_[\w-]+$/.test(activeSessionId)) return items
+    if (items.some((c) => c.conversationId === activeSessionId)) return items
+    return [
+      { conversationId: activeSessionId, title: desktopCopy('新对话', 'New conversation'), updatedAtMs: Date.now() },
+      ...items
+    ]
+  }, [items, activeSessionId])
 
   const remove = async (conversationId: string) => {
     if (!window.confirm(t('Delete this conversation?'))) return
@@ -228,7 +252,7 @@ export function GeminiWebConversationsSection({
   return (
     <Section
       title={desktopCopy("Gemini 云端会话", "Gemini Web conversations")}
-      count={items.length}
+      count={displayItems.length}
       action={
         <div className="flex items-center gap-1">
           <button
@@ -251,11 +275,11 @@ export function GeminiWebConversationsSection({
       }
     >
       {error && <p className="mb-2 text-[11.5px] text-status-error">{desktopNotice(error)}</p>}
-      {items.length === 0 ? (
+      {displayItems.length === 0 ? (
         <EmptyLine>{loading ? desktopCopy("正在拉取 Gemini 会话…", "Loading Gemini Web conversations…") : desktopCopy("暂无云端会话", "No cloud conversations yet")}</EmptyLine>
       ) : (
         <div className="max-h-64 space-y-0.5 overflow-y-auto pr-0.5">
-          {items.map((conv) => {
+          {displayItems.map((conv) => {
             const active = conv.conversationId === activeSessionId
             if (renaming?.id === conv.conversationId) {
               return (

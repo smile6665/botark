@@ -28,8 +28,10 @@ interface PendingTurn {
   conversationId: string
   acceptedAt?: number
   acceptedSessionId?: string
+  resolvedSessionId?: string
   hasReply: boolean
   onAccepted?: (sessionId?: string) => void
+  onSessionResolved?: (sessionId: string) => void
   resolve: (outcome: TurnOutcome) => void
   reject: (error: AdapterError) => void
   cleanupAbort?: () => void
@@ -127,6 +129,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
     }
 
     if (event.error) {
+      this.resolveTurnSession(turn, event.sessionId)
       const replyId = event.replyId || `geminiweb_reply_${turn.id}`
       const tools = mergeThoughtTools(replyId, event.thought, event.tools, true)
       const hasContent = Boolean(event.text || tools?.length || event.media?.length || event.richWidgets?.length)
@@ -135,7 +138,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
         this.acceptTurn(turn, event.sessionId)
         this.emit({
           type: 'message_delta',
-          sessionId: event.sessionId || turn.acceptedSessionId,
+          sessionId: event.sessionId || turn.acceptedSessionId || turn.resolvedSessionId,
           messageId: replyId,
           conversationId: turn.conversationId,
           accountId: event.accountId,
@@ -218,10 +221,17 @@ export class GeminiWebAdapter implements PlatformAdapter {
     })
   }
 
-  private acceptTurn(turn: PendingTurn, sessionId?: string): void {
-    if (sessionId && !turn.acceptedSessionId) {
-      turn.acceptedSessionId = sessionId
+  private resolveTurnSession(turn: PendingTurn, sessionId?: string): void {
+    if (!sessionId) return
+    if (!turn.acceptedSessionId) turn.acceptedSessionId = sessionId
+    if (!turn.resolvedSessionId) {
+      turn.resolvedSessionId = sessionId
+      turn.onSessionResolved?.(sessionId)
     }
+  }
+
+  private acceptTurn(turn: PendingTurn, sessionId?: string): void {
+    this.resolveTurnSession(turn, sessionId)
     if (turn.acceptedAt !== undefined) return
     turn.acceptedAt = Date.now()
     turn.onAccepted?.(turn.acceptedSessionId)
@@ -399,6 +409,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
       conversationId: message.conversationId,
       hasReply: false,
       onAccepted: message.onAccepted,
+      onSessionResolved: message.onSessionResolved,
       resolve: resolveTurn,
       reject: (error) => {
         rejectTurn(error)
