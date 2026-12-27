@@ -118,13 +118,7 @@ export function parseGeminiWebModels(raw: unknown): GeminiWebModelOption[] {
 }
 
 export function extractReportedGeminiWebModel(payload: unknown): string | undefined {
-  let visited = 0
-  const visit = (node: unknown, depth: number): string | undefined => {
-    if (depth > 8 || ++visited > 5000) return undefined
-    const arr = asArr(node)
-    if (!arr) return undefined
-    // Server self-reported model tuple inside StreamGenerate frame (e.g. [42]):
-    // [..., "<16-hex-model-id>", null, null, "<display name>", ...]
+  const fromTuple = (arr: unknown[]): string | undefined => {
     for (let i = 0; i + 3 < arr.length; i += 1) {
       const id = arr[i]
       const rawName = arr[i + 3]
@@ -136,16 +130,43 @@ export function extractReportedGeminiWebModel(payload: unknown): string | undefi
         typeof rawName === 'string'
       ) {
         const name = rawName.trim()
-        if (name.length >= 1 && name.length <= 40 && !HEX16_RE.test(name)) return name
+        // Require trailing boolean flag when present, or slot match, to avoid unrelated metadata tuples.
+        if (name.length >= 1 && name.length <= 40 && !HEX16_RE.test(name)) {
+          if (i + 4 < arr.length && typeof arr[i + 4] !== 'boolean' && arr[i + 4] !== null) continue
+          return name
+        }
       }
     }
+    return undefined
+  }
+  const root = asArr(payload)
+  if (!root) return undefined
+  // Prefer Google's verified [42] slot when present (array or serialized JSON string).
+  const slot42 = root[42]
+  if (typeof slot42 === 'string' && slot42.startsWith('[')) {
+    const parsed = tryParseJson(slot42)
+    if (parsed.ok && Array.isArray(parsed.value)) {
+      const hit = fromTuple(parsed.value)
+      if (hit) return hit
+    }
+  } else if (Array.isArray(slot42)) {
+    const hit = fromTuple(slot42)
+    if (hit) return hit
+  }
+  let visited = 0
+  const visit = (node: unknown, depth: number): string | undefined => {
+    if (depth > 8 || ++visited > 5000) return undefined
+    const arr = asArr(node)
+    if (!arr) return undefined
+    const direct = fromTuple(arr)
+    if (direct) return direct
     for (const child of arr) {
       const found = visit(child, depth + 1)
       if (found) return found
     }
     return undefined
   }
-  return visit(payload, 0)
+  return visit(root, 0)
 }
 
 function foldModelLabel(value: string): string {
@@ -955,7 +976,16 @@ export class GeminiWebBatchexecuteParser {
           events.push({ kind: 'error', code, rpcId, message: `Gemini Web RPC ${rpcId || 'unknown'} returned no payload (HTTP ${code})` })
         }
       } else if (envelope[0] === 'e' && typeof envelope[1] === 'number') {
-        events.push({ kind: 'error', code: envelope[1], message: `Gemini Web batchexecute error ${envelope[1]}` })
+        // Batchexecute end-of-stream summary frame: ["e", <frameCount>, null, null, <bytes>]
+        // This is a normal completion trailer, NOT an RPC error.
+        const isCompletionTrailer =
+          envelope.length >= 5 &&
+          envelope[2] === null &&
+          envelope[3] === null &&
+          typeof envelope[4] === 'number'
+        if (!isCompletionTrailer) {
+          events.push({ kind: 'error', code: envelope[1], message: `Gemini Web batchexecute error ${envelope[1]}` })
+        }
       }
     }
   }
@@ -1359,52 +1389,42 @@ export function parseGeminiWebConversations(raw: unknown): {
     }
   }
 
-  const root = asArr(raw)
-  // Live MaZiqc envelope: [null, nextCursor, items[]]
-  if (root && root.length >= 3 && Array.isArray(root[2]) && (root[1] === null || typeof root[1] === 'string')) {
-    parseRows(root[2])
-    if (byId.size > 0 || root[2].length === 0) {
-      if (typeof root[1] === 'string' && root[1]) nextPageToken = root[1]
-      const conversations = [...byId.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-      return { conversations, nextPageToken }
+  const tryConsumeEnvelope = (arr: unknown[]): boolean => {
+    // Live MaZiqc envelope: [null | prevCursor, nextCursor, items[]]
+    if (arr.length >= 3 && Array.isArray(arr[2]) && (arr[1] === null || typeof arr[1] === 'string')) {
+      const before = byId.size
+      parseRows(arr[2])
+      if (byId.size > before || arr[2].length === 0) {
+        if (typeof arr[1] === 'string' && arr[1]) nextPageToken = arr[1]
+        return true
+      }
     }
+    // Legacy / fixture MaZiqc envelope: [items[], nextCursor]
+    if (arr.length === 2 && Array.isArray(arr[0]) && (arr[1] === null || typeof arr[1] === 'string')) {
+      const before = byId.size
+      parseRows(arr[0])
+      if (byId.size > before || arr[0].length === 0) {
+        if (typeof arr[1] === 'string' && arr[1]) nextPageToken = arr[1]
+        return true
+      }
+    }
+    return false
   }
-  // Legacy / fixture MaZiqc envelope: [items[], nextCursor]
-  if (
-    root &&
-    root.length >= 2 &&
-    Array.isArray(root[0]) &&
-    (root[1] === null || typeof root[1] === 'string')
-  ) {
-    parseRows(root[0])
-    if (byId.size > 0 || root[0].length === 0) {
-      if (typeof root[1] === 'string' && root[1]) nextPageToken = root[1]
-      const conversations = [...byId.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-      return { conversations, nextPageToken }
-    }
+
+  const root = asArr(raw)
+  if (root && tryConsumeEnvelope(root)) {
+    const conversations = [...byId.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+    return { conversations, nextPageToken }
   }
 
   const visit = (node: unknown, depth: number) => {
     if (depth > 10 || ++nodesVisited > 20_000) return
     const arr = asArr(node)
     if (!arr) return
+    if (tryConsumeEnvelope(arr)) return
     const entry = parseConversationEntry(arr)
     if (entry) {
       addEntry(entry)
-      return
-    }
-    if (
-      arr.length === 2 &&
-      Array.isArray(arr[0]) &&
-      (arr[1] === null || typeof arr[1] === 'string')
-    ) {
-      const before = byId.size
-      parseRows(arr[0])
-      if (byId.size > before || arr[0].length === 0) {
-        if (typeof arr[1] === 'string' && arr[1]) nextPageToken = arr[1]
-        return
-      }
-      visit(arr[0], depth + 1)
       return
     }
     for (const child of arr) visit(child, depth + 1)

@@ -16,7 +16,6 @@ export interface SplitGeminiWebFollowUpsResult {
 
 const MAX_TAIL_SCAN_CHARS = 8192
 const MAX_ATTR_LEN = 2000
-
 const KNOWN_OPEN_TAGS = ['FollowUp', 'ElicitationsGroup'] as const
 
 function decodeHtmlAttr(raw: string): string {
@@ -39,8 +38,7 @@ function parseFollowUpAttrs(attrText: string): GeminiWebFollowUpItem | null {
     const nameStart = i
     while (i < n && /[A-Za-z_][\w-]*/.test(attrText[i]!)) i += 1
     const name = attrText.slice(nameStart, i)
-    if (!name || (name !== 'label' && name !== 'query')) return null
-    if (seen.has(name)) return null
+    if (!name || (name !== 'label' && name !== 'query') || seen.has(name)) return null
     while (i < n && /\s/.test(attrText[i]!)) i += 1
     if (attrText[i] !== '=') return null
     i += 1
@@ -60,6 +58,21 @@ function parseFollowUpAttrs(attrText: string): GeminiWebFollowUpItem | null {
   const query = seen.get('query')
   if (!label || !query || seen.size !== 2) return null
   return { label, query }
+}
+
+function findTagClose(source: string, start: number): number {
+  let quote: '"' | "'" | null = null
+  for (let i = start; i < source.length; i += 1) {
+    const ch = source[i]!
+    if (quote) {
+      if (ch === quote) quote = null
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '>') {
+      return i
+    }
+  }
+  return -1
 }
 
 function parseElicitationsBlock(body: string): GeminiWebFollowUpItem[] | null {
@@ -84,28 +97,11 @@ function parseElicitationsBlock(body: string): GeminiWebFollowUpItem[] | null {
   return items.length > 0 ? items : null
 }
 
-/** Find '>' outside single/double quoted attribute values. */
-function findTagClose(source: string, start: number): number {
-  let quote: '"' | "'" | null = null
-  for (let i = start; i < source.length; i += 1) {
-    const ch = source[i]!
-    if (quote) {
-      if (ch === quote) quote = null
-    } else if (ch === '"' || ch === "'") {
-      quote = ch
-    } else if (ch === '>') {
-      return i
-    }
-  }
-  return -1
-}
-
-/** Compute whether an index lies inside a fenced code block (``` or ~~~) or blockquote line. */
+/** True when targetIdx lies inside a fenced code block (``` or ~~~), blockquote line, or inline code span. */
 function isProtectedAt(text: string, targetIdx: number): boolean {
   let inFence: '`' | '~' | null = null
   let fenceLen = 0
   let lineStart = 0
-  let inInlineTicks = 0
 
   while (lineStart <= targetIdx && lineStart < text.length) {
     const nl = text.indexOf('\n', lineStart)
@@ -127,9 +123,8 @@ function isProtectedAt(text: string, targetIdx: number): boolean {
         if (targetIdx >= lineStart && targetIdx <= lineEnd) return true
       } else if (targetIdx >= lineStart && targetIdx <= lineEnd) {
         if (/^\s*>/.test(line)) return true
-        // Count unescaped backtick runs before targetIdx on this line
         let j = lineStart
-        inInlineTicks = 0
+        let inInlineTicks = 0
         while (j < targetIdx) {
           if (text[j] === '`') {
             let run = 0
@@ -153,31 +148,76 @@ function isProtectedAt(text: string, targetIdx: number): boolean {
   return Boolean(inFence)
 }
 
-function matchStreamingTagHoldback(tail: string): number {
-  const ltIdx = tail.lastIndexOf('<')
-  if (ltIdx < 0) return -1
-  const frag = tail.slice(ltIdx)
-  if (frag.length > MAX_TAIL_SCAN_CHARS) return -1
-  // Single '<' or partial prefix of FollowUp / ElicitationsGroup
-  if (frag === '<') return ltIdx
-  for (const tag of KNOWN_OPEN_TAGS) {
-    const openPrefix = `<${tag}`
-    if (openPrefix.startsWith(frag)) return ltIdx
-    if (frag.startsWith(openPrefix)) {
-      const next = frag[openPrefix.length]
-      if (next === undefined || /\s/.test(next) || next === '/' || next === '>') {
-        if (tag === 'FollowUp') {
-          if (findTagClose(frag, openPrefix.length) < 0) return ltIdx
-        } else {
-          // ElicitationsGroup waits for closing </ElicitationsGroup>
-          if (!frag.includes('</ElicitationsGroup>')) return ltIdx
+/**
+ * Finds the start index of an unclosed trailing `<FollowUp` or `<ElicitationsGroup`
+ * fragment (respecting quoted attributes that contain `<` or `>`).
+ */
+function findTrailingUnclosedTag(text: string): number {
+  const floor = Math.max(0, text.length - MAX_TAIL_SCAN_CHARS)
+  const tail = text.slice(floor)
+
+  // First check unclosed <ElicitationsGroup ... (no matching </ElicitationsGroup> after it)
+  const closeGroup = '</ElicitationsGroup>'
+  const lastGroupOpen = tail.lastIndexOf('<ElicitationsGroup')
+  if (lastGroupOpen >= 0) {
+    const afterOpen = tail[lastGroupOpen + '<ElicitationsGroup'.length]
+    if (afterOpen === undefined || /[\s/>]/.test(afterOpen)) {
+      const closeAfter = tail.indexOf(closeGroup, lastGroupOpen)
+      if (closeAfter < 0) return floor + lastGroupOpen
+    }
+  }
+
+  // Scan quote-aware from the start of the tail for unclosed <FollowUp or partial known tag prefix
+  let quote: '"' | "'" | null = null
+  let openTagStart = -1
+  let openTagName = ''
+  for (let i = 0; i < tail.length; i += 1) {
+    const ch = tail[i]!
+    if (openTagStart >= 0) {
+      if (quote) {
+        if (ch === quote) quote = null
+      } else if (ch === '"' || ch === "'") {
+        quote = ch
+      } else if (ch === '>') {
+        openTagStart = -1
+        openTagName = ''
+      }
+      continue
+    }
+    if (ch === '<') {
+      let matchedKnown = false
+      for (const tag of KNOWN_OPEN_TAGS) {
+        const prefix = `<${tag}`
+        if (tail.startsWith(prefix, i)) {
+          const next = tail[i + prefix.length]
+          if (next === undefined || /[\s/>]/.test(next)) {
+            openTagStart = i
+            openTagName = tag
+            i += prefix.length - 1
+            matchedKnown = true
+            break
+          }
+        }
+      }
+      if (!matchedKnown) {
+        const rest = tail.slice(i)
+        if (rest.length <= 24 && KNOWN_OPEN_TAGS.some((tag) => `<${tag}`.startsWith(rest))) {
+          return floor + i
         }
       }
     }
   }
+
+  if (openTagStart >= 0 && openTagName === 'FollowUp') {
+    return floor + openTagStart
+  }
   return -1
 }
 
+/**
+ * Matches a single complete trailing `<FollowUp .../>` or `<ElicitationsGroup>...</ElicitationsGroup>`
+ * strictly within `text.slice(0, end)`. Uses `openIdx` (exclusive upper bound) on the next pass.
+ */
 function matchSingleTrailingBlock(
   text: string,
   end: number
@@ -186,37 +226,43 @@ function matchSingleTrailingBlock(
   while (cursorEnd > 0 && /\s/.test(text[cursorEnd - 1]!)) cursorEnd -= 1
   if (cursorEnd === 0 || text[cursorEnd - 1] !== '>') return null
 
+  const bounded = text.slice(0, cursorEnd)
   const scanFloor = Math.max(0, cursorEnd - MAX_TAIL_SCAN_CHARS)
 
   // Check </ElicitationsGroup>
   const closeGroup = '</ElicitationsGroup>'
-  if (cursorEnd >= closeGroup.length && text.slice(cursorEnd - closeGroup.length, cursorEnd) === closeGroup) {
-    const openIdx = text.lastIndexOf('<ElicitationsGroup', cursorEnd - closeGroup.length)
+  if (bounded.endsWith(closeGroup)) {
+    const openIdx = bounded.lastIndexOf('<ElicitationsGroup', cursorEnd - closeGroup.length - 1)
     if (openIdx >= scanFloor) {
-      const openClose = findTagClose(text, openIdx + '<ElicitationsGroup'.length)
-      if (openClose >= 0 && openClose < cursorEnd - closeGroup.length) {
-        if (isProtectedAt(text, openIdx)) return null
-        const body = text.slice(openClose + 1, cursorEnd - closeGroup.length)
-        const items = parseElicitationsBlock(body)
-        if (items) return { start: openIdx, items }
+      const afterName = bounded[openIdx + '<ElicitationsGroup'.length]
+      if (afterName && /[\s>]/.test(afterName)) {
+        const openClose = findTagClose(bounded, openIdx + '<ElicitationsGroup'.length)
+        if (openClose >= 0 && openClose < cursorEnd - closeGroup.length && !isProtectedAt(bounded, openIdx)) {
+          const body = bounded.slice(openClose + 1, cursorEnd - closeGroup.length)
+          const items = parseElicitationsBlock(body)
+          if (items) return { start: openIdx, items }
+        }
       }
     }
   }
 
-  // Check self-closing <FollowUp .../>
-  const openIdx = text.lastIndexOf('<FollowUp', cursorEnd)
-  if (openIdx >= scanFloor) {
-    const afterName = text[openIdx + '<FollowUp'.length]
+  // Check self-closing <FollowUp .../> using exclusive search bound so adjacent tags never collide
+  let searchFrom = cursorEnd - 1
+  while (searchFrom >= scanFloor) {
+    const openIdx = bounded.lastIndexOf('<FollowUp', searchFrom)
+    if (openIdx < scanFloor) break
+    const afterName = bounded[openIdx + '<FollowUp'.length]
     if (afterName && /\s/.test(afterName)) {
-      const tagClose = findTagClose(text, openIdx + '<FollowUp'.length)
-      if (tagClose === cursorEnd - 1 && !isProtectedAt(text, openIdx)) {
-        const inner = text.slice(openIdx + '<FollowUp'.length, tagClose).trimEnd()
+      const tagClose = findTagClose(bounded, openIdx + '<FollowUp'.length)
+      if (tagClose === cursorEnd - 1 && !isProtectedAt(bounded, openIdx)) {
+        const inner = bounded.slice(openIdx + '<FollowUp'.length, tagClose).trimEnd()
         if (inner.endsWith('/')) {
           const item = parseFollowUpAttrs(inner.slice(0, -1))
           if (item) return { start: openIdx, items: [item] }
         }
       }
     }
+    searchFrom = openIdx - 1
   }
 
   return null
@@ -233,9 +279,17 @@ export function splitGeminiWebFollowUps(
 ): SplitGeminiWebFollowUpsResult {
   if (!raw) return { text: '', followUps: [] }
 
-  const collectedReversed: GeminiWebFollowUpItem[][] = []
-  let end = raw.length
+  // Hold back any unclosed trailing tag FIRST so preceding completed tags stay hidden while streaming.
+  let scanEnd = raw.length
+  if (phase === 'streaming') {
+    const holdbackIdx = findTrailingUnclosedTag(raw)
+    if (holdbackIdx >= 0 && !isProtectedAt(raw, holdbackIdx)) {
+      scanEnd = holdbackIdx
+    }
+  }
 
+  const collectedReversed: GeminiWebFollowUpItem[][] = []
+  let end = scanEnd
   for (let pass = 0; pass < 16; pass += 1) {
     const matched = matchSingleTrailingBlock(raw, end)
     if (!matched) break
@@ -243,18 +297,7 @@ export function splitGeminiWebFollowUps(
     end = matched.start
   }
 
-  let visible = end === raw.length ? raw : raw.slice(0, end).replace(/[ \t\r\n]+$/, '')
-  if (phase === 'streaming') {
-    const tailFloor = Math.max(0, visible.length - MAX_TAIL_SCAN_CHARS)
-    const holdbackRel = matchStreamingTagHoldback(visible.slice(tailFloor))
-    if (holdbackRel >= 0) {
-      const holdbackAbs = tailFloor + holdbackRel
-      if (!isProtectedAt(visible, holdbackAbs)) {
-        visible = visible.slice(0, holdbackAbs).replace(/[ \t\r\n]+$/, '')
-      }
-    }
-  }
-
+  const visible = end === raw.length ? raw : raw.slice(0, end).replace(/[ \t\r\n]+$/, '')
   const followUps: GeminiWebFollowUpItem[] = []
   for (let i = collectedReversed.length - 1; i >= 0; i -= 1) {
     followUps.push(...collectedReversed[i]!)

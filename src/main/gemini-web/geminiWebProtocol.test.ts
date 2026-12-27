@@ -493,6 +493,40 @@ describe('Gemini Web conversation list & history normalization', () => {
     expect(isGeminiWebModelDowngraded('Pro', 'Flash')).toBe(true)
   })
 
+  it('treats batchexecute completion trailer ["e", N, null, null, bytes] as normal EOF, not an RPC error', () => {
+    const parser = new GeminiWebBatchexecuteParser()
+    const payload = JSON.stringify([[[['c_e1', 'r_e1', 'rc_e1']], ['Normal reply']]])
+    const frame1 = JSON.stringify([['wrb.fr', 'hNvQHb', payload]])
+    const trailer = JSON.stringify([['e', 4, null, null, 643]])
+    const events = [
+      ...parser.push(`)]}'\n\n${frame1.length}\n${frame1}\n${trailer.length}\n${trailer}\n`),
+      ...parser.finish()
+    ]
+    expect(events.some((e) => e.kind === 'error')).toBe(false)
+    expect(events.filter((e) => e.kind === 'rpc')).toHaveLength(1)
+
+    // Real RPC error envelope ["e", 16, "Unauthenticated"] must still surface as error
+    const errParser = new GeminiWebBatchexecuteParser()
+    const errFrame = JSON.stringify([['e', 16, 'Unauthenticated']])
+    const errEvents = errParser.push(`)]}'\n\n${errFrame.length}\n${errFrame}\n`)
+    expect(errEvents).toEqual([{ kind: 'error', code: 16, message: 'Gemini Web batchexecute error 16' }])
+  })
+
+  it('separates nested MaZiqc envelopes from long cursor tokens', () => {
+    const longToken = 'ABC_DEF-1234567890123456'
+    const nestedLegacy = parseGeminiWebConversations([
+      [[['c_n1', 'N1', [1700000500, 0]], ['c_n2', 'N2', [1700000400, 0]]], longToken]
+    ])
+    expect(nestedLegacy.nextPageToken).toBe(longToken)
+    expect(nestedLegacy.conversations.map((c) => c.conversationId)).toEqual(['c_n1', 'c_n2'])
+
+    const nestedLive = parseGeminiWebConversations([
+      [null, longToken, [['c_l1', 'L1', [1700000600, 0]], ['c_l2', 'L2', [1700000300, 0]]]]
+    ])
+    expect(nestedLive.nextPageToken).toBe(longToken)
+    expect(nestedLive.conversations.map((c) => c.conversationId)).toEqual(['c_l1', 'c_l2'])
+  })
+
   it('normalizes multi-turn AF_initDataCallback history with attachments, code blocks, drafts, and follow-up cursor', () => {
     const markdownReply = 'Use `it.each`:\n\n```ts\nexpect(sum(1, 2)).toBe(3)\n```'
     const initData = [

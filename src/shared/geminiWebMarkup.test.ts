@@ -66,4 +66,22 @@ describe('splitGeminiWebFollowUps', () => {
     // Streaming false-positive recovers as soon as text proves it is not FollowUp
     expect(splitGeminiWebFollowUps('Use <For', 'streaming').text).toBe('Use <For')
   })
+
+  it('handles adjacent FollowUp tags, newline-separated pairs, ElicitationsGroup streaming, and < inside attributes without leaking', () => {
+    const samples = [
+      '好的\n<FollowUp label="A" query="qA"/>\n<FollowUp label="B" query="qB"/>',
+      '好的<FollowUp label="A" query="qA"/><FollowUp label="B" query="qB"/>',
+      '总结\n<ElicitationsGroup message="继续"><Elicitation label="A" query="Ask A"/></ElicitationsGroup>',
+      '结论<FollowUp label="比较 1 < 2" query="解释 1 < 2 的原因"/>'
+    ]
+    for (const sample of samples) {
+      for (let i = 1; i <= sample.length; i += 1) {
+        const res = splitGeminiWebFollowUps(sample.slice(0, i), 'streaming')
+        expect(res.text).not.toMatch(/<(?:FollowUp|ElicitationsGroup|Elicitation)\b/)
+      }
+      const fin = splitGeminiWebFollowUps(sample, 'final')
+      expect(fin.text).not.toMatch(/<(?:FollowUp|ElicitationsGroup|Elicitation)\b/)
+      expect(fin.followUps.length).toBeGreaterThan(0)
+    }
+  })
 })
