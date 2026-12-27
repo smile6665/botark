@@ -741,5 +741,23 @@ describe('GeminiWebBatchexecuteParser UTF-8 byte & UTF-16 char framing', () => {
     expect(rest).toEqual([{ kind: 'rpc', rpcId: 'hNvQHb', payload }])
     expect(parser.finish()).toEqual([])
   })
+
+  it('parses a ~1 MiB UTF-16 char-counted Chinese frame fed in 4 KiB chunks in linear time', () => {
+    const bigText = '中文性能测试'.repeat(60_000)
+    const payload = [[[['c_big', 'r_1', 'rc_1']], [bigText]]]
+    const json = JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify(payload), null]])
+    const wire = `)]}'\n${json.length}\n${json}\n`
+    const parser = new GeminiWebBatchexecuteParser()
+    const t0 = performance.now()
+    const events = []
+    for (let i = 0; i < wire.length; i += 4096) {
+      events.push(...parser.push(wire.slice(i, i + 4096)))
+    }
+    events.push(...parser.finish())
+    const elapsedMs = performance.now() - t0
+    expect(events).toEqual([{ kind: 'rpc', rpcId: 'hNvQHb', payload }])
+    expect(parser.detectedLengthUnit).toBe('utf16-chars')
+    expect(elapsedMs).toBeLessThan(150)
+  })
 })
 

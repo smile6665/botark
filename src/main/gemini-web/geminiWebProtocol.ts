@@ -680,8 +680,19 @@ export class GeminiWebBatchexecuteParser {
   private strippedXssi = false
   private sawFrame = false
   private lastLengthUnit?: 'utf16-chars' | 'utf8-bytes'
+  private scanLen = -1
+  private scanOffset = 0
+  private scanBytes = 0
+  private scanByteFailed = false
 
   constructor(private readonly maxFrameChars = 8 * 1024 * 1024) {}
+
+  private resetScan(): void {
+    this.scanLen = -1
+    this.scanOffset = 0
+    this.scanBytes = 0
+    this.scanByteFailed = false
+  }
 
   push(chunk: string): BatchexecuteEvent[] {
     if (chunk) this.buffer += chunk
@@ -701,7 +712,9 @@ export class GeminiWebBatchexecuteParser {
     }
 
     for (;;) {
+      const prevLen = this.buffer.length
       this.buffer = this.buffer.replace(/^\s+/, '')
+      if (this.buffer.length !== prevLen) this.resetScan()
       if (!this.buffer) break
       const m = LENGTH_LINE_RE.exec(this.buffer)
       if (!m) {
@@ -715,20 +728,56 @@ export class GeminiWebBatchexecuteParser {
 
       if (availChars < len) {
         // UTF-8 byte-counted frames with multi-byte chars (e.g. CJK/emoji) can be complete
-        // even when availChars < len. Each UTF-16 code unit encodes to at most 3 UTF-8 bytes.
-        if (availChars * 3 < len) break
-        const { index, byteCount } = utf16IndexForUtf8Bytes(this.buffer, bodyStart, len)
-        if (byteCount !== len) break
-        const utf8Candidate = this.buffer.slice(bodyStart, index)
+        // even when availChars < len. Scan incrementally in O(n) total across chunks.
+        if (this.scanLen !== len) {
+          this.scanLen = len
+          this.scanOffset = 0
+          this.scanBytes = 0
+          this.scanByteFailed = false
+        }
+        if (this.scanByteFailed || availChars * 3 < len) break
+        let i = bodyStart + this.scanOffset
+        while (i < this.buffer.length && this.scanBytes < len) {
+          const code = this.buffer.charCodeAt(i)
+          if (code >= 0xd800 && code <= 0xdbff) {
+            if (i + 1 >= this.buffer.length) break
+            const next = this.buffer.charCodeAt(i + 1)
+            if (next >= 0xdc00 && next <= 0xdfff) {
+              this.scanBytes += 4
+              i += 2
+              continue
+            }
+          }
+          if (code <= 0x7f) {
+            this.scanBytes += 1
+          } else if (code <= 0x7ff) {
+            this.scanBytes += 2
+          } else {
+            this.scanBytes += 3
+          }
+          i += 1
+        }
+        this.scanOffset = i - bodyStart
+        if (this.scanBytes > len) {
+          this.scanByteFailed = true
+          break
+        }
+        if (this.scanBytes !== len) break
+        const utf8Candidate = this.buffer.slice(bodyStart, i)
         const parsedUtf8 = tryParseJson(utf8Candidate)
-        if (!parsedUtf8.ok || !Array.isArray(parsedUtf8.value)) break
-        this.buffer = this.buffer.slice(index)
+        if (!parsedUtf8.ok || !Array.isArray(parsedUtf8.value)) {
+          this.scanByteFailed = true
+          break
+        }
+        this.buffer = this.buffer.slice(i)
+        this.resetScan()
         this.sawFrame = true
         this.lastLengthUnit = 'utf8-bytes'
         this.processParsedFrame(parsedUtf8.value, events)
         continue
       }
 
+      this.resetScan()
       const rawFrame = this.buffer.slice(bodyStart, bodyStart + len)
       const parsedChar = tryParseJson(rawFrame)
       if (parsedChar.ok) {

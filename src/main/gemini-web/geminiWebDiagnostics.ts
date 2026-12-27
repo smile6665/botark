@@ -247,7 +247,7 @@ export interface GeminiWebStreamDiagnostic {
   headersMs?: number
   firstFrameMs?: number
   firstTextMs?: number
-  renderEmitMs?: number
+  streamEmitMs?: number
   totalMs?: number
   bootstrapCacheHit?: boolean
   cursorCacheHit?: boolean
@@ -274,7 +274,7 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
   if (event.redirectKind && REDIRECT_KINDS.has(event.redirectKind)) entry.redirectKind = event.redirectKind
   const timingFields = [
     'prepareMs', 'cursorMs', 'bootstrapMs', 'uploadMs',
-    'headersMs', 'firstFrameMs', 'firstTextMs', 'renderEmitMs', 'totalMs'
+    'headersMs', 'firstFrameMs', 'firstTextMs', 'streamEmitMs', 'totalMs'
   ] as const
   for (const field of timingFields) {
     const val = event[field]

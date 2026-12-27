@@ -183,7 +183,7 @@ describe('geminiWebDiagnostics', () => {
       headersMs: 320,
       firstFrameMs: 410,
       firstTextMs: 425,
-      renderEmitMs: 426,
+      streamEmitMs: 426,
       totalMs: 1234,
       bootstrapCacheHit: true,
       cursorCacheHit: true,
@@ -198,7 +198,7 @@ describe('geminiWebDiagnostics', () => {
     expect(output).toContain('"headersMs":320')
     expect(output).toContain('"firstFrameMs":410')
     expect(output).toContain('"firstTextMs":425')
-    expect(output).toContain('"renderEmitMs":426')
+    expect(output).toContain('"streamEmitMs":426')
     expect(output).toContain('"totalMs":1234')
     expect(output).toContain('"bootstrapCacheHit":true')
     expect(output).toContain('"cursorCacheHit":true')

@@ -610,15 +610,15 @@ describe('Gemini Web StreamGenerate turns', () => {
     expect(fetchRpc.mock.calls.filter(([u]) => u.includes('/app/pre1234567890'))).toHaveLength(1)
   })
 
-  it('recovers a stalled partial Chinese reply from history after 12s while skipping pre-send duplicate turns', async () => {
+  it('incrementally catches up a stalled partial Chinese reply after 12s without prematurely closing the live stream', async () => {
     vi.useFakeTimers()
     try {
       const preConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
         <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_prev", ["继续"], null, [1700000000, 0]], [["rc_prev", ["旧回复"], null, [1700000001, 0]]]]]]});</script></html>`
-      const updatedConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      const midConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
         <script>AF_initDataCallback({key: 'ds:1', data:[null, [
           [["r_prev", ["继续"], null, [1700000000, 0]], [["rc_prev", ["旧回复"], null, [1700000001, 0]]]],
-          [["r_curr", ["继续"], null, [1700000010, 0]], [["rc_curr", ["你好，这是完整恢复的中文回复。"], null, [1700000012, 0]]]]
+          [["r_curr", ["继续"], null, [1700000010, 0]], [["rc_curr", ["你好，正在补齐"], null, [1700000012, 0]]]]
         ]]});</script></html>`
 
       fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/stall12345678`))
@@ -631,7 +631,7 @@ describe('Gemini Web StreamGenerate turns', () => {
       })
       fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
       fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
-      fetchRpc.mockResolvedValueOnce(htmlResponse(updatedConvHtml, `${GEMINI_WEB_ORIGIN}/app/stall12345678`))
+      fetchRpc.mockResolvedValueOnce(htmlResponse(midConvHtml, `${GEMINI_WEB_ORIGIN}/app/stall12345678`))
 
       const events: GeminiWebTurnEvent[] = []
       await sendAndStreamGeminiWebMessage({
@@ -649,17 +649,240 @@ describe('Gemini Web StreamGenerate turns', () => {
       await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === '你好，')).toBe(true))
 
       await vi.advanceTimersByTimeAsync(12_100)
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === '你好，正在补齐')).toBe(true))
+      // Must NOT terminate or cancel the live stream on a longer history snapshot.
+      expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+
+      // Final real chunk arrives on the still-open live stream.
+      const finalJson = JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify([[[['c_stall12345678', 'r_curr', 'rc_curr']], ['你好，正在补齐并结束。']]]), null]])
+      controllerRef.enqueue(new TextEncoder().encode(`\n${new TextEncoder().encode(finalJson).byteLength}\n${finalJson}\n`))
+      controllerRef.close()
       await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
       const last = events.filter((e) => e.type === 'stream').at(-1)
       expect(last).toMatchObject({
         done: true,
-        text: '你好，这是完整恢复的中文回复。',
+        text: '你好，正在补齐并结束。',
         replyId: 'geminiweb_rc_curr',
         sessionId: 'c_stall12345678'
       })
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('does not match an older identical prompt before the pre-send cursor when there is no rc_ yet', async () => {
+    vi.useFakeTimers()
+    try {
+      const preConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [
+          [["r_hi_old", ["Hi"], null, [1700000000, 0]], [["rc_hi_old", ["old answer"], null, [1700000001, 0]]]],
+          [["r_other", ["Other"], null, [1700000005, 0]], [["rc_other", ["other answer"], null, [1700000006, 0]]]]
+        ]]});</script></html>`
+      fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/olddup1234567`))
+      await fetchGeminiWebConversation('acct', 'c_olddup1234567')
+      fetchRpc.mockClear()
+
+      let controllerRef!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controllerRef = controller }
+      })
+      fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+      fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+      fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/olddup1234567`))
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        sessionId: 'c_olddup1234567',
+        clientMessageId: 'msg-olddup',
+        text: 'Hi',
+        onEvent: (e) => events.push(e)
+      })
+      controllerRef.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_olddup1234567', null, null]], ['']]])))
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'accepted')).toBe(true))
+
+      await vi.advanceTimersByTimeAsync(12_100)
+      await Promise.resolve()
+      expect(events.some((e) => e.type === 'stream' && e.text === 'old answer')).toBe(false)
+      expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+
+      controllerRef.enqueue(new TextEncoder().encode(wrb('hNvQHb', [[[['c_olddup1234567', 'r_hi_new', 'rc_hi_new']], ['new answer']]])))
+      controllerRef.close()
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+      expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ done: true, text: 'new answer' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps triggering stall checks even when empty heartbeat frames arrive every 10s', async () => {
+    vi.useFakeTimers()
+    try {
+      const preConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_hb0", ["start"], null, [1700000000, 0]], [["rc_hb0", ["ok"], null, [1700000001, 0]]]]]]});</script></html>`
+      const updatedConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [
+          [["r_hb0", ["start"], null, [1700000000, 0]], [["rc_hb0", ["ok"], null, [1700000001, 0]]]],
+          [["r_hb1", ["ping"], null, [1700000010, 0]], [["rc_hb1", ["心跳中补齐的正文"], null, [1700000012, 0]]]]
+        ]]});</script></html>`
+      fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/hb1234567890`))
+      await fetchGeminiWebConversation('acct', 'c_hb1234567890')
+      fetchRpc.mockClear()
+
+      let controllerRef!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controllerRef = controller }
+      })
+      fetchRpc.mockImplementation((url) => {
+        if (url.endsWith('/app')) return Promise.resolve(htmlResponse(APP_HTML))
+        if (url.includes('/StreamGenerate')) return Promise.resolve(new Response(body, { status: 200 }))
+        return Promise.resolve(htmlResponse(updatedConvHtml, `${GEMINI_WEB_ORIGIN}/app/hb1234567890`))
+      })
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        sessionId: 'c_hb1234567890',
+        clientMessageId: 'msg-hb',
+        text: 'ping',
+        onEvent: (e) => events.push(e)
+      })
+      controllerRef.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_hb1234567890', 'r_hb1', 'rc_hb1']], ['心跳']]])))
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === '心跳')).toBe(true))
+
+      // Send empty housekeeping frames every 10s; stall check must still fire at 12s.
+      await vi.advanceTimersByTimeAsync(10_000)
+      controllerRef.enqueue(new TextEncoder().encode(encodeChunk([])))
+      await vi.advanceTimersByTimeAsync(2_100)
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === '心跳中补齐的正文' && !e.done)).toBe(true))
+      expect(fetchRpc.mock.calls.filter(([u]) => u.includes('/app/hb1234567890')).length).toBeGreaterThanOrEqual(1)
+
+      controllerRef.close()
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+      expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ done: true, text: '心跳中补齐的正文' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('prevents a late read-only stall history fetch from rolling back a newer completed cursor', async () => {
+    vi.useFakeTimers()
+    try {
+      const staleConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_1", ["one"], null, [1700000000, 0]], [["rc_1", ["ans1"], null, [1700000001, 0]]]]]]});</script></html>`
+      fetchRpc.mockResolvedValueOnce(htmlResponse(staleConvHtml, `${GEMINI_WEB_ORIGIN}/app/race123456789`))
+      await fetchGeminiWebConversation('acct', 'c_race123456789')
+      fetchRpc.mockClear()
+
+      let controllerRef!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controllerRef = controller }
+      })
+      let resolveStale!: (res: Response) => void
+      fetchRpc.mockImplementation((url) => {
+        if (url.endsWith('/app')) return Promise.resolve(htmlResponse(APP_HTML))
+        if (url.includes('/StreamGenerate')) return Promise.resolve(new Response(body, { status: 200 }))
+        return new Promise((r) => { resolveStale = r })
+      })
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        sessionId: 'c_race123456789',
+        clientMessageId: 'msg-race',
+        text: 'two',
+        onEvent: (e) => events.push(e)
+      })
+      controllerRef.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_race123456789', 'r_2', 'rc_2']], ['part']]])))
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === 'part')).toBe(true))
+
+      // Trigger stall poll at 12s (stays pending).
+      await vi.advanceTimersByTimeAsync(12_000)
+      await vi.waitFor(() => expect(resolveStale).toBeDefined())
+
+      // Stream finishes at 12001ms with r_2/rc_2.
+      controllerRef.enqueue(new TextEncoder().encode(wrb('hNvQHb', [[[['c_race123456789', 'r_2', 'rc_2']], ['part complete']]])))
+      controllerRef.close()
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+      // Late stale history (r_1/rc_1) arrives afterwards.
+      resolveStale(htmlResponse(staleConvHtml, `${GEMINI_WEB_ORIGIN}/app/race123456789`))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // Next POST must still send r_2/rc_2, not r_1/rc_1.
+      fetchRpc.mockReset()
+      fetchRpc.mockResolvedValueOnce(streamResponse([
+        ")]}'\n\n" + wrb('hNvQHb', [[[['c_race123456789', 'r_3', 'rc_3']], ['third']]])
+      ]))
+      const followEvents: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        sessionId: 'c_race123456789',
+        clientMessageId: 'msg-race-3',
+        text: 'three',
+        onEvent: (e) => followEvents.push(e)
+      })
+      await vi.waitFor(() => expect(followEvents.some((e) => e.type === 'stream' && e.done)).toBe(true))
+      const [, req] = fetchRpc.mock.lastCall!
+      const freq = JSON.parse(new URLSearchParams(String(req.body)).get('f.req')!)
+      expect(JSON.parse(freq[1])[2].slice(0, 3)).toEqual(['c_race123456789', 'r_2', 'rc_2'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('prevents an in-flight preload from polluting cache after clearGeminiWebAccountState', async () => {
+    const oldAppHtml = APP_HTML.replace('at-fixture-token', 'old-account-token')
+    const newAppHtml = APP_HTML.replace('at-fixture-token', 'new-account-token')
+    let resolveOldBoot!: (res: Response) => void
+    let resolveOldConv!: (res: Response) => void
+    const oldConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"old-tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_old_acct", ["old"], null, [1700000000, 0]], [["rc_old_acct", ["old reply"], null, [1700000001, 0]]]]]]});</script></html>`
+
+    fetchRpc.mockImplementation((url) => {
+      if (url.includes('/app/gen1234567890')) return new Promise((r) => { resolveOldConv = r })
+      return new Promise((r) => { resolveOldBoot = r })
+    })
+
+    const oldPreload = preloadGeminiWebSession('acct', { conversationId: 'c_gen1234567890' })
+    await vi.waitFor(() => {
+      expect(resolveOldBoot).toBeDefined()
+      expect(resolveOldConv).toBeDefined()
+    })
+
+    // User clears/switches account on the same slot.
+    clearGeminiWebAccountState('acct')
+
+    // Old requests complete after reset.
+    resolveOldBoot(htmlResponse(oldAppHtml))
+    resolveOldConv(htmlResponse(oldConvHtml, `${GEMINI_WEB_ORIGIN}/app/gen1234567890`))
+    await expect(oldPreload).resolves.toEqual({ ready: false, bootstrapWarmed: false, cursorWarmed: false })
+
+    // New login must fetch fresh bootstrap and must NOT inherit old-account-token or r_old_acct.
+    fetchRpc.mockReset()
+    fetchRpc.mockImplementation((url) => {
+      if (url.endsWith('/app')) return Promise.resolve(htmlResponse(newAppHtml))
+      return Promise.resolve(streamResponse([
+        ")]}'\n\n" + wrb('hNvQHb', [[[['c_newacct123456', 'r_new_acct', 'rc_new_acct']], ['fresh']]])
+      ]))
+    })
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-new-acct',
+      text: 'hello',
+      onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const streamCall = fetchRpc.mock.calls.find(([u]) => u.includes('/StreamGenerate'))
+    expect(streamCall).toBeDefined()
+    expect(new URLSearchParams(String(streamCall![1].body)).get('at')).toBe('new-account-token')
   })
 
   it('skips repeated prompt from pre-send turn during recovery until the new turn appears', async () => {
