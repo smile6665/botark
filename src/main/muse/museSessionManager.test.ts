@@ -186,7 +186,7 @@ describe('Muse session lifecycle', () => {
 
   it.each([
     { entry: 'direct', conversationId: 'direct-bot', thread: true },
-    { entry: 'room', conversationId: 'room-turn-1', thread: false },
+    { entry: 'room', conversationId: 'room-turn-1', thread: true },
     { entry: 'unscoped', conversationId: undefined, thread: false },
     { entry: 'widget', conversationId: 'direct-bot', thread: false }
   ])('selects the right native subscriptions for a $entry send', async ({ entry, conversationId, thread }) => {

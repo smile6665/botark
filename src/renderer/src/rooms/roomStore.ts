@@ -1217,20 +1217,25 @@ async function memberReply(
   }
   const hermesSessionKey = member.platform === 'hermes'
     ? member.hermesSessionKey || `${room.id}-${member.botId}` : undefined
-  // Store the session Hermes accepted the turn into right away, so a turn that ends
+  // Store the session Hermes or Muse accepted the turn into right away, so a turn that ends
   // without a completed reply (timeout, stop, stream failure, reload) still maps later
-  // results from that session back to this member. A stopped turn, or a member whose
-  // stored session changed since this turn began, is left untouched.
+  // results from that session back to this member. A stopped/superseded turn, or a member
+  // whose stored session or account changed since this turn began, is left untouched.
+  let persistedSessionId = member.sessionId
   const rememberAcceptedSession = (next?: string) => {
-    if (!next || signal.aborted || next === sessionId) return
+    if (!next || signal.aborted || next === persistedSessionId || runs.get(room.id)?.controller.signal !== signal) return
     // A different session than requested starts empty: re-seed full context next turn.
     const rotated = Boolean(requestedSessionId && next !== requestedSessionId)
     sessionId = next
+    const previousPersisted = persistedSessionId
+    persistedSessionId = next
     update(room.id, (r) => ({
       ...r,
-      members: r.members.map((m) => m.botId === member.botId && m.sessionId === member.sessionId
-        ? { ...m, sessionId: next, ...(rotated ? { cursor: 0, briefKey: undefined } : {}) }
-        : m)
+      members: r.members.map((m) =>
+        m.botId === member.botId && m.accountId === member.accountId && m.sessionId === previousPersisted
+          ? { ...m, sessionId: next, ...(rotated ? { cursor: 0, briefKey: undefined } : {}) }
+          : m
+      )
     }))
   }
   const cancel = () => {
@@ -1276,11 +1281,18 @@ async function memberReply(
       }
     }
     signal.throwIfAborted()
-    if (sessionId && sessionId !== member.sessionId)
+    if (sessionId && sessionId !== member.sessionId) {
+      const previousPersisted = persistedSessionId
+      persistedSessionId = sessionId
       update(room.id, (r) => ({
         ...r,
-        members: r.members.map((m) => (m.botId === member.botId ? { ...m, sessionId } : m))
+        members: r.members.map((m) =>
+          m.botId === member.botId && m.accountId === member.accountId && m.sessionId === previousPersisted
+            ? { ...m, sessionId }
+            : m
+        )
       }))
+    }
     const contextMember = member.sessionId || hermesSessionKey ? member : { ...member, cursor: 0, briefKey: undefined }
     let prompt = turnPrompt(room, contextMember, trigger)
     if (refusesRoomFrame(member.platform)) {
@@ -1337,7 +1349,7 @@ async function memberReply(
           text: prompt,
           onAccepted: (acceptedSessionId?: string) => {
             accepted = true
-            if (member.platform === 'hermes') rememberAcceptedSession(acceptedSessionId)
+            if (member.platform === 'hermes' || member.platform === 'meta-muse') rememberAcceptedSession(acceptedSessionId)
             hooks?.onAccepted?.()
           },
           signal

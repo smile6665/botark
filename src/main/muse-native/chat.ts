@@ -96,6 +96,13 @@ export const MUSE_STREAM_STOPPED = 'stopped'
  */
 export const MUSE_POST_REPLY_GRACE_MS = 30_000
 
+/**
+ * After real reply text begins, if visible text stays unchanged while any
+ * bubble remains unfinished and unblocked, probe `chat.history` instead of
+ * waiting until the 10-minute hard timeout.
+ */
+export const MUSE_STALL_RECOVERY_MS = 12_000
+
 export function isMuseStop(signal: AbortSignal): boolean {
   return signal.reason === MUSE_STREAM_STOPPED ||
     (signal.reason instanceof DOMException && signal.reason.name === 'AbortError')
@@ -253,8 +260,10 @@ export interface StreamChatInput {
   text: string
   nodeId: string
   sessionId?: string
-  /** Supplement the account feed for an existing direct conversation only. */
+  /** Supplement the account feed for a known conversation (direct or room). */
   threadSync?: boolean
+  /** Allow creating the thread subscription after ACK or session rotation. */
+  allowLateThreadSync?: boolean
   capabilities?: string[]
   /** Extra chat.stream items (images/files) after the text item. */
   items?: MuseChatItem[]
@@ -436,7 +445,16 @@ export async function streamChat(
   let settleTimer: ReturnType<typeof setTimeout> | null = null
   let graceTimer: ReturnType<typeof setTimeout> | null = null
   let replyTimer: ReturnType<typeof setTimeout> | undefined
+  let stallTimer: ReturnType<typeof setTimeout> | undefined
   let waitingForBody = true
+  const lastBodyTexts = new Map<string, string>()
+
+  const clearStallCheck = (): void => {
+    if (stallTimer) {
+      clearTimeout(stallTimer)
+      stallTimer = undefined
+    }
+  }
 
   const stopReplyChecks = (): void => {
     waitingForBody = false
@@ -445,6 +463,9 @@ export async function streamChat(
       replyTimer = undefined
     }
   }
+
+  const hasRealBody = (id: string): boolean =>
+    finalTextIds.has(id) || Boolean(liveTexts.get(id)?.text.trim()) || Boolean(historyTexts.get(id)?.text.trim())
 
   const clearSettle = (): void => {
     if (settleTimer) {
@@ -592,9 +613,23 @@ export async function streamChat(
     if (working.aborted) return
     // Placeholders also populate texts. Only a real delta, snapshot or final
     // transcript should stop the missing-reply checks.
-    if (threadSync && waitingForBody &&
-      (finalTextIds.has(id) || liveTexts.get(id)?.text.trim() || historyTexts.get(id)?.text.trim())) {
-      stopReplyChecks()
+    if (threadSync) {
+      if (waitingForBody && hasRealBody(id)) {
+        stopReplyChecks()
+      }
+      if (!waitingForBody) {
+        if (allBubblesDone()) {
+          clearStallCheck()
+        } else if (hasRealBody(id)) {
+          const currentText = texts.get(id) ?? ''
+          if (lastBodyTexts.get(id) !== currentText) {
+            lastBodyTexts.set(id, currentText)
+            stallChecks = 0
+            clearStallCheck()
+            scheduleStallCheck()
+          }
+        }
+      }
     }
     onUpdate({
       messageId: id,
@@ -755,6 +790,12 @@ export async function streamChat(
   let threadSync = input.threadSync && initialSessionId
     ? createThreadSubscription(gw, initialSessionId, capabilities, working, onThreadEvent)
     : undefined
+  const ensureLateThreadSync = (): void => {
+    if (!input.threadSync || !input.allowLateThreadSync) return
+    if (threadSync || working.aborted || !started || !sessionId || !ackUserMessageId) return
+    threadSync = createThreadSubscription(gw, sessionId, capabilities, working, onThreadEvent)
+    void threadSync.prepare()
+  }
 
   const onEvent = (e: MuseChatEvent, scoped = false): void => {
     if (working.aborted || !sending) return
@@ -790,7 +831,11 @@ export async function streamChat(
       }
       if (ownsUserMessage(p) && !sessionId) {
         sessionId = museEventSessionId(p)
-        if (sessionId) input.onSessionId?.(sessionId)
+        if (sessionId) {
+          input.onSessionId?.(sessionId)
+          ensureLateThreadSync()
+          scheduleReplyCheck()
+        }
       }
       return
     }
@@ -801,7 +846,11 @@ export async function streamChat(
     if (remoteEvent && !scoped && !museEventSessionId(p) && !parentId && (!id || !texts.has(id))) return
     if (!sessionId && !accountStatusEvent && (scoped || parentId === ackUserMessageId)) {
       sessionId = museEventSessionId(p)
-      if (sessionId) input.onSessionId?.(sessionId)
+      if (sessionId) {
+        input.onSessionId?.(sessionId)
+        ensureLateThreadSync()
+        scheduleReplyCheck()
+      }
     }
     if (e.seq > 0) {
       const key = `${e.seq}:${e.name}:${id}`
@@ -1060,7 +1109,7 @@ export async function streamChat(
       ackUserMessageId,
       knownAssistantIds: new Set(order),
       turnStartedAtMs,
-      strictSessionId: threadSync ? initialSessionId : undefined
+      strictSessionId: (threadSync || (input.threadSync && !ackUserMessageId)) ? sessionId : undefined
     }))
     // A streaming snapshot may be the only reply we ever see. Give it the
     // usual idle grace. Its initial read coalesces with this very request.
@@ -1072,6 +1121,7 @@ export async function streamChat(
   // Reconnect backfill owns polling while it runs. All paths share historyRead,
   // including an idle rescue or final reconciliation during a pending check.
   let replyChecks = 0
+  let stallChecks = 0
   const scheduleReplyCheck = (): void => {
     if (replyTimer || !threadSync || !ackUserMessageId || !waitingForBody || working.aborted || replyChecks >= 12) return
     const wait = [2200, 2000, 2600, 3500, 5000, 8000][replyChecks] ?? 12000
@@ -1083,6 +1133,20 @@ export async function streamChat(
         await recoverHistory().catch(() => undefined)
       }
       scheduleReplyCheck()
+    }, wait)
+  }
+
+  const scheduleStallCheck = (): void => {
+    if (stallTimer || !threadSync || !ackUserMessageId || waitingForBody || allBubblesDone() || working.aborted || stallChecks >= 12) return
+    const wait = [MUSE_STALL_RECOVERY_MS, MUSE_STALL_RECOVERY_MS, 15_000, 20_000, 30_000][Math.max(0, stallChecks - 1)] ?? 30_000
+    stallTimer = setTimeout(async () => {
+      stallTimer = undefined
+      if (working.aborted || waitingForBody || allBubblesDone()) return
+      if (!backfilling && !hasPostReplyBlockers() && gw.isReady()) {
+        stallChecks++
+        await recoverHistory().catch(() => undefined)
+      }
+      scheduleStallCheck()
     }, wait)
   }
 
@@ -1126,6 +1190,7 @@ export async function streamChat(
   }
   const onAbort = (): void => {
     stopReplyChecks()
+    clearStallCheck()
     threadSync?.dispose()
     if (isMuseStop(signal)) cancelUpstream(sessionId)
   }
@@ -1193,6 +1258,7 @@ export async function streamChat(
     sessionId ||= ackSession
     started = true
     if (!ackUserMessageId) threadSync?.dispose()
+    else ensureLateThreadSync()
     input.onAck?.(sessionId || undefined)
     sharedTurnMatches = !earlyEvents.some(({ event, scoped }) => !scoped && event.name === 'message.user' && mine(event.payload))
     for (const { event, scoped, threadUserId } of earlyEvents) {
@@ -1203,6 +1269,7 @@ export async function streamChat(
     scheduleReplyCheck()
     await abortable(signal, () => finished)
     stopReplyChecks()
+    clearStallCheck()
     threadSync?.dispose()
     releaseSendHandle(h)
     await abortable(signal, recoverHistory).catch(() => signal.throwIfAborted())
@@ -1214,6 +1281,7 @@ export async function streamChat(
   } finally {
     cleanup.abort()
     stopReplyChecks()
+    clearStallCheck()
     threadSync?.dispose()
     earlyEvents.length = 0
     signal.removeEventListener('abort', onAbort)

@@ -598,14 +598,16 @@ describe('direct Muse thread synchronization', () => {
     thread.push('delta.text_append', { ...own, text: '!' }, 4)
     thread.push('delta.text_replace', { ...own, start: 6, end: 11, text: 'Muse' }, 5)
     fake.pushChatEvent('delta.text_replace', { ...own, start: 6, end: 11, text: 'Muse' }, 5)
-    await tick(20_000)
+    await tick(11_999)
     expect(fake.historyCalls).toBe(1)
+    await tick(1)
+    expect(fake.historyCalls).toBe(2)
     expect(updates.map((u) => u.text)).toEqual([' world', 'Hello world', 'Hello world!', 'Hello Muse!'])
     fake.historyPayload = { events: [] }
     thread.push('delta.message_done', own, 6)
     await tick(20)
     await expect(turn).resolves.toMatchObject({ text: 'Hello Muse!' })
-    expect(fake.historyCalls).toBe(2)
+    expect(fake.historyCalls).toBe(3)
   })
 
   it('recovers a lone streaming snapshot after idle grace without polling over it', async () => {
@@ -1806,5 +1808,278 @@ describe('Muse short-reply truncation and session lifecycle (#255)', () => {
       channel.stop()
       vi.useRealTimers()
     }
+  })
+})
+
+describe('Muse room late thread sync and mid-reply stall recovery', () => {
+  let fake: FakeGateway
+  let channel: MuseChatChannel
+  let controller: AbortController
+  let turn: ReturnType<typeof streamChat>
+  let updates: ChatStreamUpdate[]
+
+  const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    fake = new FakeGateway()
+    channel = new MuseChatChannel(fake as unknown as MuseNativeGateway)
+    controller = new AbortController()
+    updates = []
+  })
+
+  afterEach(async () => {
+    controller.abort(MUSE_STREAM_SUPERSEDED)
+    await turn?.catch(() => undefined)
+    try {
+      for (const name of ['event', 'ended', 'resumed']) expect(channel.listenerCount(name)).toBe(0)
+      for (const handle of fake.feeds.account) expect(handle.cancel).not.toHaveBeenCalled()
+      channel.stop()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers a missing reply for an existing room session via chat.history', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_room_1', message_id: 'usr_room_1' }) })
+    fake.historyPayload = {
+      events: [{
+        type: 'message.assistant',
+        session_id: 'sess_room_1',
+        message_id: 'bot_room_1',
+        parent_message_id: 'usr_room_1',
+        display_text: 'Recovered room reply',
+        status: 'completed'
+      }]
+    }
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi room', nodeId: 'dev', sessionId: 'sess_room_1', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    expect(fake.feeds.thread.map((f) => f.params['session_id'])).toEqual(['sess_room_1'])
+    await tick(2200)
+    expect(fake.historyCalls).toBeGreaterThanOrEqual(1)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({ sessionId: 'sess_room_1', text: 'Recovered room reply' })
+  })
+
+  it('opens a late thread subscription and backfills after ACK when allowLateThreadSync is enabled', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_room_late', message_id: 'usr_room' }) })
+    fake.historyPayload = {
+      events: [
+        {
+          type: 'message.assistant',
+          session_id: 'sess_foreign',
+          message_id: 'bot_foreign',
+          parent_message_id: 'usr_room',
+          display_text: 'FOREIGN LEAK',
+          status: 'completed'
+        },
+        {
+          type: 'message.assistant',
+          session_id: 'sess_room_late',
+          message_id: 'bot_late',
+          parent_message_id: 'usr_room',
+          display_text: 'Late room reply',
+          status: 'completed'
+        }
+      ]
+    }
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi room', nodeId: 'dev', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    expect(fake.feeds.thread.map((f) => f.params['session_id'])).toEqual(['sess_room_late'])
+    await tick(2200)
+    expect(fake.historyCalls).toBeGreaterThanOrEqual(1)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({ sessionId: 'sess_room_late', text: 'Late room reply' })
+    expect(updates.every((u) => !u.text.includes('FOREIGN LEAK'))).toBe(true)
+  })
+
+  it('opens a late thread subscription when session_id arrives only in a later matching event', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ message_id: 'usr_later' }) })
+    fake.historyPayload = {
+      events: [{
+        type: 'message.assistant',
+        session_id: 'sess_from_event',
+        message_id: 'bot_later',
+        parent_message_id: 'usr_later',
+        display_text: 'Recovered after event session id',
+        status: 'completed'
+      }]
+    }
+    const onSessionId = vi.fn()
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', threadSync: true, allowLateThreadSync: true, onSessionId
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    expect(fake.feeds.thread).toHaveLength(0)
+
+    fake.pushChatEvent('delta.message_start', {
+      session_id: 'sess_from_event', message_id: 'bot_later', parent_message_id: 'usr_later'
+    }, 1)
+    await tick(0)
+    expect(onSessionId).toHaveBeenCalledWith('sess_from_event')
+    expect(fake.feeds.thread.map((f) => f.params['session_id'])).toEqual(['sess_from_event'])
+
+    await tick(2200)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({
+      sessionId: 'sess_from_event',
+      text: 'Recovered after event session id'
+    })
+  })
+
+  it('re-subscribes and backfills against the fresh session after lifecycle retry', async () => {
+    const lifecycleErr = new MuseGatewayError(
+      'chat.stream: HTTP 400 {"ok":false,"error":{"code":"invalid_session","message":"invalid session origin or lifecycle"}}',
+      'http',
+      400
+    )
+    const errAck = Promise.reject(lifecycleErr)
+    errAck.catch(() => undefined)
+    fake.plans.send.push(
+      { ack: errAck },
+      { ack: Promise.resolve({ session_id: 'sess_fresh_room', message_id: 'usr_fresh' }) }
+    )
+    fake.historyPayload = {
+      events: [{
+        type: 'message.assistant',
+        session_id: 'sess_fresh_room',
+        message_id: 'bot_fresh',
+        parent_message_id: 'usr_fresh',
+        display_text: 'Fresh rotated reply',
+        status: 'completed'
+      }]
+    }
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'sess_stale_room', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    expect(fake.feeds.thread.map((f) => f.params['session_id'])).toEqual(['sess_stale_room', 'sess_fresh_room'])
+    expect(fake.feeds.thread[0]!.cancel).toHaveBeenCalled()
+    await tick(2200)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({ sessionId: 'sess_fresh_room', text: 'Fresh rotated reply' })
+  })
+
+  it('completes when reply arrives only through the independent thread subscription', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_thread_only', message_id: 'usr_t1' }) })
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'sess_thread_only', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    const thread = fake.feeds.thread[0]!
+    thread.push('message.assistant', {
+      session_id: 'sess_thread_only',
+      message_id: 'bot_t1',
+      parent_message_id: 'usr_t1',
+      status: 'completed',
+      display_text: 'Only on thread feed'
+    }, 1)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({ sessionId: 'sess_thread_only', text: 'Only on thread feed' })
+  })
+
+  it('recovers a stalled half-sentence reply after 12 seconds of unchanged text', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_stall', message_id: 'usr_s1' }) })
+    fake.historyPayload = {
+      events: [{
+        type: 'message.assistant',
+        session_id: 'sess_stall',
+        message_id: 'bot_s1',
+        parent_message_id: 'usr_s1',
+        display_text: '先说半句，后面已经完整补齐了。',
+        status: 'completed'
+      }]
+    }
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'sess_stall', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    fake.pushChatEvent('delta.text_append', {
+      session_id: 'sess_stall', message_id: 'bot_s1', parent_message_id: 'usr_s1', text: '先说半句'
+    }, 1)
+    await tick(11_999)
+    expect(fake.historyCalls).toBe(0)
+    await tick(1)
+    expect(fake.historyCalls).toBe(1)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({
+      sessionId: 'sess_stall',
+      text: '先说半句，后面已经完整补齐了。'
+    })
+    expect(updates.filter((u) => u.done)).toHaveLength(1)
+  })
+
+  it('does not poll history during normal streaming', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_stream', message_id: 'usr_st' }) })
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'sess_stream', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    fake.pushChatEvent('delta.text_append', { session_id: 'sess_stream', message_id: 'bot_st', text: 'A' }, 1)
+    await tick(6_000)
+    fake.pushChatEvent('delta.text_append', { session_id: 'sess_stream', message_id: 'bot_st', text: 'B' }, 2)
+    await tick(6_000)
+    fake.pushChatEvent('delta.text_append', { session_id: 'sess_stream', message_id: 'bot_st', text: 'C' }, 3)
+    await tick(6_000)
+    expect(fake.historyCalls).toBe(0)
+    fake.pushChatEvent('delta.message_done', {
+      session_id: 'sess_stream', message_id: 'bot_st', status: 'completed', display_text: 'ABC'
+    }, 4)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({ text: 'ABC' })
+  })
+
+  it('keeps waiting without polling history while a tool or approval blocks the turn', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_block', message_id: 'usr_b' }) })
+    fake.historyPayload = {
+      events: [{
+        type: 'message.assistant',
+        session_id: 'sess_block',
+        message_id: 'bot_b',
+        parent_message_id: 'usr_b',
+        display_text: 'Should not finish early',
+        status: 'completed'
+      }]
+    }
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'sess_block', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    fake.pushChatEvent('delta.text_append', { session_id: 'sess_block', message_id: 'bot_b', text: '正在等审批' }, 1)
+    fake.pushChatEvent('agent.status', { session_id: 'sess_block', activity_code: 'needs_approval' }, 2)
+    await tick(25_000)
+    expect(fake.historyCalls).toBe(0)
+    controller.abort(MUSE_STREAM_STOPPED)
+    await expect(turn).rejects.toThrow('Muse turn stopped')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not guess ownership by timestamp or open late thread sync when ackUserMessageId is missing', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_no_uid' }) })
+    fake.historyPayload = {
+      events: [{
+        type: 'message.assistant',
+        session_id: 'sess_no_uid',
+        message_id: 'bot_unowned',
+        occurred_at_ms: Date.now(),
+        display_text: 'SHOULD NOT MATCH BY TIME',
+        status: 'completed'
+      }]
+    }
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 5_000 })
+    await tick(0)
+    expect(fake.feeds.thread).toHaveLength(0)
+    await tick(2500)
+    expect(fake.historyCalls).toBe(0)
+    controller.abort(MUSE_STREAM_STOPPED)
+    await expect(turn).rejects.toThrow('Muse turn stopped')
+    expect(updates).toHaveLength(0)
   })
 })
