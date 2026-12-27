@@ -19,6 +19,7 @@ import {
   fetchGeminiWebConversationPage,
   fetchGeminiWebConversations,
   fetchGeminiWebMedia,
+  fetchGeminiWebModels,
   fetchGeminiWebProfile,
   GeminiWebRpcError,
   getGeminiWebAccountPrefs,
@@ -225,6 +226,7 @@ export function registerGeminiWebIpc(): void {
         attachments,
         clientMessageId: req.clientMessageId,
         gemId: req.gemId,
+        modelId: req.modelId,
         onEvent: broadcast
       })
       return { ok: true, sessionId: res.sessionId, messageId: res.messageId }
@@ -251,6 +253,12 @@ export function registerGeminiWebIpc(): void {
           const prefs = getGeminiWebAccountPrefs(req.accountId)
           return { ok: true, status: 200, data: { profile, ...prefs } }
         }
+        case 'listModels':
+          return {
+            ok: true,
+            status: 200,
+            data: await fetchGeminiWebModels(req.accountId, { forceRefresh: Boolean(req.forceRefresh) })
+          }
         case 'listConversations':
           return {
             ok: true,
@@ -292,7 +300,9 @@ export function registerGeminiWebIpc(): void {
         case 'setPrefs': {
           const next = setGeminiWebAccountPrefs(req.accountId, {
             ...(req.gemId !== undefined ? { gemId: req.gemId || undefined } : {}),
-            ...(req.gemName !== undefined ? { gemName: req.gemName || undefined } : {})
+            ...(req.gemName !== undefined ? { gemName: req.gemName || undefined } : {}),
+            ...(req.modelId !== undefined ? { modelId: req.modelId || undefined } : {}),
+            ...(req.modelLabel !== undefined ? { modelLabel: req.modelLabel || undefined } : {})
           })
           return { ok: true, status: 200, data: next }
         }

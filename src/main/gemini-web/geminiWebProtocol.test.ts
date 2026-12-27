@@ -463,6 +463,36 @@ describe('Gemini Web conversation list & history normalization', () => {
     ])
   })
 
+  it('parses otAQ7b model options, builds selection headers, and extracts reported [42] model names', async () => {
+    const {
+      parseGeminiWebModels,
+      buildGeminiWebModelHeaders,
+      extractReportedGeminiWebModel,
+      isGeminiWebModelDowngraded,
+      GEMINI_WEB_BATCH_EXTENSION_HEADERS
+    } = await import('./geminiWebProtocol')
+    const raw = Array.from({ length: 16 }, () => null as unknown)
+    raw[15] = [
+      ['56fdd199312815e2', 'Flash', 'Everyday help'],
+      ['e6fa609c3fa255c0', 'Pro', 'Complex reasoning'],
+      ['bad-id', 'Ignored', 'Not hex16']
+    ]
+    const models = parseGeminiWebModels(raw)
+    expect(models).toEqual([
+      { id: '56fdd199312815e2', label: 'Flash', description: 'Everyday help' },
+      { id: 'e6fa609c3fa255c0', label: 'Pro', description: 'Complex reasoning' }
+    ])
+    expect(buildGeminiWebModelHeaders()).toEqual(GEMINI_WEB_BATCH_EXTENSION_HEADERS)
+    expect(buildGeminiWebModelHeaders(models[0])).toEqual({
+      'x-goog-ext-525001261-jspb': '[1,null,null,null,"56fdd199312815e2",null,null,0,[4,5,6,8],null,null,null,null,null,null]',
+      'x-goog-ext-73010989-jspb': '[0]',
+      'x-goog-ext-73010990-jspb': '[0,0,0]'
+    })
+    expect(extractReportedGeminiWebModel([[[['x', '56fdd199312815e2', null, null, '3.6 Flash', true]]]])).toBe('3.6 Flash')
+    expect(isGeminiWebModelDowngraded('3.6 Flash', '3.6 Flash High')).toBe(false)
+    expect(isGeminiWebModelDowngraded('Pro', 'Flash')).toBe(true)
+  })
+
   it('normalizes multi-turn AF_initDataCallback history with attachments, code blocks, drafts, and follow-up cursor', () => {
     const markdownReply = 'Use `it.each`:\n\n```ts\nexpect(sum(1, 2)).toBe(3)\n```'
     const initData = [

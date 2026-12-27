@@ -1774,4 +1774,50 @@ describe('Gemini Web attachment uploads', () => {
       warnSpy.mockRestore()
     }
   })
+
+  it('fetches otAQ7b models, sends validated model headers, emits reportedModel, and rejects unavailable modelIds', async () => {
+    const { fetchGeminiWebModels } = await import('./geminiWebClient')
+    const modelPayload = Array.from({ length: 16 }, () => null as unknown)
+    modelPayload[15] = [['56fdd199312815e2', 'Flash', 'Fast everyday replies']]
+    fetchRpc
+      .mockResolvedValueOnce(htmlResponse(APP_HTML))
+      .mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('otAQ7b', modelPayload)}`, { status: 200 }))
+      .mockResolvedValueOnce(streamResponse([
+        ")]}'\n\n" + wrb('hNvQHb', [[[['c_mod1234567890', 'r_m1', 'rc_m1']], ['Quick'], ['56fdd199312815e2', null, null, '3.6 Flash']]])
+      ]))
+
+    const models = await fetchGeminiWebModels('acct')
+    expect(models).toEqual([{ id: '56fdd199312815e2', label: 'Flash', description: 'Fast everyday replies' }])
+
+    // Unavailable modelId must reject instead of silently downgrading
+    await expect(sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-bad-model',
+      text: 'Hi',
+      modelId: 'deadbeefdeadbeef',
+      onEvent: () => undefined
+    })).rejects.toMatchObject({ status: 400, code: 'MODEL_UNAVAILABLE' })
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-good-model',
+      text: 'Hi',
+      modelId: '56fdd199312815e2',
+      onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    const streamCall = fetchRpc.mock.calls.find(([url]) => String(url).includes('/StreamGenerate'))!
+    const headers = new Headers(streamCall[1].headers)
+    expect(headers.get('x-goog-ext-525001261-jspb')).toContain('"56fdd199312815e2"')
+    expect(headers.get('x-goog-ext-73010990-jspb')).toBe('[0,0,0]')
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
+      done: true,
+      requestedModel: 'Flash',
+      reportedModel: '3.6 Flash'
+    })
+  })
 })

@@ -41,6 +41,7 @@ import {
   buildBatchexecuteBody,
   buildDeleteConversationPayload,
   buildGeminiWebBatchexecuteUrl,
+  buildGeminiWebModelHeaders,
   buildGeminiWebSapisidHeader,
   buildGeminiWebStreamGenerateUrl,
   buildGeminiWebUploadHeaders,
@@ -67,12 +68,14 @@ import {
   mergeGeminiWebCookies,
   parseGeminiWebConversation,
   parseGeminiWebConversations,
+  parseGeminiWebModels,
   parseGeminiWebUploadResponse,
   validateGeminiWebAttachments,
   type GeminiWebAttachmentRef,
   type GeminiWebBootstrap,
   type GeminiWebConversationSummary,
   type GeminiWebConversationTranscript,
+  type GeminiWebModelOption,
   type GeminiWebOutgoingAttachment,
   type GeminiWebSupportedImageMime,
   type GeminiWebTurnCursor,
@@ -83,7 +86,12 @@ import {
 export interface GeminiWebAccountPrefs {
   gemId?: string
   gemName?: string
+  modelId?: string
+  modelLabel?: string
 }
+
+const modelCatalogCache = new Map<string, { generation: number; models: GeminiWebModelOption[]; fetchedAt: number }>()
+const MODEL_CATALOG_TTL_MS = 5 * 60_000
 
 interface ActiveRun {
   controller: AbortController
@@ -219,10 +227,38 @@ export function setGeminiWebAccountPrefs(accountId: string, patch: Partial<Gemin
   const next: GeminiWebAccountPrefs = {
     ...getGeminiWebAccountPrefs(accountId),
     ...patch,
-    ...(patch.gemId !== undefined && !patch.gemId ? { gemId: undefined, gemName: undefined } : {})
+    ...(patch.gemId !== undefined && !patch.gemId ? { gemId: undefined, gemName: undefined } : {}),
+    ...(patch.modelId !== undefined && !patch.modelId ? { modelId: undefined, modelLabel: undefined } : {})
   }
   accountPrefs.set(accountId, next)
   return next
+}
+
+export async function fetchGeminiWebModels(
+  accountId: string,
+  opts?: { forceRefresh?: boolean }
+): Promise<GeminiWebModelOption[]> {
+  const generation = getAccountGeneration(accountId)
+  const cached = modelCatalogCache.get(accountId)
+  if (!opts?.forceRefresh && cached && cached.generation === generation && Date.now() - cached.fetchedAt < MODEL_CATALOG_TTL_MS) {
+    return cached.models
+  }
+  try {
+    const raw = await callGeminiWebRpc(accountId, {
+      rpcId: GEMINI_WEB_RPC_IDS.GET_USER_STATUS,
+      payload: []
+    })
+    const models = parseGeminiWebModels(raw)
+    if (getAccountGeneration(accountId) === generation) {
+      modelCatalogCache.set(accountId, { generation, models, fetchedAt: Date.now() })
+    }
+    return models
+  } catch (error) {
+    if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
+      throw error
+    }
+    return cached && cached.generation === generation ? cached.models : []
+  }
 }
 
 export function listGeminiWebAccounts(): string[] {
@@ -234,6 +270,7 @@ export function clearGeminiWebAccountState(accountId: string): void {
   bumpBootstrapEpoch(accountId)
   cancelGeminiWebRun(accountId)
   accountPrefs.delete(accountId)
+  modelCatalogCache.delete(accountId)
   knownAccounts.delete(accountId)
   for (const key of [...bootstrapCache.keys()]) {
     if (key.startsWith(`${accountId}:`)) bootstrapCache.delete(key)
@@ -1349,6 +1386,7 @@ export interface SendGeminiWebMessageParams {
   attachments?: ReadonlyArray<GeminiWebOutgoingAttachment>
   clientMessageId?: string
   gemId?: string
+  modelId?: string
   onEvent: (event: GeminiWebTurnEvent) => void
 }
 
@@ -1482,6 +1520,20 @@ export async function sendAndStreamGeminiWebMessage(
     timings.uploadMs = preflight.items.length > 0 ? Date.now() - uploadStart : 0
 
     const clientTurnId = randomUUID().toUpperCase()
+    const requestedModelId = params.modelId ?? getGeminiWebAccountPrefs(accountId).modelId
+    let selectedModel: GeminiWebModelOption | undefined
+    if (requestedModelId) {
+      const models = await fetchGeminiWebModels(accountId)
+      selectedModel = models.find((m) => m.id === requestedModelId)
+      if (!selectedModel) {
+        throw new GeminiWebRpcError(
+          400,
+          '所选 Gemini 模型当前不可用，请重新选择或切换回网页默认模式。',
+          'MODEL_UNAVAILABLE'
+        )
+      }
+    }
+    const modelHeaders = buildGeminiWebModelHeaders(selectedModel)
     const url = buildGeminiWebStreamGenerateUrl({
       bootstrap,
       authUser,
@@ -1519,6 +1571,7 @@ export async function sendAndStreamGeminiWebMessage(
         redirect: 'manual',
         headers: {
           ...buildGeminiWebRpcHeaders(prepared.userAgent),
+          ...modelHeaders,
           'x-goog-ext-525005358-jspb': JSON.stringify([clientTurnId, 1]),
           Accept: 'text/plain, */*'
         },
@@ -1651,6 +1704,7 @@ export async function sendAndStreamGeminiWebMessage(
       startedAtMs,
       timings,
       streamState,
+      requestedModel: selectedModel?.label,
       onEvent,
       emitTerminal
     }).catch((error: unknown) => {
@@ -1820,6 +1874,7 @@ async function consumeGeminiWebStream(opts: {
   startedAtMs?: number
   timings?: GeminiWebStreamTimings
   streamState?: GeminiWebStreamState
+  requestedModel?: string
   onEvent: (event: GeminiWebTurnEvent) => void
   emitTerminal?: (event: StreamTurnEvent) => boolean
 }): Promise<void> {
@@ -1843,6 +1898,7 @@ async function consumeGeminiWebStream(opts: {
   const getLastDisplay = (): DisplaySnapshot | null => lastDisplay
   let lastResponseId = ''
   let lastCandidateId = ''
+  let lastReportedModel: string | undefined
   let recoveredCursor: GeminiWebTurnCursor | undefined
   let cursorSessionId = opts.initialSessionId
   let cursorEpoch = opts.baseCursorEpoch
@@ -2091,6 +2147,7 @@ async function consumeGeminiWebStream(opts: {
   const publish = (done: boolean) => {
     const snap = accumulator.snapshot(done)
     if (snap) {
+      if (snap.reportedModel) lastReportedModel = snap.reportedModel
       if (snap.conversationId) markAccepted(snap.conversationId)
       if (isRealGeminiWebResponseId(snap.responseId) && snap.responseId !== opts.preSendCursor?.responseId) {
         lastResponseId = snap.responseId
@@ -2153,6 +2210,8 @@ async function consumeGeminiWebStream(opts: {
           tools: finalDisplay.tools,
           media: finalDisplay.media,
           richWidgets: finalDisplay.richWidgets,
+          ...(lastReportedModel ? { reportedModel: lastReportedModel } : {}),
+          ...(opts.requestedModel ? { requestedModel: opts.requestedModel } : {}),
           error: { status: 502, code: 'STREAM_INTERRUPTED', message: '回复中断，已保留收到的内容' }
         }, {
           phase: 'history-recovery',
@@ -2175,7 +2234,9 @@ async function consumeGeminiWebStream(opts: {
         thought: finalDisplay.thought,
         tools: finalDisplay.tools,
         media: finalDisplay.media,
-        richWidgets: finalDisplay.richWidgets
+        richWidgets: finalDisplay.richWidgets,
+        ...(lastReportedModel ? { reportedModel: lastReportedModel } : {}),
+        ...(opts.requestedModel ? { requestedModel: opts.requestedModel } : {})
       }, {
         phase: 'stream',
         outcome: 'ok',
@@ -2222,7 +2283,9 @@ async function consumeGeminiWebStream(opts: {
       thought: nextDisplay.thought,
       tools: nextDisplay.tools,
       media: nextDisplay.media,
-      richWidgets: nextDisplay.richWidgets
+      richWidgets: nextDisplay.richWidgets,
+      ...(lastReportedModel ? { reportedModel: lastReportedModel } : {}),
+      ...(opts.requestedModel ? { requestedModel: opts.requestedModel } : {})
     })
   }
 

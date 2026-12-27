@@ -2331,6 +2331,7 @@ export interface GeminiWebSendRequest {
   attachments?: GeminiWebSendAttachment[]
   clientMessageId?: string
   gemId?: string
+  modelId?: string
 }
 
 export type GeminiWebSendResponse =
@@ -2343,6 +2344,7 @@ export interface GeminiWebRpcRequest {
     | 'profile'
     | 'listConversations'
     | 'listConversationPage'
+    | 'listModels'
     | 'getConversation'
     | 'renameConversation'
     | 'deleteConversation'
@@ -2351,12 +2353,15 @@ export interface GeminiWebRpcRequest {
     | 'preload'
   pageSize?: number
   pageHandle?: string
+  forceRefresh?: boolean
   conversationId?: string
   title?: string
   url?: string
   name?: string
   gemId?: string
   gemName?: string
+  modelId?: string
+  modelLabel?: string
 }
 
 export type GeminiWebRpcResponse =
@@ -2398,6 +2403,8 @@ export type GeminiWebMainEvent =
       tools?: MuseToolCallView[]
       media?: MuseMediaPartView[]
       richWidgets?: Array<import('./gemini').GeminiSearchWidget | import('./geminiWebMarkup').GeminiWebFollowUpsWidget>
+      reportedModel?: string
+      requestedModel?: string
     }
   | {
       type: 'activity'

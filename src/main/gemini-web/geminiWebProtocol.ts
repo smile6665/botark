@@ -49,13 +49,118 @@ export const GEMINI_WEB_RPC_IDS = {
   LIST_CONVERSATIONS: 'MaZiqc',
   GET_CONVERSATION: 'hNvQHb',
   RENAME_CONVERSATION: 'MUAZcd',
-  DELETE_CONVERSATION: 'GzXR5e'
+  DELETE_CONVERSATION: 'GzXR5e',
+  GET_USER_STATUS: 'otAQ7b'
 } as const
 
 export const GEMINI_WEB_BATCH_EXTENSION_HEADERS = {
   'x-goog-ext-525001261-jspb': '[1,null,null,null,null,null,null,null,[4,5,6,8],null,null,null,null,null,null,null]',
   'x-goog-ext-73010989-jspb': '[0]'
 } as const
+
+export interface GeminiWebModelOption {
+  id: string
+  label: string
+  description?: string
+  capacityTail?: string | number
+  modelNumber?: number
+}
+
+const HEX16_RE = /^[0-9a-f]{16}$/i
+
+export function buildGeminiWebModelHeaders(model?: GeminiWebModelOption): Record<string, string> {
+  if (!model || !HEX16_RE.test(model.id)) {
+    return { ...GEMINI_WEB_BATCH_EXTENSION_HEADERS }
+  }
+  const tail = model.capacityTail !== undefined ? JSON.stringify(model.capacityTail) : 'null'
+  const num = typeof model.modelNumber === 'number' && Number.isFinite(model.modelNumber)
+    ? String(Math.trunc(model.modelNumber))
+    : 'null'
+  return {
+    'x-goog-ext-525001261-jspb': `[1,null,null,null,"${model.id}",null,null,0,[4,5,6,8],null,null,${tail},null,null,${num}]`,
+    'x-goog-ext-73010989-jspb': '[0]',
+    'x-goog-ext-73010990-jspb': '[0,0,0]'
+  }
+}
+
+export function parseGeminiWebModels(raw: unknown): GeminiWebModelOption[] {
+  const byId = new Map<string, GeminiWebModelOption>()
+  const addTuple = (item: unknown) => {
+    const arr = asArr(item)
+    if (!arr || arr.length < 2) return
+    const id = asStr(arr[0])
+    const label = asStr(arr[1])?.trim()
+    if (!id || !HEX16_RE.test(id) || !label || HEX16_RE.test(label) || byId.has(id)) return
+    const description = asStr(arr[2])?.trim() || undefined
+    byId.set(id, { id, label, ...(description ? { description } : {}) })
+  }
+
+  const root = asArr(raw)
+  const slot15 = root ? asArr(root[15]) : null
+  if (slot15) {
+    for (const item of slot15) addTuple(item)
+  }
+  if (byId.size === 0) {
+    let visited = 0
+    const visit = (node: unknown, depth: number) => {
+      if (depth > 8 || ++visited > 5000) return
+      const arr = asArr(node)
+      if (!arr) return
+      if (typeof arr[0] === 'string' && HEX16_RE.test(arr[0]) && typeof arr[1] === 'string' && !HEX16_RE.test(arr[1])) {
+        addTuple(arr)
+        return
+      }
+      for (const child of arr) visit(child, depth + 1)
+    }
+    visit(raw, 0)
+  }
+  return [...byId.values()]
+}
+
+export function extractReportedGeminiWebModel(payload: unknown): string | undefined {
+  let visited = 0
+  const visit = (node: unknown, depth: number): string | undefined => {
+    if (depth > 8 || ++visited > 5000) return undefined
+    const arr = asArr(node)
+    if (!arr) return undefined
+    // Server self-reported model tuple inside StreamGenerate frame (e.g. [42]):
+    // [..., "<16-hex-model-id>", null, null, "<display name>", ...]
+    for (let i = 0; i + 3 < arr.length; i += 1) {
+      const id = arr[i]
+      const rawName = arr[i + 3]
+      if (
+        typeof id === 'string' &&
+        HEX16_RE.test(id) &&
+        arr[i + 1] === null &&
+        arr[i + 2] === null &&
+        typeof rawName === 'string'
+      ) {
+        const name = rawName.trim()
+        if (name.length >= 1 && name.length <= 40 && !HEX16_RE.test(name)) return name
+      }
+    }
+    for (const child of arr) {
+      const found = visit(child, depth + 1)
+      if (found) return found
+    }
+    return undefined
+  }
+  return visit(payload, 0)
+}
+
+function foldModelLabel(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim()
+}
+
+export function isGeminiWebModelDowngraded(
+  requestedLabel: string | undefined,
+  reportedModel: string | undefined
+): boolean {
+  const want = requestedLabel ? foldModelLabel(requestedLabel) : ''
+  const got = reportedModel ? foldModelLabel(reportedModel) : ''
+  if (!want || !got) return false
+  return got !== want && !got.startsWith(`${want} `)
+}
 
 export interface GeminiWebUserProfile {
   email?: string
@@ -120,6 +225,7 @@ export interface GeminiWebTurnSnapshot {
   tools: MuseToolCallView[]
   media: MuseMediaPartView[]
   richWidgets: GeminiSearchWidget[]
+  reportedModel?: string
 }
 
 export type GeminiWebTurnEvent = import('@shared/ipc').GeminiWebMainEvent & {
@@ -1121,9 +1227,12 @@ export class GeminiWebStreamAccumulator {
   private primaryId: string | undefined
   private fallbackConversationId = ''
   private fallbackResponseId = ''
+  private reportedModel: string | undefined
   private seq = 0
 
   push(payload: unknown): GeminiWebTurnSnapshot | null {
+    const modelInFrame = extractReportedGeminiWebModel(payload)
+    if (modelInFrame) this.reportedModel = modelInFrame
     let found = false
     let seenAnon = false
     const visit = (node: unknown, depth: number) => {
@@ -1188,7 +1297,8 @@ export class GeminiWebStreamAccumulator {
       thought: primary?.thought,
       tools,
       media: primary ? [...primary.media.values()] : [],
-      richWidgets: []
+      richWidgets: [],
+      ...(this.reportedModel ? { reportedModel: this.reportedModel } : {})
     }
   }
 
