@@ -2342,6 +2342,7 @@ export interface GeminiWebRpcRequest {
   action:
     | 'profile'
     | 'listConversations'
+    | 'listConversationPage'
     | 'getConversation'
     | 'renameConversation'
     | 'deleteConversation'
@@ -2349,6 +2350,7 @@ export interface GeminiWebRpcRequest {
     | 'setPrefs'
     | 'preload'
   pageSize?: number
+  pageHandle?: string
   conversationId?: string
   title?: string
   url?: string

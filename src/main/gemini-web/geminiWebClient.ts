@@ -253,6 +253,9 @@ export function clearGeminiWebAccountState(accountId: string): void {
   for (const key of [...inFlightBootstrap.keys()]) {
     if (key.startsWith(`${accountId}:`)) inFlightBootstrap.delete(key)
   }
+  for (const [handle, entry] of [...listPageHandles.entries()]) {
+    if (entry.accountId === accountId) listPageHandles.delete(handle)
+  }
   for (const key of [...inFlightConversation.keys()]) {
     if (key.startsWith(`${accountId}:`)) inFlightConversation.delete(key)
   }
@@ -284,6 +287,9 @@ export function invalidateGeminiWebBootstrap(accountId: string): void {
   }
   for (const key of [...inFlightBootstrap.keys()]) {
     if (key.startsWith(`${accountId}:`)) inFlightBootstrap.delete(key)
+  }
+  for (const [handle, entry] of [...listPageHandles.entries()]) {
+    if (entry.accountId === accountId) listPageHandles.delete(handle)
   }
 }
 
@@ -857,25 +863,81 @@ export async function fetchGeminiWebProfile(accountId: string): Promise<GeminiWe
   return bootstrap.profile
 }
 
+export interface GeminiWebConversationPage {
+  items: GeminiWebConversationSummary[]
+  nextPageHandle?: string
+  source: 'rpc' | 'bootstrap'
+  hasMore: boolean
+}
+
+const listPageHandles = new Map<string, { accountId: string; generation: number; pageToken: string; createdAt: number }>()
+const MAX_LIST_PAGE_HANDLES = 200
+
+function storeListPageHandle(accountId: string, generation: number, pageToken: string): string {
+  const handle = `gwpg_${randomUUID()}`
+  listPageHandles.set(handle, { accountId, generation, pageToken, createdAt: Date.now() })
+  while (listPageHandles.size > MAX_LIST_PAGE_HANDLES) {
+    const oldest = listPageHandles.keys().next().value
+    if (!oldest) break
+    listPageHandles.delete(oldest)
+  }
+  return handle
+}
+
+export async function fetchGeminiWebConversationPage(
+  accountId: string,
+  pageSize = 30,
+  pageHandle?: string
+): Promise<GeminiWebConversationPage> {
+  const generation = getAccountGeneration(accountId)
+  let pageToken: string | undefined
+  if (pageHandle) {
+    const saved = listPageHandles.get(pageHandle)
+    if (!saved || saved.accountId !== accountId || saved.generation !== generation) {
+      throw new GeminiWebRpcError(409, 'Conversation page cursor expired; please refresh the list', 'STALE_PAGE_CURSOR')
+    }
+    pageToken = saved.pageToken
+  }
+
+  try {
+    const raw = await callGeminiWebRpc(accountId, {
+      rpcId: GEMINI_WEB_RPC_IDS.LIST_CONVERSATIONS,
+      payload: buildListConversationsPayload(pageSize, pageToken)
+    })
+    const parsed = parseGeminiWebConversations(raw)
+    if (parsed.conversations.length > 0 || pageToken) {
+      const nextToken = parsed.nextPageToken && parsed.nextPageToken !== pageToken && parsed.conversations.length > 0
+        ? parsed.nextPageToken
+        : undefined
+      const nextPageHandle = nextToken ? storeListPageHandle(accountId, generation, nextToken) : undefined
+      return {
+        items: parsed.conversations,
+        nextPageHandle,
+        source: 'rpc',
+        hasMore: Boolean(nextPageHandle)
+      }
+    }
+  } catch (error) {
+    if (pageToken) throw error
+    if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
+      throw error
+    }
+    // Fall back to the conversation list embedded in /app bootstrap only for the first page.
+  }
+
+  const { bootstrap } = await fetchGeminiWebBootstrap(accountId, { forceRefresh: true })
+  return {
+    items: bootstrap.conversations,
+    source: 'bootstrap',
+    hasMore: false
+  }
+}
+
 export async function fetchGeminiWebConversations(
   accountId: string,
   pageSize = 30
 ): Promise<GeminiWebConversationSummary[]> {
-  try {
-    const raw = await callGeminiWebRpc(accountId, {
-      rpcId: GEMINI_WEB_RPC_IDS.LIST_CONVERSATIONS,
-      payload: buildListConversationsPayload(pageSize)
-    })
-    const parsed = parseGeminiWebConversations(raw).conversations
-    if (parsed.length > 0) return parsed
-  } catch (error) {
-    if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
-      throw error
-    }
-    // Fall back to the conversation list embedded in /app bootstrap when the RPC id rotates.
-  }
-  const { bootstrap } = await fetchGeminiWebBootstrap(accountId, { forceRefresh: true })
-  return bootstrap.conversations
+  return (await fetchGeminiWebConversationPage(accountId, pageSize)).items
 }
 
 function cursorKey(accountId: string, conversationId: string): string {

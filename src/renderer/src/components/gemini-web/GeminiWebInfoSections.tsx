@@ -169,25 +169,53 @@ export function GeminiWebConversationsSection({
   const deleteGeminiWebSession = useBotStore((s) => s.deleteGeminiWebSession)
   const [items, setItems] = useState<GeminiWebConversationSummary[]>([])
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [nextPageHandle, setNextPageHandle] = useState<string | undefined>(undefined)
+  const [hasMore, setHasMore] = useState(false)
+  const [listSource, setListSource] = useState<'rpc' | 'bootstrap'>('rpc')
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const refreshSeqRef = useRef(0)
+  const loadingMoreHandleRef = useRef<string | null>(null)
   const activeAccountRef = useRef(accountId)
   activeAccountRef.current = accountId
+
+  const mergeConversations = (
+    existing: GeminiWebConversationSummary[],
+    incoming: GeminiWebConversationSummary[]
+  ): GeminiWebConversationSummary[] => {
+    const byId = new Map<string, GeminiWebConversationSummary>()
+    for (const c of existing) byId.set(c.conversationId, c)
+    for (const c of incoming) byId.set(c.conversationId, c)
+    return [...byId.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+  }
 
   const refresh = useCallback(async () => {
     const b = gwBridge()
     if (!b?.rpc) return
     const reqAccountId = accountId
     const reqSeq = ++refreshSeqRef.current
+    loadingMoreHandleRef.current = null
     setLoading(true)
     setError(null)
+    setLoadMoreError(null)
     try {
-      const res = await b.rpc({ accountId: reqAccountId, action: 'listConversations', pageSize: 30 })
+      const res = await b.rpc({ accountId: reqAccountId, action: 'listConversationPage', pageSize: 30 })
       if (reqSeq !== refreshSeqRef.current || activeAccountRef.current !== reqAccountId) return
-      if (res.ok && Array.isArray(res.data)) {
-        setItems(res.data as GeminiWebConversationSummary[])
+      if (res.ok && res.data && typeof res.data === 'object' && 'items' in res.data) {
+        const page = res.data as {
+          items: GeminiWebConversationSummary[]
+          nextPageHandle?: string
+          source?: 'rpc' | 'bootstrap'
+          hasMore?: boolean
+        }
+        const incoming = Array.isArray(page.items) ? page.items : []
+        setItems(incoming)
+        setNextPageHandle(page.nextPageHandle)
+        setHasMore(Boolean(page.hasMore && page.nextPageHandle))
+        setListSource(page.source === 'bootstrap' ? 'bootstrap' : 'rpc')
       } else if (!res.ok) {
         setError(cleanSidebarError(res.message) ?? null)
       }
@@ -198,8 +226,52 @@ export function GeminiWebConversationsSection({
     }
   }, [accountId])
 
+  const loadMore = useCallback(async () => {
+    const b = gwBridge()
+    if (!b?.rpc || !nextPageHandle || loadingMoreHandleRef.current === nextPageHandle) return
+    const reqAccountId = accountId
+    const reqSeq = refreshSeqRef.current
+    const handle = nextPageHandle
+    loadingMoreHandleRef.current = handle
+    setLoadingMore(true)
+    setLoadMoreError(null)
+    try {
+      const res = await b.rpc({ accountId: reqAccountId, action: 'listConversationPage', pageSize: 30, pageHandle: handle })
+      if (reqSeq !== refreshSeqRef.current || activeAccountRef.current !== reqAccountId) return
+      if (res.ok && res.data && typeof res.data === 'object' && 'items' in res.data) {
+        const page = res.data as {
+          items: GeminiWebConversationSummary[]
+          nextPageHandle?: string
+          hasMore?: boolean
+        }
+        const incoming = Array.isArray(page.items) ? page.items : []
+        setItems((prev) => {
+          const merged = mergeConversations(prev, incoming)
+          if (merged.length === prev.length) {
+            setHasMore(false)
+            setNextPageHandle(undefined)
+            return prev
+          }
+          setNextPageHandle(page.nextPageHandle)
+          setHasMore(Boolean(page.hasMore && page.nextPageHandle))
+          return merged
+        })
+      } else if (!res.ok) {
+        setLoadMoreError(cleanSidebarError(res.message) ?? desktopCopy('加载更多失败', 'Failed to load more'))
+      }
+    } finally {
+      if (loadingMoreHandleRef.current === handle) loadingMoreHandleRef.current = null
+      if (reqSeq === refreshSeqRef.current && activeAccountRef.current === reqAccountId) {
+        setLoadingMore(false)
+      }
+    }
+  }, [accountId, nextPageHandle])
+
   useEffect(() => {
     setItems([])
+    setNextPageHandle(undefined)
+    setHasMore(false)
+    setLoadMoreError(null)
     setError(null)
     void refresh()
   }, [refresh])
@@ -349,6 +421,34 @@ export function GeminiWebConversationsSection({
               </div>
             )
           })}
+          {listSource === 'bootstrap' && items.length > 0 && (
+            <p className="px-2 pt-1.5 text-[10.5px] text-ink-muted">
+              {desktopCopy('最近 {0} 条（当前为首页快照）', 'Latest {0} (home snapshot)', [items.length])}
+            </p>
+          )}
+          {loadMoreError && (
+            <p className="px-2 pt-1 text-[11px] text-status-error">{desktopNotice(loadMoreError)}</p>
+          )}
+          {hasMore && (
+            <div className="pt-1.5">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full justify-center text-[11.5px]"
+                disabled={loadingMore}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore ? (
+                  <>
+                    <Loader2 className="mr-1.5 size-3 animate-spin" />
+                    {desktopCopy('正在加载…', 'Loading…')}
+                  </>
+                ) : (
+                  loadMoreError ? desktopCopy('重试加载更多', 'Retry loading more') : desktopCopy('加载更多', 'Load more')
+                )}
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </Section>

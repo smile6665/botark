@@ -16,6 +16,7 @@ import {
   clearGeminiWebAccountState,
   deleteGeminiWebConversation,
   fetchGeminiWebConversation,
+  fetchGeminiWebConversationPage,
   fetchGeminiWebConversations,
   fetchGeminiWebMedia,
   fetchGeminiWebProfile,
@@ -255,6 +256,12 @@ export function registerGeminiWebIpc(): void {
             ok: true,
             status: 200,
             data: await fetchGeminiWebConversations(req.accountId, req.pageSize ?? 30)
+          }
+        case 'listConversationPage':
+          return {
+            ok: true,
+            status: 200,
+            data: await fetchGeminiWebConversationPage(req.accountId, req.pageSize ?? 30, req.pageHandle)
           }
         case 'getConversation':
           if (!req.conversationId) return { ok: false, status: 400, message: 'Missing conversationId' }

@@ -614,8 +614,16 @@ export function buildStreamGeneratePayload(opts: {
   return inner
 }
 
-export function buildListConversationsPayload(pageSize = 30, pageToken?: string): unknown[] {
-  return [Math.max(1, Math.min(100, Math.floor(pageSize))), null, pageToken || null]
+export function buildListConversationsPayload(
+  pageSize = 30,
+  pageToken?: string,
+  pinned?: boolean
+): unknown[] {
+  return [
+    Math.max(1, Math.min(100, Math.floor(pageSize))),
+    pageToken || null,
+    [pinned ? 1 : 0, null, 1]
+  ]
 }
 
 export function buildGetConversationPayload(conversationId: string, limit = 50): unknown[] {
@@ -1225,21 +1233,69 @@ export function parseGeminiWebConversations(raw: unknown): {
   let nextPageToken: string | undefined
   let nodesVisited = 0
 
+  const addEntry = (entry: GeminiWebConversationSummary) => {
+    const prev = byId.get(entry.conversationId)
+    if (!prev || (prev.title === 'Untitled conversation' && entry.title !== 'Untitled conversation')) {
+      byId.set(entry.conversationId, entry)
+    }
+  }
+
+  const parseRows = (rows: unknown[]): void => {
+    for (const row of rows) {
+      const arr = asArr(row)
+      if (!arr) continue
+      const entry = parseConversationEntry(arr)
+      if (entry) addEntry(entry)
+    }
+  }
+
+  const root = asArr(raw)
+  // Live MaZiqc envelope: [null, nextCursor, items[]]
+  if (root && root.length >= 3 && Array.isArray(root[2]) && (root[1] === null || typeof root[1] === 'string')) {
+    parseRows(root[2])
+    if (byId.size > 0 || root[2].length === 0) {
+      if (typeof root[1] === 'string' && root[1]) nextPageToken = root[1]
+      const conversations = [...byId.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+      return { conversations, nextPageToken }
+    }
+  }
+  // Legacy / fixture MaZiqc envelope: [items[], nextCursor]
+  if (
+    root &&
+    root.length >= 2 &&
+    Array.isArray(root[0]) &&
+    (root[1] === null || typeof root[1] === 'string')
+  ) {
+    parseRows(root[0])
+    if (byId.size > 0 || root[0].length === 0) {
+      if (typeof root[1] === 'string' && root[1]) nextPageToken = root[1]
+      const conversations = [...byId.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+      return { conversations, nextPageToken }
+    }
+  }
+
   const visit = (node: unknown, depth: number) => {
     if (depth > 10 || ++nodesVisited > 20_000) return
     const arr = asArr(node)
     if (!arr) return
     const entry = parseConversationEntry(arr)
     if (entry) {
-      const prev = byId.get(entry.conversationId)
-      if (!prev || (prev.title === 'Untitled conversation' && entry.title !== 'Untitled conversation')) {
-        byId.set(entry.conversationId, entry)
-      }
+      addEntry(entry)
       return
     }
-    // Next page token in MaZiqc: [[...items], "token"]
-    if (Array.isArray(arr[0]) && typeof arr[1] === 'string' && arr[1].length > 4 && !isConversationId(arr[1])) {
-      nextPageToken = arr[1]
+    if (
+      arr.length === 2 &&
+      Array.isArray(arr[0]) &&
+      (arr[1] === null || typeof arr[1] === 'string')
+    ) {
+      const before = byId.size
+      parseRows(arr[0])
+      if (byId.size > before || arr[0].length === 0) {
+        if (typeof arr[1] === 'string' && arr[1]) nextPageToken = arr[1]
+        return
+      }
+      visit(arr[0], depth + 1)
+      return
     }
     for (const child of arr) visit(child, depth + 1)
   }

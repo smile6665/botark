@@ -242,6 +242,43 @@ describe('Gemini Web conversation RPCs', () => {
     expect(fallback.map((c) => c.conversationId)).toEqual(['c_bootstrap1234567'])
   })
 
+  it('paginates conversations via opaque pageHandle and rejects stale or failing page-2 cursors without bootstrap fallback', async () => {
+    const { fetchGeminiWebConversationPage } = await import('./geminiWebClient')
+    fetchRpc
+      .mockResolvedValueOnce(htmlResponse(APP_HTML))
+      .mockResolvedValueOnce(new Response(
+        `)]}'\n\n${wrb('MaZiqc', [null, 'CURSOR_PAGE_2', [['c_p1_1', 'Page 1', [1700000500, 0]]]])}`,
+        { status: 200 }
+      ))
+      .mockResolvedValueOnce(new Response(
+        `)]}'\n\n${wrb('MaZiqc', [null, 'CURSOR_PAGE_2', [['c_p2_1', 'Page 2', [1700000400, 0]]]])}`,
+        { status: 200 }
+      ))
+
+    const page1 = await fetchGeminiWebConversationPage('acct', 30)
+    expect(page1.source).toBe('rpc')
+    expect(page1.hasMore).toBe(true)
+    expect(page1.nextPageHandle).toMatch(/^gwpg_/)
+
+    const page2 = await fetchGeminiWebConversationPage('acct', 30, page1.nextPageHandle)
+    expect(page2.items.map((c) => c.conversationId)).toEqual(['c_p2_1'])
+    // Repeated cursor stops pagination cleanly
+    expect(page2.hasMore).toBe(false)
+    expect(page2.nextPageHandle).toBeUndefined()
+
+    const [, p2Req] = fetchRpc.mock.lastCall!
+    const p2Payload = JSON.parse(JSON.parse(new URLSearchParams(String(p2Req.body)).get('f.req')!)[0][0][1])
+    expect(p2Payload).toEqual([30, 'CURSOR_PAGE_2', [0, null, 1]])
+
+    // Page 2 network failure must reject instead of overwriting with bootstrap home snapshot
+    fetchRpc.mockResolvedValueOnce(new Response('Server error', { status: 500 }))
+    await expect(fetchGeminiWebConversationPage('acct', 30, page1.nextPageHandle)).rejects.toThrow()
+
+    // Account state clear invalidates stored page handles
+    clearGeminiWebAccountState('acct')
+    await expect(fetchGeminiWebConversationPage('acct', 30, page1.nextPageHandle)).rejects.toMatchObject({ status: 409 })
+  })
+
   it('loads, renames, and deletes cloud conversations', async () => {
     const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
       <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_u1", ["Hi"], null, [1700000000, 0]], [["rc_a1", ["Hello!"], null, [1700000001, 0]]]]]]});</script></html>`

@@ -215,7 +215,7 @@ describe('batchexecute request encoding', () => {
     ))
     expect(batchParams.get('at')).toBe('token+abc==')
     const batchFreq = JSON.parse(batchParams.get('f.req')!)
-    expect(batchFreq[0][0]).toEqual(['MaZiqc', '[30,null,null]', null, 'generic'])
+    expect(batchFreq[0][0]).toEqual(['MaZiqc', '[30,null,[0,null,1]]', null, 'generic'])
 
     const body = buildStreamGenerateBody(buildStreamGeneratePayload({ text: 'Hello "Gemini"' }), 'token+abc==')
     const params = new URLSearchParams(body)
@@ -238,7 +238,7 @@ describe('batchexecute request encoding', () => {
     expect(inner[0]).toEqual(['Follow up', 0, null, null, null, null, 0])
     expect((inner[2] as unknown[]).slice(0, 3)).toEqual(['c_abc', 'r_def', 'rc_ghi'])
     expect(inner[19]).toBe('helper')
-    expect(buildListConversationsPayload(500)).toEqual([100, null, null])
+    expect(buildListConversationsPayload(500)).toEqual([100, null, [0, null, 1]])
     expect(buildGetConversationPayload('c_1')).toEqual(['c_1', 50, null, 1, [1], [4], null, 1])
     expect(buildRenameConversationPayload('c_1', ' New title ')).toEqual([null, [['title']], ['c_1', 'New title']])
     expect(buildDeleteConversationPayload('c_1')).toEqual(['c_1'])
@@ -428,6 +428,38 @@ describe('Gemini Web conversation list & history normalization', () => {
     expect(parsed.conversations.map((c) => c.conversationId)).toEqual([
       'c_0123456789abcdef',
       'c_prefixed1234567'
+    ])
+  })
+
+  it('separates MaZiqc envelope items from both short and long pagination tokens', () => {
+    const shortParsed = parseGeminiWebConversations([
+      [['c_one12345678901', 'One', [1700000500, 0]]],
+      'tok'
+    ])
+    expect(shortParsed.nextPageToken).toBe('tok')
+    expect(shortParsed.conversations.map((c) => c.conversationId)).toEqual(['c_one12345678901'])
+
+    const longToken = 'ABC_DEF-1234567890123456'
+    const longParsed = parseGeminiWebConversations([
+      [['c_two12345678901', 'Two', [1700000500, 0]]],
+      longToken
+    ])
+    expect(longParsed.nextPageToken).toBe(longToken)
+    expect(longParsed.conversations).toHaveLength(1)
+    expect(longParsed.conversations[0]!.conversationId).toBe('c_two12345678901')
+
+    const liveEnvelope = parseGeminiWebConversations([
+      null,
+      'LIVE_CURSOR_ABC123',
+      [
+        ['c_three123456789', 'Three', [1700000600, 0]],
+        ['0123456789abcdef', 'Bare', [1700000400, 0]]
+      ]
+    ])
+    expect(liveEnvelope.nextPageToken).toBe('LIVE_CURSOR_ABC123')
+    expect(liveEnvelope.conversations.map((c) => c.conversationId)).toEqual([
+      'c_three123456789',
+      'c_0123456789abcdef'
     ])
   })
 
