@@ -98,6 +98,7 @@ const TURN_TIMEOUT_MS = 300_000
 const BOOTSTRAP_TTL_MS = 5 * 60_000
 const GEMINI_WEB_STALL_RECOVERY_MS = 12_000
 const MAX_STALL_RECOVERY_CHECKS = 3
+const MAX_IN_STREAM_STALL_CHECKS = 2
 
 const accountPrefs = new Map<string, GeminiWebAccountPrefs>()
 const activeRuns = new Map<string, ActiveRun>()
@@ -132,6 +133,20 @@ function setSessionCursor(
     return false
   }
   sessionCursors.set(key, cursor)
+  bumpCursorEpoch(key)
+  return true
+}
+
+function invalidateSessionCursorIfCurrent(
+  accountId: string,
+  conversationId: string,
+  expectedGeneration: number,
+  expectedEpoch: number
+): boolean {
+  if (getAccountGeneration(accountId) !== expectedGeneration) return false
+  const key = cursorKey(accountId, conversationId)
+  if ((cursorEpochs.get(key) ?? 0) !== expectedEpoch) return false
+  sessionCursors.delete(key)
   bumpCursorEpoch(key)
   return true
 }
@@ -1312,7 +1327,7 @@ export async function sendAndStreamGeminiWebMessage(
         return res
       })
       const [history, boot] = await Promise.all([cursorPromise, bootPromise])
-      cursor = history.lastTurn
+      cursor = sessionCursors.get(cursorKey(accountId, sessionId)) ?? history.lastTurn
       bootstrapResult = boot
     } else {
       timings.cursorMs = 0
@@ -1325,6 +1340,7 @@ export async function sendAndStreamGeminiWebMessage(
       timings.bootstrapMs = Date.now() - bootStart
     }
     controller.signal.throwIfAborted()
+    const baseCursorEpoch = sessionId ? (cursorEpochs.get(cursorKey(accountId, sessionId)) ?? 0) : undefined
     const { bootstrap, authUser } = bootstrapResult
     timings.bootstrapCacheHit = Boolean(bootstrapResult.cacheHit)
 
@@ -1503,6 +1519,7 @@ export async function sendAndStreamGeminiWebMessage(
       messageId,
       promptText: text,
       preSendCursor: cursor,
+      baseCursorEpoch,
       prepared,
       runGeneration,
       body: response.body,
@@ -1638,6 +1655,7 @@ async function consumeGeminiWebStream(opts: {
   messageId: string
   promptText: string
   preSendCursor?: GeminiWebTurnCursor
+  baseCursorEpoch?: number
   prepared?: PreparedGeminiWebSession
   runGeneration?: number
   body: ReadableStream<Uint8Array>
@@ -1668,14 +1686,48 @@ async function consumeGeminiWebStream(opts: {
   let lastDisplay: DisplaySnapshot | null = null
   let lastResponseId = ''
   let lastCandidateId = ''
+  let recoveredCursor: GeminiWebTurnCursor | undefined
+  let cursorSessionId = opts.initialSessionId
+  let cursorEpoch = opts.baseCursorEpoch
+  let cursorCommitted = false
   let lastMetaSig = ''
   let replyId = ''
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let recoveryAttempted = false
   let streamFinished = false
   let stallTimer: ReturnType<typeof setTimeout> | undefined
-  let stallCheckInFlight = false
+  let stallCheckPromise: Promise<void> | undefined
   let localTerminated = false
+
+  const hasReliablePreSendBoundary = Boolean(
+    opts.preSendCursor?.responseId || opts.preSendCursor?.candidateId
+  )
+  const canPollHistory = (): boolean => Boolean(
+    run.sessionId && (accepted || (opts.initialSessionId && hasReliablePreSendBoundary))
+  )
+
+  const commitTurnCursorOnce = (
+    targetSessionId: string | undefined,
+    responseId?: string,
+    candidateId?: string,
+    confirmedNewTurn = false
+  ): void => {
+    if (cursorCommitted || !targetSessionId) return
+    cursorCommitted = true
+    const expectedEpoch = cursorSessionId === targetSessionId ? cursorEpoch : undefined
+    if (isRealGeminiWebResponseId(responseId) && isRealGeminiWebCandidateId(candidateId)) {
+      setSessionCursor(
+        accountId,
+        targetSessionId,
+        { conversationId: targetSessionId, responseId, candidateId },
+        { expectedGeneration: runGeneration, expectedEpoch }
+      )
+      return
+    }
+    if (confirmedNewTurn && expectedEpoch !== undefined) {
+      invalidateSessionCursorIfCurrent(accountId, targetSessionId, runGeneration, expectedEpoch)
+    }
+  }
 
   const finishOnce = (
     event: StreamTurnEvent,
@@ -1730,11 +1782,10 @@ async function consumeGeminiWebStream(opts: {
       streamFinished ||
       localTerminated ||
       overallSignal.aborted ||
-      !accepted ||
-      !run.sessionId ||
+      !canPollHistory() ||
       recoveryAttempted ||
-      stallCheckInFlight ||
-      streamState.stallChecks >= MAX_STALL_RECOVERY_CHECKS
+      stallCheckPromise ||
+      streamState.stallChecks >= MAX_IN_STREAM_STALL_CHECKS
     ) {
       return
     }
@@ -1744,18 +1795,16 @@ async function consumeGeminiWebStream(opts: {
         streamFinished ||
         localTerminated ||
         overallSignal.aborted ||
-        !accepted ||
-        !run.sessionId ||
+        !canPollHistory() ||
         recoveryAttempted ||
-        stallCheckInFlight ||
-        streamState.stallChecks >= MAX_STALL_RECOVERY_CHECKS ||
+        stallCheckPromise ||
+        streamState.stallChecks >= MAX_IN_STREAM_STALL_CHECKS ||
         getAccountGeneration(accountId) !== runGeneration
       ) {
         return
       }
-      stallCheckInFlight = true
       streamState.stallChecks += 1
-      void recoverGeminiWebReplyFromHistory(
+      const activePromise = recoverGeminiWebReplyFromHistory(
         accountId,
         conversationId,
         messageId,
@@ -1768,12 +1817,19 @@ async function consumeGeminiWebStream(opts: {
           preSendCandidateId: opts.preSendCursor?.candidateId,
           expectedResponseId: lastResponseId || undefined,
           expectedCandidateId: lastCandidateId || undefined,
+          isExistingSession: Boolean(opts.initialSessionId),
           prepared: opts.prepared,
           maxAttempts: 1
         }
-      ).then((recovered) => {
+      ).then((match) => {
         if (streamFinished || localTerminated || overallSignal.aborted || getAccountGeneration(accountId) !== runGeneration) return
-        if (!recovered) return
+        if (!match) return
+        const { event: recovered, cursor: matchedCursor } = match
+        if (matchedCursor) {
+          recoveredCursor = matchedCursor
+          if (isRealGeminiWebResponseId(matchedCursor.responseId)) lastResponseId = matchedCursor.responseId
+          if (isRealGeminiWebCandidateId(matchedCursor.candidateId)) lastCandidateId = matchedCursor.candidateId
+        }
         const currentText = lastDisplay?.text ?? ''
         const isStrictExtension = recovered.text.length > currentText.length && recovered.text.startsWith(currentText)
         const mergedMedia = mergeMediaDedup(lastDisplay?.media, recovered.media)
@@ -1812,9 +1868,10 @@ async function consumeGeminiWebStream(opts: {
           richWidgets: nextDisplay.richWidgets
         })
       }).catch(() => undefined).finally(() => {
-        stallCheckInFlight = false
+        if (stallCheckPromise === activePromise) stallCheckPromise = undefined
         scheduleStallCheck()
       })
+      stallCheckPromise = activePromise
     }, GEMINI_WEB_STALL_RECOVERY_MS)
   }
 
@@ -1841,6 +1898,10 @@ async function consumeGeminiWebStream(opts: {
 
   const markAccepted = (sid: string) => {
     if (sid) {
+      if (!cursorSessionId) {
+        cursorSessionId = sid
+        cursorEpoch = cursorEpochs.get(cursorKey(accountId, sid)) ?? 0
+      }
       run.sessionId = sid
       if (getAccountGeneration(accountId) === runGeneration) {
         knownAccounts.add(accountId)
@@ -1897,23 +1958,18 @@ async function consumeGeminiWebStream(opts: {
       }
       lastDisplay = finalDisplay
 
-      if (
-        isStreamBacked &&
-        finalSessionId &&
-        isRealGeminiWebResponseId(lastResponseId) &&
-        isRealGeminiWebCandidateId(lastCandidateId)
-      ) {
-        setSessionCursor(
-          accountId,
-          finalSessionId,
-          {
-            conversationId: finalSessionId,
-            responseId: lastResponseId,
-            candidateId: lastCandidateId
-          },
-          { expectedGeneration: runGeneration }
-        )
-      }
+      const effectiveResponseId = isRealGeminiWebResponseId(lastResponseId)
+        ? lastResponseId
+        : recoveredCursor?.responseId
+      const effectiveCandidateId = isRealGeminiWebCandidateId(lastCandidateId)
+        ? lastCandidateId
+        : recoveredCursor?.candidateId
+      commitTurnCursorOnce(
+        finalSessionId,
+        effectiveResponseId,
+        effectiveCandidateId,
+        Boolean(isStreamBacked || recoveredCursor || lastDisplay?.source === 'history')
+      )
 
       if (!isStreamBacked) {
         finishOnce({
@@ -2028,6 +2084,8 @@ async function consumeGeminiWebStream(opts: {
   }
 
   try {
+    // Existing sessions with a reliable pre-send boundary start first-text stall tracking right after headers.
+    scheduleStallCheck()
     reader = body.getReader()
     const decoder = new TextDecoder()
     for (;;) {
@@ -2055,24 +2113,39 @@ async function consumeGeminiWebStream(opts: {
     const streamHasFinal = hasDisplayContent(finalSnap)
     const hasAnyContent = Boolean(streamHasFinal || hasDisplayContent(lastDisplay))
     if (!hasAnyContent) {
+      if (stallCheckPromise) {
+        await Promise.race([stallCheckPromise, sleep(1500).catch(() => undefined)])
+      }
       recoveryAttempted = true
-      const recovered = await recoverGeminiWebReplyFromHistory(
-        accountId,
-        conversationId,
-        messageId,
-        run.sessionId,
-        opts.promptText,
-        replyId,
-        overallSignal,
-        {
-          preSendResponseId: opts.preSendCursor?.responseId,
-          preSendCandidateId: opts.preSendCursor?.candidateId,
-          expectedResponseId: lastResponseId || undefined,
-          expectedCandidateId: lastCandidateId || undefined,
-          prepared: opts.prepared
+      const remainingChecks = Math.max(0, MAX_STALL_RECOVERY_CHECKS - streamState.stallChecks)
+      const match = remainingChecks > 0
+        ? await recoverGeminiWebReplyFromHistory(
+          accountId,
+          conversationId,
+          messageId,
+          run.sessionId,
+          opts.promptText,
+          replyId,
+          overallSignal,
+          {
+            preSendResponseId: opts.preSendCursor?.responseId,
+            preSendCandidateId: opts.preSendCursor?.candidateId,
+            expectedResponseId: lastResponseId || undefined,
+            expectedCandidateId: lastCandidateId || undefined,
+            isExistingSession: Boolean(opts.initialSessionId),
+            prepared: opts.prepared,
+            maxAttempts: remainingChecks
+          }
+        )
+        : null
+      if (match) {
+        const { event: recovered, cursor: matchedCursor } = match
+        if (matchedCursor) {
+          recoveredCursor = matchedCursor
+          commitTurnCursorOnce(run.sessionId, matchedCursor.responseId, matchedCursor.candidateId, true)
+        } else {
+          commitTurnCursorOnce(run.sessionId, lastResponseId || undefined, lastCandidateId || undefined, true)
         }
-      )
-      if (recovered) {
         markAccepted(run.sessionId || '')
         const activeReplyId = ensureReplyId()
         finishOnce({
@@ -2123,7 +2196,8 @@ async function consumeGeminiWebStream(opts: {
       throw error
     }
     if (accepted && run.sessionId && !recoveryAttempted) {
-      const recovered = await recoverGeminiWebReplyFromHistory(
+      const remainingChecks = Math.max(1, MAX_STALL_RECOVERY_CHECKS - streamState.stallChecks)
+      const match = await recoverGeminiWebReplyFromHistory(
         accountId,
         conversationId,
         messageId,
@@ -2136,10 +2210,19 @@ async function consumeGeminiWebStream(opts: {
           preSendCandidateId: opts.preSendCursor?.candidateId,
           expectedResponseId: lastResponseId || undefined,
           expectedCandidateId: lastCandidateId || undefined,
-          prepared: opts.prepared
+          isExistingSession: Boolean(opts.initialSessionId),
+          prepared: opts.prepared,
+          maxAttempts: remainingChecks
         }
       ).catch(() => null)
-      if (recovered) {
+      if (match) {
+        const { event: recovered, cursor: matchedCursor } = match
+        if (matchedCursor) {
+          recoveredCursor = matchedCursor
+          commitTurnCursorOnce(run.sessionId, matchedCursor.responseId, matchedCursor.candidateId, true)
+        } else {
+          commitTurnCursorOnce(run.sessionId, lastResponseId || undefined, lastCandidateId || undefined, true)
+        }
         const activeReplyId = ensureReplyId()
         const currentText = lastDisplay?.text ?? ''
         const useRecoveredText = recovered.text.length >= currentText.length && recovered.text.startsWith(currentText)
@@ -2162,6 +2245,9 @@ async function consumeGeminiWebStream(opts: {
       }
     }
     if (lastDisplay && hasDisplayContent(lastDisplay)) {
+      const effectiveResponseId = isRealGeminiWebResponseId(lastResponseId) ? lastResponseId : recoveredCursor?.responseId
+      const effectiveCandidateId = isRealGeminiWebCandidateId(lastCandidateId) ? lastCandidateId : recoveredCursor?.candidateId
+      commitTurnCursorOnce(lastDisplay.sessionId || run.sessionId, effectiveResponseId, effectiveCandidateId, true)
       finishOnce({
         type: 'stream',
         accountId,
@@ -2219,13 +2305,15 @@ async function recoverGeminiWebReplyFromHistory(
     preSendCandidateId?: string
     expectedResponseId?: string
     expectedCandidateId?: string
+    isExistingSession?: boolean
     prepared?: PreparedGeminiWebSession
     maxAttempts?: number
   }
-): Promise<Extract<GeminiWebTurnEvent, { type: 'stream' }> | null> {
+): Promise<{ event: StreamTurnEvent; cursor?: GeminiWebTurnCursor } | null> {
   if (!sessionId) return null
   const maxAttempts = opts?.maxAttempts ?? 3
   const normalizedPrompt = promptText.trim()
+  const hasBoundary = Boolean(opts?.preSendResponseId || opts?.preSendCandidateId)
   const matchesPrompt = (m: { role: string; text: string; media?: unknown[] }) =>
     m.role === 'user' &&
     (normalizedPrompt ? m.text.trim() === normalizedPrompt : !m.text.trim() && Boolean(m.media?.length))
@@ -2256,11 +2344,35 @@ async function recoverGeminiWebReplyFromHistory(
     }
 
     const tail = transcript.messages.slice(startIdx)
-    const promptIdx = opts?.expectedResponseId
-      ? tail.findIndex((m) => m.role === 'user' && m.id === opts.expectedResponseId)
-      : tail.findLastIndex(matchesPrompt)
+    let promptIdx = -1
+    if (opts?.expectedResponseId) {
+      promptIdx = tail.findIndex((m) => m.role === 'user' && m.id === opts.expectedResponseId)
+    } else if (opts?.expectedCandidateId) {
+      // Find the user turn whose bounded assistant slice contains the expected real rc_.
+      const candIdx = tail.findIndex((m) => m.role === 'assistant' && m.id === opts.expectedCandidateId)
+      if (candIdx >= 0) {
+        for (let i = candIdx - 1; i >= 0; i--) {
+          if (tail[i]!.role === 'user') {
+            promptIdx = i
+            break
+          }
+        }
+      }
+    } else {
+      // Without r_/rc_, require a reliable boundary (or new chat) AND a unique new user turn.
+      if (opts?.isExistingSession && !hasBoundary) continue
+      const userIndices: number[] = []
+      for (let i = 0; i < tail.length; i++) {
+        if (tail[i]!.role === 'user') userIndices.push(i)
+      }
+      if (userIndices.length !== 1) continue
+      const onlyIdx = userIndices[0]!
+      if (!matchesPrompt(tail[onlyIdx]!)) continue
+      promptIdx = onlyIdx
+    }
     if (promptIdx < 0) continue
 
+    const matchedUser = tail[promptIdx]!
     const afterPrompt = tail.slice(promptIdx + 1)
     const nextUserOffset = afterPrompt.findIndex((m) => m.role === 'user')
     const turnMessages = nextUserOffset >= 0 ? afterPrompt.slice(0, nextUserOffset) : afterPrompt
@@ -2273,19 +2385,26 @@ async function recoverGeminiWebReplyFromHistory(
       ? candidates.find((m) => m.id === opts.expectedCandidateId)
       : candidates[0]
     if (!reply) continue
+    const realCursor: GeminiWebTurnCursor | undefined =
+      isRealGeminiWebResponseId(matchedUser.id) && isRealGeminiWebCandidateId(reply.id)
+        ? { conversationId: sessionId, responseId: matchedUser.id, candidateId: reply.id }
+        : undefined
     return {
-      type: 'stream',
-      accountId,
-      conversationId,
-      sessionId,
-      messageId,
-      replyId: fallbackReplyId || (reply.id.startsWith('rc_') ? `geminiweb_${reply.id}` : reply.id),
-      text: reply.text,
-      done: true,
-      thought: reply.thought,
-      tools: reply.tools,
-      media: reply.media,
-      richWidgets: reply.richWidgets
+      event: {
+        type: 'stream',
+        accountId,
+        conversationId,
+        sessionId,
+        messageId,
+        replyId: fallbackReplyId || (isRealGeminiWebCandidateId(reply.id) ? `geminiweb_${reply.id}` : `geminiweb_reply_${messageId}`),
+        text: reply.text,
+        done: true,
+        thought: reply.thought,
+        tools: reply.tools,
+        media: reply.media,
+        richWidgets: reply.richWidgets
+      },
+      cursor: realCursor
     }
   }
   return null

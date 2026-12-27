@@ -1489,4 +1489,147 @@ describe('Gemini Web attachment uploads', () => {
     expect([...ids2]).toEqual(['geminiweb_rc_2'])
     expect([...ids1, ...ids2]).not.toContain('geminiweb_rc_pending')
   })
+
+  it('commits the matched turn cursor (r_2/rc_2) from history recovery so the follow-up POST threads onto it', async () => {
+    const turn1Html = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_1", ["Q1"], null, [1700000000, 0]], [["rc_1", ["A1"], null, [1700000001, 0]]]]]]});</script></html>`
+    const turn2Html = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [
+        [["r_1", ["Q1"], null, [1700000000, 0]], [["rc_1", ["A1"], null, [1700000001, 0]]]],
+        [["r_2", ["Q2"], null, [1700000010, 0]], [["rc_2", ["Recovered A2"], null, [1700000012, 0]]]]
+      ]]});</script></html>`
+
+    fetchRpc.mockResolvedValueOnce(htmlResponse(turn1Html, `${GEMINI_WEB_ORIGIN}/app/currec12345678`))
+    await fetchGeminiWebConversation('acct', 'c_currec12345678')
+    fetchRpc.mockClear()
+
+    // Turn 2: stream drops with only inner wrb.fr [] -> recovered via history -> commits r_2/rc_2.
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(streamResponse([")]}'\n\n" + wrb('hNvQHb', [])]))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(turn2Html, `${GEMINI_WEB_ORIGIN}/app/currec12345678`))
+    const events2: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_currec12345678',
+      clientMessageId: 'msg-cur-2', text: 'Q2', onEvent: (e) => events2.push(e)
+    })
+    await vi.waitFor(() => expect(events2.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    expect(events2.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
+      done: true, text: 'Recovered A2', error: { code: 'STREAM_INTERRUPTED' }
+    })
+
+    // Turn 3: must send ['c_currec12345678', 'r_2', 'rc_2'], NOT r_1/rc_1.
+    fetchRpc.mockReset()
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_currec12345678', 'r_3', 'rc_3']], ['A3']]])
+    ]))
+    const events3: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_currec12345678',
+      clientMessageId: 'msg-cur-3', text: 'Q3', onEvent: (e) => events3.push(e)
+    })
+    await vi.waitFor(() => expect(events3.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const [, req3] = fetchRpc.mock.lastCall!
+    const freq3 = JSON.parse(new URLSearchParams(String(req3.body)).get('f.req')!)
+    expect(JSON.parse(freq3[1])[2].slice(0, 3)).toEqual(['c_currec12345678', 'r_2', 'rc_2'])
+  })
+
+  it('starts the 12s first-text read-only check after headers on an existing session even before accepted', async () => {
+    vi.useFakeTimers()
+    try {
+      const preHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_0", ["Q0"], null, [1700000000, 0]], [["rc_0", ["A0"], null, [1700000001, 0]]]]]]});</script></html>`
+      const updatedHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [
+          [["r_0", ["Q0"], null, [1700000000, 0]], [["rc_0", ["A0"], null, [1700000001, 0]]]],
+          [["r_1", ["Q1"], null, [1700000010, 0]], [["rc_1", ["First text from history"], null, [1700000012, 0]]]]
+        ]]});</script></html>`
+      fetchRpc.mockResolvedValueOnce(htmlResponse(preHtml, `${GEMINI_WEB_ORIGIN}/app/hdr1234567890`))
+      await fetchGeminiWebConversation('acct', 'c_hdr1234567890')
+      fetchRpc.mockClear()
+
+      let controllerRef!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controllerRef = controller }
+      })
+      fetchRpc.mockImplementation((url) => {
+        if (url.endsWith('/app')) return Promise.resolve(htmlResponse(APP_HTML))
+        if (url.includes('/StreamGenerate')) return Promise.resolve(new Response(body, { status: 200 }))
+        return Promise.resolve(htmlResponse(updatedHtml, `${GEMINI_WEB_ORIGIN}/app/hdr1234567890`))
+      })
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_hdr1234567890',
+        clientMessageId: 'msg-hdr', text: 'Q1', onEvent: (e) => events.push(e)
+      })
+      // Complete silence after HTTP 200 headers.
+      await vi.advanceTimersByTimeAsync(12_100)
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === 'First text from history' && !e.done)).toBe(true))
+      expect(fetchRpc.mock.calls.filter(([u]) => u.includes('/StreamGenerate'))).toHaveLength(1)
+
+      controllerRef.close()
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+      expect(events.filter((e) => e.type === 'stream' && e.done)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('skips ambiguous history recovery when multiple new user turns appear without known r_/rc_, and ignores conflicting longer history text', async () => {
+    vi.useFakeTimers()
+    try {
+      const preHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_0", ["Q0"], null, [1700000000, 0]], [["rc_0", ["A0"], null, [1700000001, 0]]]]]]});</script></html>`
+      const multiTurnHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [
+          [["r_0", ["Q0"], null, [1700000000, 0]], [["rc_0", ["A0"], null, [1700000001, 0]]]],
+          [["r_other_win", ["Other"], null, [1700000005, 0]], [["rc_other_win", ["Wrong"], null, [1700000006, 0]]]],
+          [["r_mine", ["Q1"], null, [1700000010, 0]], [["rc_mine", ["Maybe"], null, [1700000012, 0]]]]
+        ]]});</script></html>`
+      fetchRpc.mockResolvedValueOnce(htmlResponse(preHtml, `${GEMINI_WEB_ORIGIN}/app/amb1234567890`))
+      await fetchGeminiWebConversation('acct', 'c_amb1234567890')
+      fetchRpc.mockClear()
+
+      let controllerRef!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controllerRef = controller }
+      })
+      fetchRpc.mockImplementation((url) => {
+        if (url.endsWith('/app')) return Promise.resolve(htmlResponse(APP_HTML))
+        if (url.includes('/StreamGenerate')) return Promise.resolve(new Response(body, { status: 200 }))
+        return Promise.resolve(htmlResponse(multiTurnHtml, `${GEMINI_WEB_ORIGIN}/app/amb1234567890`))
+      })
+
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_amb1234567890',
+        clientMessageId: 'msg-amb', text: 'Q1', onEvent: (e) => events.push(e)
+      })
+      await vi.advanceTimersByTimeAsync(12_100)
+      await Promise.resolve()
+      expect(events.some((e) => e.type === 'stream' && (e.text === 'Wrong' || e.text === 'Maybe'))).toBe(false)
+
+      // Live stream delivers real content with real r_mine/rc_mine, then conflicting history arrives -> ignored.
+      const conflictHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+        <script>AF_initDataCallback({key: 'ds:1', data:[null, [
+          [["r_0", ["Q0"], null, [1700000000, 0]], [["rc_0", ["A0"], null, [1700000001, 0]]]],
+          [["r_mine", ["Q1"], null, [1700000010, 0]], [["rc_mine", ["CONFLICTING LONGER TEXT"], null, [1700000012, 0]]]]
+        ]]});</script></html>`
+      fetchRpc.mockImplementation((url) => {
+        if (url.includes('/app/amb1234567890')) return Promise.resolve(htmlResponse(conflictHtml, `${GEMINI_WEB_ORIGIN}/app/amb1234567890`))
+        return Promise.resolve(htmlResponse(APP_HTML))
+      })
+      controllerRef.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_amb1234567890', 'r_mine', 'rc_mine']], ['Authoritative']]])))
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === 'Authoritative')).toBe(true))
+      await vi.advanceTimersByTimeAsync(12_100)
+      await Promise.resolve()
+      expect(events.some((e) => e.type === 'stream' && e.text === 'CONFLICTING LONGER TEXT')).toBe(false)
+
+      controllerRef.close()
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+      expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ done: true, text: 'Authoritative' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
