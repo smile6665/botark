@@ -2669,6 +2669,10 @@ export const useBotStore = create<BotHubState>()(
       const api = electronBridge()?.geminiWeb
       const { selection, before, target } = beginHistorySelection(bot, sessionId)
       if (!api?.rpc) return
+      void api.rpc({
+        accountId: bot.activeAccountId,
+        action: 'preload'
+      }).catch(() => undefined)
       const res = await api.rpc({
         accountId: bot.activeAccountId,
         action: 'getConversation',

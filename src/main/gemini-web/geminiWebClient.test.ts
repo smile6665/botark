@@ -4,6 +4,7 @@ import {
   cancelGeminiWebRun,
   clearGeminiWebAccountState,
   deleteGeminiWebConversation,
+  fetchGeminiWebBootstrap,
   fetchGeminiWebConversation,
   fetchGeminiWebConversations,
   fetchGeminiWebMedia,
@@ -1631,5 +1632,69 @@ describe('Gemini Web attachment uploads', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('coalesces concurrent prepare calls across history, preload, and send into 1 proxy check and 1 cookie batch', async () => {
+    const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_c0", ["Q0"], null, [1700000000, 0]], [["rc_c0", ["A0"], null, [1700000001, 0]]]]]]});</script></html>`
+    let releaseProxy!: () => void
+    applyProxy.mockReset()
+    applyProxy.mockImplementationOnce(() => new Promise<undefined>((r) => { releaseProxy = () => r(undefined) }))
+    getCookies.mockClear()
+    fetchRpc.mockImplementation((url) => {
+      if (url.includes('/app/coal123456789')) return Promise.resolve(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/coal123456789`))
+      if (url.endsWith('/app')) return Promise.resolve(htmlResponse(APP_HTML))
+      return Promise.resolve(streamResponse([
+        ")]}'\n\n" + wrb('hNvQHb', [[[['c_coal123456789', 'r_c1', 'rc_c1']], ['Coalesced']]])
+      ]))
+    })
+
+    const events: GeminiWebTurnEvent[] = []
+    const pConv = fetchGeminiWebConversation('acct', 'c_coal123456789')
+    const pPreload = preloadGeminiWebSession('acct')
+    const pSend = sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_coal123456789',
+      clientMessageId: 'msg-coal', text: 'Q1', onEvent: (e) => events.push(e)
+    })
+
+    await vi.waitFor(() => expect(releaseProxy).toBeDefined())
+    releaseProxy()
+    await Promise.all([pConv, pPreload, pSend])
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    expect(applyProxy).toHaveBeenCalledTimes(1)
+    expect(getCookies.mock.calls.length).toBeLessThanOrEqual(4)
+  })
+
+  it('prevents a stale preload from overwriting bootstrap cache after forceRefresh', async () => {
+    const staleHtml = APP_HTML.replace('at-fixture-token', 'stale-token')
+    const freshHtml = APP_HTML.replace('at-fixture-token', 'fresh-token')
+    let resolveStale!: (res: Response) => void
+    let callCount = 0
+    fetchRpc.mockImplementation((url) => {
+      if (url.endsWith('/app')) {
+        callCount += 1
+        if (callCount === 1) return new Promise((r) => { resolveStale = r })
+        return Promise.resolve(htmlResponse(freshHtml))
+      }
+      return Promise.resolve(streamResponse([
+        ")]}'\n\n" + wrb('hNvQHb', [[[['c_ver1234567890', 'r_v1', 'rc_v1']], ['ok']]])
+      ]))
+    })
+
+    const stalePreload = preloadGeminiWebSession('acct')
+    await vi.waitFor(() => expect(resolveStale).toBeDefined())
+
+    // Force-refresh writes fresh-token and bumps the key epoch.
+    const refreshed = await fetchGeminiWebBootstrap('acct', { forceRefresh: true })
+    expect(refreshed.bootstrap.atToken).toBe('fresh-token')
+
+    // Stale preload resolves late -> must NOT overwrite fresh-token in cache.
+    resolveStale(htmlResponse(staleHtml))
+    await stalePreload
+
+    const after = await fetchGeminiWebBootstrap('acct')
+    expect(after.bootstrap.atToken).toBe('fresh-token')
+    expect(after.cacheHit).toBe(true)
   })
 })

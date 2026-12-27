@@ -104,15 +104,34 @@ const accountPrefs = new Map<string, GeminiWebAccountPrefs>()
 const activeRuns = new Map<string, ActiveRun>()
 const knownAccounts = new Set<string>()
 const accountGenerations = new Map<string, number>()
+const bootstrapEpochs = new Map<string, number>()
+const bootstrapKeyEpochs = new Map<string, number>()
 const bootstrapCache = new Map<string, { bootstrap: GeminiWebBootstrap; fetchedAt: number }>()
 const sessionCursors = new Map<string, GeminiWebTurnCursor>()
 const cursorEpochs = new Map<string, number>()
+const inFlightPrepare = new Map<string, Promise<PreparedGeminiWebSession | null>>()
 const inFlightBootstrap = new Map<string, Promise<{ bootstrap: GeminiWebBootstrap; authUser: string }>>()
 const inFlightConversation = new Map<string, Promise<GeminiWebConversationTranscript>>()
 let reqIdCounter = Math.floor(100000 + Math.random() * 800000)
 
 function getAccountGeneration(accountId: string): number {
   return accountGenerations.get(accountId) ?? 0
+}
+
+function getBootstrapEpoch(accountId: string): number {
+  return bootstrapEpochs.get(accountId) ?? 0
+}
+
+function bumpBootstrapEpoch(accountId: string): number {
+  const next = getBootstrapEpoch(accountId) + 1
+  bootstrapEpochs.set(accountId, next)
+  return next
+}
+
+function bumpBootstrapKeyEpoch(key: string): number {
+  const next = (bootstrapKeyEpochs.get(key) ?? 0) + 1
+  bootstrapKeyEpochs.set(key, next)
+  return next
 }
 
 function bumpCursorEpoch(key: string): number {
@@ -212,17 +231,24 @@ export function listGeminiWebAccounts(): string[] {
 
 export function clearGeminiWebAccountState(accountId: string): void {
   accountGenerations.set(accountId, getAccountGeneration(accountId) + 1)
+  bumpBootstrapEpoch(accountId)
   cancelGeminiWebRun(accountId)
   accountPrefs.delete(accountId)
   knownAccounts.delete(accountId)
   for (const key of [...bootstrapCache.keys()]) {
     if (key.startsWith(`${accountId}:`)) bootstrapCache.delete(key)
   }
+  for (const key of [...bootstrapKeyEpochs.keys()]) {
+    if (key.startsWith(`${accountId}:`)) bootstrapKeyEpochs.delete(key)
+  }
   for (const key of [...sessionCursors.keys()]) {
     if (key.startsWith(`${accountId}:`)) sessionCursors.delete(key)
   }
   for (const key of [...cursorEpochs.keys()]) {
     if (key.startsWith(`${accountId}:`)) cursorEpochs.delete(key)
+  }
+  for (const key of [...inFlightPrepare.keys()]) {
+    if (key.startsWith(`${accountId}:`)) inFlightPrepare.delete(key)
   }
   for (const key of [...inFlightBootstrap.keys()]) {
     if (key.startsWith(`${accountId}:`)) inFlightBootstrap.delete(key)
@@ -249,8 +275,15 @@ export function cancelAllGeminiWebRuns(target: string): void {
 }
 
 export function invalidateGeminiWebBootstrap(accountId: string): void {
+  bumpBootstrapEpoch(accountId)
   for (const key of [...bootstrapCache.keys()]) {
     if (key.startsWith(`${accountId}:`)) bootstrapCache.delete(key)
+  }
+  for (const key of [...inFlightPrepare.keys()]) {
+    if (key.startsWith(`${accountId}:`)) inFlightPrepare.delete(key)
+  }
+  for (const key of [...inFlightBootstrap.keys()]) {
+    if (key.startsWith(`${accountId}:`)) inFlightBootstrap.delete(key)
   }
 }
 
@@ -289,15 +322,28 @@ interface PreparedGeminiWebSession {
 }
 
 async function prepareGeminiWebSession(accountId: string, authUser?: string): Promise<PreparedGeminiWebSession | null> {
-  await applyProxyToPartition(accountId)
-  const ses = electronSession.fromPartition(partitionForAccount(accountId))
-  const userAgent = isGoogleFirefoxCompatMode(ses)
-    ? buildGoogleFirefoxCompatUa()
-    : cleanChromeUserAgentForGoogle(ses.getUserAgent())
-  const cookies = await getPartitionCookies(accountId)
-  if (!cookies.some((c) => c.value && isGoogleSigningCookie(c.name))) return null
-  const selectedAuthUser = parseGoogleAuthUser(authUser) ?? await getGeminiWebAuthUser(accountId) ?? '0'
-  return { ses, userAgent, authUser: selectedAuthUser, cookies }
+  const gen = getAccountGeneration(accountId)
+  const bootEpoch = getBootstrapEpoch(accountId)
+  const requestedAuth = parseGoogleAuthUser(authUser) ?? 'default'
+  const key = `${accountId}:${gen}:${bootEpoch}:${requestedAuth}`
+  const existing = inFlightPrepare.get(key)
+  if (existing) return existing
+
+  const promise = (async (): Promise<PreparedGeminiWebSession | null> => {
+    await applyProxyToPartition(accountId)
+    const ses = electronSession.fromPartition(partitionForAccount(accountId))
+    const userAgent = isGoogleFirefoxCompatMode(ses)
+      ? buildGoogleFirefoxCompatUa()
+      : cleanChromeUserAgentForGoogle(ses.getUserAgent())
+    const cookies = await getPartitionCookies(accountId)
+    if (!cookies.some((c) => c.value && isGoogleSigningCookie(c.name))) return null
+    const selectedAuthUser = parseGoogleAuthUser(authUser) ?? await getGeminiWebAuthUser(accountId) ?? '0'
+    return { ses, userAgent, authUser: selectedAuthUser, cookies }
+  })().finally(() => {
+    if (inFlightPrepare.get(key) === promise) inFlightPrepare.delete(key)
+  })
+  inFlightPrepare.set(key, promise)
+  return promise
 }
 
 /**
@@ -441,6 +487,7 @@ export async function fetchGeminiWebBootstrap(
 ): Promise<{ bootstrap: GeminiWebBootstrap; authUser: string; cacheHit?: boolean }> {
   opts?.signal?.throwIfAborted()
   const startGen = getAccountGeneration(accountId)
+  const startBootEpoch = getBootstrapEpoch(accountId)
   const prepared = opts?.prepared ?? await withDeadline(
     prepareGeminiWebSession(accountId, opts?.authUser),
     opts?.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(RPC_TIMEOUT_MS)]) : AbortSignal.timeout(RPC_TIMEOUT_MS)
@@ -450,6 +497,13 @@ export async function fetchGeminiWebBootstrap(
   }
   const pathKey = opts?.gemId ? `gem:${opts.gemId}` : opts?.conversationId ? `conv:${opts.conversationId}` : 'app'
   const key = cacheKey(accountId, prepared.authUser, pathKey)
+  if (opts?.forceRefresh && !opts?.conversationId) {
+    // Force-refreshing /app or a Gem isolates any older in-flight request for that exact key
+    // without disturbing parallel conversation history refreshes.
+    bumpBootstrapKeyEpoch(key)
+    inFlightBootstrap.delete(key)
+  }
+  const startKeyEpoch = bootstrapKeyEpochs.get(key) ?? 0
   const cached = bootstrapCache.get(key)
   if (!opts?.forceRefresh && !opts?.conversationId && cached && Date.now() - cached.fetchedAt < BOOTSTRAP_TTL_MS && cached.bootstrap.atToken) {
     return { bootstrap: cached.bootstrap, authUser: prepared.authUser, cacheHit: true }
@@ -503,7 +557,12 @@ export async function fetchGeminiWebBootstrap(
           )
         }
         bootstrap.authUser = prepared.authUser
-        if (!opts?.conversationId && getAccountGeneration(accountId) === startGen) {
+        if (
+          !opts?.conversationId &&
+          getAccountGeneration(accountId) === startGen &&
+          getBootstrapEpoch(accountId) === startBootEpoch &&
+          (bootstrapKeyEpochs.get(key) ?? 0) === startKeyEpoch
+        ) {
           bootstrapCache.set(key, { bootstrap, fetchedAt: Date.now() })
         }
         return { bootstrap, authUser: prepared.authUser }
@@ -894,8 +953,9 @@ export async function preloadGeminiWebSession(
   opts?: { conversationId?: string; gemId?: string }
 ): Promise<{ ready: boolean; bootstrapWarmed: boolean; cursorWarmed: boolean }> {
   const startGen = getAccountGeneration(accountId)
+  const startBootEpoch = getBootstrapEpoch(accountId)
   const prepared = await prepareGeminiWebSession(accountId).catch(() => null)
-  if (!prepared || getAccountGeneration(accountId) !== startGen) {
+  if (!prepared || getAccountGeneration(accountId) !== startGen || getBootstrapEpoch(accountId) !== startBootEpoch) {
     return { ready: false, bootstrapWarmed: false, cursorWarmed: false }
   }
   const prefs = getGeminiWebAccountPrefs(accountId)
@@ -910,7 +970,7 @@ export async function preloadGeminiWebSession(
       ? fetchGeminiWebConversation(accountId, normalizedId, { prepared }).then(() => true, () => false)
       : Promise.resolve(false)
   ])
-  if (getAccountGeneration(accountId) !== startGen) {
+  if (getAccountGeneration(accountId) !== startGen || getBootstrapEpoch(accountId) !== startBootEpoch) {
     return { ready: false, bootstrapWarmed: false, cursorWarmed: false }
   }
   return { ready: true, bootstrapWarmed: bootOk, cursorWarmed: cursorOk }
@@ -1684,6 +1744,7 @@ async function consumeGeminiWebStream(opts: {
 
   let accepted = false
   let lastDisplay: DisplaySnapshot | null = null
+  const getLastDisplay = (): DisplaySnapshot | null => lastDisplay
   let lastResponseId = ''
   let lastCandidateId = ''
   let recoveredCursor: GeminiWebTurnCursor | undefined
@@ -2179,9 +2240,10 @@ async function consumeGeminiWebStream(opts: {
     streamFinished = true
     clearStallCheck()
     if (signal.aborted) {
+      const saved = getLastDisplay()
       finishOnce({
         type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
-        text: lastDisplay?.text ?? '', replyId: lastDisplay?.replyId,
+        text: saved?.text ?? '', replyId: saved?.replyId,
         done: true, error: { status: 499, code: 'ABORTED', message: 'Gemini Web turn cancelled' }
       }, {
         phase: streamState.firstFrameReceived ? 'stream' : 'first-frame',
@@ -2223,16 +2285,17 @@ async function consumeGeminiWebStream(opts: {
         } else {
           commitTurnCursorOnce(run.sessionId, lastResponseId || undefined, lastCandidateId || undefined, true)
         }
+        const saved = getLastDisplay()
         const activeReplyId = ensureReplyId()
-        const currentText = lastDisplay?.text ?? ''
+        const currentText = saved?.text ?? ''
         const useRecoveredText = recovered.text.length >= currentText.length && recovered.text.startsWith(currentText)
         finishOnce({
           ...recovered,
           replyId: activeReplyId,
           text: useRecoveredText ? recovered.text : currentText,
-          media: mergeMediaDedup(lastDisplay?.media, recovered.media),
-          thought: lastDisplay?.thought ?? recovered.thought,
-          tools: lastDisplay?.tools?.length ? lastDisplay.tools : recovered.tools,
+          media: mergeMediaDedup(saved?.media, recovered.media),
+          thought: saved?.thought ?? recovered.thought,
+          tools: saved?.tools?.length ? saved.tools : recovered.tools,
           done: true,
           error: { status: 502, code: 'STREAM_INTERRUPTED', message: '回复中断，已保留收到的内容' }
         }, {
@@ -2244,22 +2307,23 @@ async function consumeGeminiWebStream(opts: {
         return
       }
     }
-    if (lastDisplay && hasDisplayContent(lastDisplay)) {
+    const saved = getLastDisplay()
+    if (saved && hasDisplayContent(saved)) {
       const effectiveResponseId = isRealGeminiWebResponseId(lastResponseId) ? lastResponseId : recoveredCursor?.responseId
       const effectiveCandidateId = isRealGeminiWebCandidateId(lastCandidateId) ? lastCandidateId : recoveredCursor?.candidateId
-      commitTurnCursorOnce(lastDisplay.sessionId || run.sessionId, effectiveResponseId, effectiveCandidateId, true)
+      commitTurnCursorOnce(saved.sessionId || run.sessionId, effectiveResponseId, effectiveCandidateId, true)
       finishOnce({
         type: 'stream',
         accountId,
         conversationId,
-        sessionId: lastDisplay.sessionId,
+        sessionId: saved.sessionId,
         messageId,
-        replyId: lastDisplay.replyId,
-        text: lastDisplay.text,
-        thought: lastDisplay.thought,
-        tools: lastDisplay.tools,
-        media: lastDisplay.media,
-        richWidgets: lastDisplay.richWidgets,
+        replyId: saved.replyId,
+        text: saved.text,
+        thought: saved.thought,
+        tools: saved.tools,
+        media: saved.media,
+        richWidgets: saved.richWidgets,
         done: true,
         error: { status: 502, code: 'STREAM_INTERRUPTED', message: '回复中断，已保留收到的内容' }
       }, {
