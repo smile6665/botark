@@ -2397,7 +2397,7 @@ export type GeminiWebMainEvent =
       thought?: string
       tools?: MuseToolCallView[]
       media?: MuseMediaPartView[]
-      richWidgets?: import('./gemini').GeminiSearchWidget[]
+      richWidgets?: Array<import('./gemini').GeminiSearchWidget | import('./geminiWebMarkup').GeminiWebFollowUpsWidget>
     }
   | {
       type: 'activity'

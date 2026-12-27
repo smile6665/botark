@@ -90,6 +90,7 @@ export interface ChatMediaPart {
 
 export type ChatRichWidget =
   | import('@shared/gemini').GeminiSearchWidget
+  | import('@shared/geminiWebMarkup').GeminiWebFollowUpsWidget
   | {
       kind: 'shopping_results' | 'shopping_results_v2'
       widgetId: string

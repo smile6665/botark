@@ -425,4 +425,40 @@ describe('GeminiWebAdapter', () => {
     expect(onSessionResolved).toHaveBeenCalledTimes(1)
     expect(onSessionResolved).toHaveBeenCalledWith('c_late_999')
   })
+
+  it('strips trailing FollowUp tags in streaming, final, and interrupted snapshots into structured widgets', async () => {
+    const adapter = new GeminiWebAdapter()
+    const events: AdapterEvent[] = []
+    adapter.subscribe((e) => events.push(e))
+    const rawFinal = '好的，我可以帮你。<FollowUp label="下一步？" query="列出具体范围"/>'
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({
+          type: 'stream', accountId: req.accountId, conversationId: req.conversationId,
+          sessionId: 'c_fu_1', messageId: req.clientMessageId!, replyId: 'r_fu',
+          text: '好的，我可以帮你。<Follo', done: false
+        } as GeminiWebMainEvent)
+        emitMain({
+          type: 'stream', accountId: req.accountId, conversationId: req.conversationId,
+          sessionId: 'c_fu_1', messageId: req.clientMessageId!, replyId: 'r_fu',
+          text: rawFinal, done: true
+        } as GeminiWebMainEvent)
+      })
+      return { ok: true as const, sessionId: 'c_fu_1', messageId: req.clientMessageId! }
+    })
+
+    await adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Hi' })
+    const delta = events.find((e) => e.type === 'message_delta' && e.messageId === 'r_fu')
+    expect(delta).toMatchObject({ text: '好的，我可以帮你。' })
+    const finalMsg = events.find((e) => e.type === 'message' && e.message.id === 'r_fu')
+    expect(finalMsg).toMatchObject({
+      message: {
+        text: '好的，我可以帮你。',
+        richWidgets: [{
+          kind: 'gemini_web_follow_ups',
+          items: [{ label: '下一步？', query: '列出具体范围' }]
+        }]
+      }
+    })
+  })
 })

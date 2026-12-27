@@ -282,6 +282,24 @@ export function Composer({ bot, account, typing = false, busy, onSend, onQueue, 
     return () => window.removeEventListener('bothub:focus-composer', focus)
   }, [])
 
+  // Follow-up suggestion chips insert plain text into the draft without auto-sending.
+  useEffect(() => {
+    const onInsertDraft = (event: Event) => {
+      const detail = (event as CustomEvent<{ botId?: string; text?: string }>).detail
+      if (!detail || detail.botId !== bot.id || typeof detail.text !== 'string' || !detail.text.trim()) return
+      const snippet = detail.text.trim()
+      const current = textRef.current
+      const next = current.trim() ? `${current.replace(/\s+$/, '')}\n${snippet}` : snippet
+      updateText(next)
+      requestAnimationFrame(() => {
+        resize()
+        textareaRef.current?.focus()
+      })
+    }
+    window.addEventListener('bothub:insert-composer-draft', onInsertDraft)
+    return () => window.removeEventListener('bothub:insert-composer-draft', onInsertDraft)
+  }, [bot.id])
+
   const resize = () => {
     const el = textareaRef.current
     if (!el) return

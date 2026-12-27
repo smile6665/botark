@@ -1,10 +1,11 @@
 import { shallow } from 'zustand/shallow'
 import type { IncomingMessage } from '@adapters/types'
+import { splitGeminiWebFollowUps, withGeminiWebFollowUpsWidget } from '@shared/geminiWebMarkup'
 import type { MuseHistoryMessageView } from '@shared/ipc'
 import { canonicalMediaPath, isSameMediaPart, preferredMediaPath } from '@shared/mediaIdentity'
 import { orcaHistoryHash } from '@shared/orcaHistory'
 import { asArray, asObj, str, trimStr } from '@shared/parse'
-import type { Bot, ChatMediaPart, ChatMessage } from '@/types'
+import type { Bot, ChatMediaPart, ChatMessage, ChatRichWidget } from '@/types'
 import { SEND_STILL_PENDING_TEXT } from './delivery'
 
 type HarkHistoryRow = Pick<ChatMessage, 'id' | 'media' | 'richWidgets'> & {
@@ -318,10 +319,21 @@ export function antigravityHistory(data: unknown, botId: string, accountId: stri
 export function geminiWebHistory(data: unknown, botId: string, accountId: string): ChatMessage[] | undefined {
   const rows = asObj(data)?.messages
   if (!Array.isArray(rows)) return undefined
-  const valid = rows.filter((row): row is AssistantHistoryRow => {
-    const obj = asObj(row)
-    return Boolean(obj && typeof obj.id === 'string' && (obj.role === 'user' || obj.role === 'assistant'))
-  })
+  const valid = rows
+    .filter((row): row is AssistantHistoryRow => {
+      const obj = asObj(row)
+      return Boolean(obj && typeof obj.id === 'string' && (obj.role === 'user' || obj.role === 'assistant'))
+    })
+    .map((row) => {
+      if (row.role !== 'assistant' || typeof row.text !== 'string') return row
+      const parsed = splitGeminiWebFollowUps(row.text, 'final')
+      if (parsed.followUps.length === 0) return row
+      return {
+        ...row,
+        text: parsed.text,
+        richWidgets: withGeminiWebFollowUpsWidget(`${row.id}_followups`, row.richWidgets, parsed.followUps) as ChatRichWidget[] | undefined
+      }
+    })
   return assistantHistory(valid, botId, accountId, true, true)
 }
 

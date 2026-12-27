@@ -288,6 +288,27 @@ function RichWidgets({
               referrerPolicy="no-referrer" className="h-24 w-full rounded-lg border border-line" />
           </li>
         }
+        if (w.kind === 'gemini_web_follow_ups') {
+          return (
+            <li key={w.widgetId} className="flex flex-wrap gap-1.5">
+              {w.items.slice(0, 6).map((item, idx) => (
+                <button
+                  key={`${idx}:${item.label}`}
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent('bothub:insert-composer-draft', {
+                      detail: { botId, text: item.query }
+                    }))
+                  }}
+                  title={item.query}
+                  className="rounded-full border border-line bg-surface px-2.5 py-1 text-left text-[12px] text-ink-secondary transition-colors hover:border-accent-500/40 hover:bg-hover hover:text-ink"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </li>
+          )
+        }
         if (w.kind === 'html') {
           return (
             <li key={w.widgetId} className="overflow-hidden rounded-xl border border-line bg-surface shadow-soft">

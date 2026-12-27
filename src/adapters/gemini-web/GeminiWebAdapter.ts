@@ -1,4 +1,5 @@
 import { createId } from '@shared/id'
+import { splitGeminiWebFollowUps, withGeminiWebFollowUpsWidget } from '@shared/geminiWebMarkup'
 import { validateGeminiWebAttachments } from '../../main/gemini-web/geminiWebAttachments'
 import type { GeminiWebTurnEvent } from '../../main/gemini-web/geminiWebProtocol'
 import { thoughtTools } from '../gemini/adapter'
@@ -131,8 +132,14 @@ export class GeminiWebAdapter implements PlatformAdapter {
     if (event.error) {
       this.resolveTurnSession(turn, event.sessionId)
       const replyId = event.replyId || `geminiweb_reply_${turn.id}`
+      const parsedMarkup = splitGeminiWebFollowUps(event.text, 'final')
+      const richWidgets = withGeminiWebFollowUpsWidget(
+        `${replyId}_followups`,
+        event.richWidgets,
+        parsedMarkup.followUps
+      )
       const tools = mergeThoughtTools(replyId, event.thought, event.tools, true)
-      const hasContent = Boolean(event.text || tools?.length || event.media?.length || event.richWidgets?.length)
+      const hasContent = Boolean(parsedMarkup.text || tools?.length || event.media?.length || richWidgets?.length)
       if (hasContent) {
         turn.hasReply = true
         this.acceptTurn(turn, event.sessionId)
@@ -142,10 +149,10 @@ export class GeminiWebAdapter implements PlatformAdapter {
           messageId: replyId,
           conversationId: turn.conversationId,
           accountId: event.accountId,
-          text: event.text,
+          text: parsedMarkup.text,
           tools,
           media: event.media,
-          richWidgets: event.richWidgets
+          richWidgets
         })
       }
       const wasAccepted = turn.acceptedAt !== undefined
@@ -160,8 +167,14 @@ export class GeminiWebAdapter implements PlatformAdapter {
     this.acceptTurn(turn, event.sessionId)
 
     const replyId = event.replyId || `geminiweb_reply_${turn.id}`
+    const parsedMarkup = splitGeminiWebFollowUps(event.text, event.done ? 'final' : 'streaming')
+    const richWidgets = withGeminiWebFollowUpsWidget(
+      `${replyId}_followups`,
+      event.richWidgets,
+      parsedMarkup.followUps
+    )
     const tools = mergeThoughtTools(replyId, event.thought, event.tools, event.done)
-    const hasContent = Boolean(event.text || tools?.length || event.media?.length || event.richWidgets?.length)
+    const hasContent = Boolean(parsedMarkup.text || tools?.length || event.media?.length || richWidgets?.length)
     if (hasContent) turn.hasReply = true
 
     this.emit({
@@ -179,10 +192,10 @@ export class GeminiWebAdapter implements PlatformAdapter {
         messageId: replyId,
         conversationId: turn.conversationId,
         accountId: event.accountId,
-        text: event.text,
+        text: parsedMarkup.text,
         tools,
         media: event.media,
-        richWidgets: event.richWidgets
+        richWidgets
       })
     }
 
@@ -197,11 +210,11 @@ export class GeminiWebAdapter implements PlatformAdapter {
             sessionId: event.sessionId,
             conversationId: turn.conversationId,
             accountId: event.accountId,
-            text: event.text,
+            text: parsedMarkup.text,
             createdAt: Date.now(),
             tools,
             media: event.media,
-            richWidgets: event.richWidgets
+            richWidgets
           }
         })
       }
