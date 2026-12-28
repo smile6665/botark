@@ -360,6 +360,7 @@ export interface MihomoBindingView {
   slot: number
   port: number
   nodeName?: string
+  status: 'active' | 'missing' | 'unbound'
 }
 
 /** Renderer-safe Mihomo status (subscription URL and controller secret are never returned). */
@@ -371,12 +372,16 @@ export interface MihomoStatusView {
   coreVersion?: string
   basePort: number
   controllerPort?: number
+  /** Explicit user-configured interface name (undefined means auto-detect). */
   interfaceName?: string
+  /** Auto-detected physical interface currently used when `interfaceName` is unset. */
+  detectedInterfaceName?: string
   availableInterfaces: string[]
   providerProxy: string
   hasSubscription: boolean
   nodeCount: number
   bindings: MihomoBindingView[]
+  missingAccounts: string[]
   lastError?: string
 }
 

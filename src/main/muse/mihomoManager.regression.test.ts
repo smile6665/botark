@@ -1,0 +1,236 @@
+/**
+ * Real Mihomo loopback regression suite covering all P0 defects from review:
+ * - No cross-account fallback when a bound node disappears
+ * - No bypass / DIRECT leak when all nodes are filtered out
+ * - basePort change rejected while accounts are bound
+ * - Switching subscription URL fetches new source (no stale cache reuse)
+ * - No plaintext subscription URL or controller secret left on disk
+ * - Full rollback when applyAccountProxy fails or target port is occupied
+ */
+import { randomInt } from 'node:crypto'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { createServer, get, type Server } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { SocksProxyAgent } from 'socks-proxy-agent'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+
+const MIHOMO_EXE = 'D:\\soft\\v2rayN\\bin\\mihomo\\mihomo.exe'
+const HAS_MIHOMO = existsSync(MIHOMO_EXE)
+
+const userDataDir = mkdtempSync(join(tmpdir(), 'botark-mihomo-reg-'))
+const partitions = new Map<string, { setProxy: ReturnType<typeof vi.fn>; closeAllConnections: ReturnType<typeof vi.fn> }>()
+
+vi.mock('electron', () => ({
+  app: { getPath: () => userDataDir },
+  safeStorage: {
+    isAsyncEncryptionAvailable: async () => true,
+    encryptStringAsync: async (s: string) => Buffer.from(s, 'utf8'),
+    decryptStringAsync: async (b: Buffer) => ({ result: b.toString('utf8'), shouldReEncrypt: false })
+  },
+  session: {
+    fromPartition: (id: string) => {
+      if (!partitions.has(id)) {
+        partitions.set(id, {
+          setProxy: vi.fn(async () => undefined),
+          closeAllConnections: vi.fn(async () => undefined)
+        })
+      }
+      return partitions.get(id)!
+    }
+  }
+}))
+vi.mock('../webContentsViewManager', () => ({ partitionForAccount: (id: string) => id }))
+vi.mock('node:os', async (imp) => ({ ...(await imp<typeof import('node:os')>()), networkInterfaces: () => ({}) }))
+
+const mm = await import('./mihomoManager')
+const ap = await import('./accountProxy')
+
+function listenLoopback(server: Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      if (!addr || typeof addr === 'string') return reject(new Error('no port'))
+      resolve(addr.port)
+    })
+  })
+}
+
+function listAllFiles(root: string): string[] {
+  if (!existsSync(root)) return []
+  const out: string[] = []
+  for (const name of readdirSync(root, { withFileTypes: true })) {
+    const full = join(root, name.name)
+    if (name.isDirectory()) out.push(...listAllFiles(full))
+    else out.push(full)
+  }
+  return out
+}
+
+afterAll(() => {
+  try {
+    rmSync(userDataDir, { recursive: true, force: true })
+  } catch {
+    // Ignore cleanup race.
+  }
+})
+
+describe.skipIf(!HAS_MIHOMO)('mihomoManager real-core isolation regressions', () => {
+  it('enforces strict per-account isolation, fail-closed blocking, rollback, and secret cleanup', async () => {
+    const base = randomInt(32000, 44000)
+    const dst = createServer((_req, res) => res.end('LOCAL_DEST'))
+    const dstPort = await listenLoopback(dst)
+    let sinkTag = 'FAKE'
+    const sinks = [0, 1].map((i) =>
+      createServer((_req, res) => res.end(`${sinkTag}${i}`)).on('connect', (_req, socket) => {
+        socket.on('error', () => undefined)
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        socket.once('data', () => {
+          const payload = `${sinkTag}${i}`
+          socket.end(`HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${payload.length}\r\n\r\n${payload}`)
+        })
+      })
+    )
+
+    let list: string[] = []
+    let newHits = 0
+    const provider = createServer((_req, res) => res.end(`proxies:\n${list.join('\n')}\n`))
+    const alternate = createServer((_req, res) => {
+      newHits += 1
+      res.end(`proxies:\n${list.map((x) => x.replace(/FAKE/g, 'NEW')).join('\n')}\n`)
+    })
+    const occupied = createServer()
+
+    async function requestThroughAccount(id: string): Promise<[number | undefined, string] | 'blocked'> {
+      const cfg = await ap.loadProxyConfig(id)
+      const port = cfg.port!
+      return new Promise((resolve) => {
+        const req = get(
+          {
+            agent: new SocksProxyAgent(`socks5h://127.0.0.1:${port}`),
+            host: '127.0.0.1',
+            port: dstPort,
+            path: '/test'
+          },
+          (res) => {
+            let body = ''
+            res.on('data', (c) => { body += c })
+            res.on('end', () => resolve([res.statusCode, body]))
+          }
+        )
+        req.on('error', () => resolve('blocked'))
+        req.setTimeout(2500, () => {
+          req.destroy()
+          resolve('blocked')
+        })
+      })
+    }
+
+    const save = async (id: string, cfg: Parameters<typeof ap.saveProxyConfig>[1]) => {
+      await ap.saveProxyConfig(id, cfg)
+      await ap.closeAccountPartitionConnections(id)
+    }
+
+    try {
+      const sinkPorts = await Promise.all(sinks.map((s) => listenLoopback(s)))
+      list = sinkPorts.map((p, i) => `  - { name: FAKE${i}, type: http, server: 127.0.0.1, port: ${p} }`)
+      const sub1 = `http://127.0.0.1:${await listenLoopback(provider)}/sub1?token=SECRET_SUB_1`
+      const sub2 = `http://127.0.0.1:${await listenLoopback(alternate)}/sub2?token=SECRET_SUB_2`
+
+      const initial = await mm.saveMihomoConfig({
+        enabled: true,
+        corePath: MIHOMO_EXE,
+        basePort: base,
+        subscriptionUrl: sub1
+      })
+      expect(initial.running).toBe(true)
+      expect(initial.nodeCount).toBe(2)
+
+      // No plaintext config.yaml or subscription URL left on disk after start.
+      const mihomoFilesAfterStart = listAllFiles(join(userDataDir, 'mihomo'))
+      expect(mihomoFilesAfterStart.filter((f) => /config.*\.ya?ml$/i.test(f))).toEqual([])
+      for (const f of mihomoFilesAfterStart) {
+        if (f.endsWith('.pid')) continue
+        expect(readFileSync(f, 'utf8')).not.toContain('SECRET_SUB_1')
+      }
+
+      // Bind A -> FAKE0, B -> FAKE1.
+      await mm.selectMihomoNodeForAccount('A', 'FAKE0', save)
+      await mm.selectMihomoNodeForAccount('B', 'FAKE1', save)
+      expect(await requestThroughAccount('A')).toEqual([200, 'FAKE0'])
+      expect(await requestThroughAccount('B')).toEqual([200, 'FAKE1'])
+
+      // P0 #2: Reject basePort change while accounts are bound; routing stays intact.
+      await expect(mm.saveMihomoConfig({ basePort: base + 1 })).rejects.toThrow(/基准端口/)
+      expect(await requestThroughAccount('A')).toEqual([200, 'FAKE0'])
+      expect(await requestThroughAccount('B')).toEqual([200, 'FAKE1'])
+
+      // P0 #4a: Failed applyAccountProxy rolls back disk binding AND live controller route.
+      await expect(
+        mm.selectMihomoNodeForAccount('B', 'FAKE0', async () => {
+          throw new Error('intentional apply failure')
+        })
+      ).rejects.toThrow('intentional')
+      const afterRb = await mm.getMihomoStatus()
+      expect(afterRb.bindings.find((b) => b.accountId === 'B')?.nodeName).toBe('FAKE1')
+      expect(await requestThroughAccount('B')).toEqual([200, 'FAKE1'])
+
+      // P0 #1a: When FAKE1 disappears, A still uses FAKE0 and B is BLOCKED (never FAKE0 or LOCAL_DEST).
+      list = list.slice(0, 1)
+      const afterDrop = await mm.refreshMihomoSubscription()
+      expect(afterDrop.status.missingAccounts).toEqual(['B'])
+      expect(afterDrop.status.bindings.find((b) => b.accountId === 'B')?.status).toBe('missing')
+      expect(await requestThroughAccount('A')).toEqual([200, 'FAKE0'])
+      expect(await requestThroughAccount('B')).toBe('blocked')
+
+      // P0 #1b: When ALL nodes are filtered out, BOTH A and B are BLOCKED (never LOCAL_DEST).
+      list = [`  - { name: 剩余流量, type: http, server: 127.0.0.1, port: ${sinkPorts[0]} }`]
+      const empty = await mm.refreshMihomoSubscription()
+      expect(empty.nodes).toEqual([])
+      expect(empty.status.missingAccounts.sort()).toEqual(['A', 'B'])
+      expect(await requestThroughAccount('A')).toBe('blocked')
+      expect(await requestThroughAccount('B')).toBe('blocked')
+
+      // P0 #3a: Switching subscription URL fetches new source immediately (no stale cache).
+      sinkTag = 'NEW'
+      list = sinkPorts.map((p, i) => `  - { name: FAKE${i}, type: http, server: 127.0.0.1, port: ${p} }`)
+      await mm.saveMihomoConfig({ subscriptionUrl: sub2 })
+      expect(newHits).toBe(1)
+      const swappedNodes = await mm.listMihomoNodes()
+      expect(swappedNodes.map((n) => n.name)).toEqual(['NEW0', 'NEW1'])
+
+      // Same-port node swap closes partition keep-alive sockets.
+      const prevCloseCount = partitions.get('B')!.closeAllConnections.mock.calls.length
+      await mm.selectMihomoNodeForAccount('B', 'NEW1', save)
+      expect(partitions.get('B')!.closeAllConnections.mock.calls.length).toBeGreaterThan(prevCloseCount)
+      expect(await requestThroughAccount('B')).toEqual([200, 'NEW1'])
+
+      // Release bindings, test P0 #4b: occupied basePort rejects WITHOUT stopping running instance or persisting port.
+      await mm.releaseMihomoBinding('A')
+      await mm.releaseMihomoBinding('B')
+      const busyPort = await listenLoopback(occupied)
+      await expect(mm.saveMihomoConfig({ basePort: busyPort })).rejects.toThrow(/已被占用/)
+      const afterBusy = await mm.getMihomoStatus()
+      expect(afterBusy.running).toBe(true)
+      expect(afterBusy.basePort).toBe(base)
+
+      // P0 #3b: Clearing subscription removes nodes store and leaves zero plaintext URL/secret on disk.
+      const cleared = await mm.saveMihomoConfig({ enabled: false, clearSubscription: true })
+      expect(cleared.hasSubscription).toBe(false)
+      expect(cleared.running).toBe(false)
+      for (const f of listAllFiles(userDataDir)) {
+        const text = readFileSync(f, 'utf8')
+        expect(text).not.toContain('SECRET_SUB_1')
+        expect(text).not.toContain('SECRET_SUB_2')
+      }
+      expect(listAllFiles(join(userDataDir, 'mihomo')).filter((f) => /config.*\.ya?ml$/i.test(f))).toEqual([])
+    } finally {
+      await mm.stopMihomo()
+      for (const s of [dst, provider, alternate, occupied, ...sinks]) {
+        s.closeAllConnections()
+        s.close()
+      }
+    }
+  }, 60_000)
+})

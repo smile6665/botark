@@ -12,6 +12,7 @@ import { MuseSessionManager } from './museSessionManager'
 import {
   assignProxyPoolToAccounts,
   clearProxyPool,
+  closeAccountPartitionConnections,
   getProxyView,
   importProxyPool,
   listProxyPool,
@@ -27,6 +28,7 @@ import {
   listMihomoNodes,
   probeMihomoBindings,
   refreshMihomoSubscription,
+  releaseMihomoBinding,
   saveMihomoConfig,
   selectMihomoNodeForAccount
 } from './mihomoManager'
@@ -308,6 +310,7 @@ export function registerMuseIpc(): void {
     const resume = pauseMuseAccountProxy(accountId)
     try {
       const view = await saveProxyConfig(accountId, c)
+      await releaseMihomoBinding(accountId)
       rebindNonMuseAccountStreams(accountId)
       return view
     } finally {
@@ -358,6 +361,7 @@ export function registerMuseIpc(): void {
     return assignProxyPoolToAccounts(
       ids,
       async (accId) => {
+        await releaseMihomoBinding(accId)
         rebindNonMuseAccountStreams(accId)
       },
       // Logins still in flight are not in the renderer list yet; keep their proxy.
@@ -366,24 +370,29 @@ export function registerMuseIpc(): void {
     )
   })
 
-  ipcMain.handle(MUSE_CHANNELS.mihomoStatus, async () => {
+  ipcMain.handle(MUSE_CHANNELS.mihomoStatus, async (event) => {
+    managerFor(event)
     return getMihomoStatus()
   })
 
-  ipcMain.handle(MUSE_CHANNELS.mihomoSaveConfig, async (_event, input: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.mihomoSaveConfig, async (event, input: unknown) => {
+    managerFor(event)
     if (!input || typeof input !== 'object') throw new TypeError('Invalid mihomo config')
     return saveMihomoConfig(input as MihomoConfigInput)
   })
 
-  ipcMain.handle(MUSE_CHANNELS.mihomoListNodes, async () => {
+  ipcMain.handle(MUSE_CHANNELS.mihomoListNodes, async (event) => {
+    managerFor(event)
     return listMihomoNodes()
   })
 
-  ipcMain.handle(MUSE_CHANNELS.mihomoRefreshSub, async () => {
+  ipcMain.handle(MUSE_CHANNELS.mihomoRefreshSub, async (event) => {
+    managerFor(event)
     return refreshMihomoSubscription()
   })
 
-  ipcMain.handle(MUSE_CHANNELS.mihomoProbeBindings, async (_event, accountIds?: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.mihomoProbeBindings, async (event, accountIds?: unknown) => {
+    managerFor(event)
     if (accountIds !== undefined && !Array.isArray(accountIds)) throw new TypeError('Invalid accountIds')
     const filtered = Array.isArray(accountIds)
       ? accountIds.filter((id): id is string => typeof id === 'string')
@@ -396,17 +405,19 @@ export function registerMuseIpc(): void {
       throw new TypeError('Invalid accountId or nodeName')
     }
     managerFor(event)
-    let savedView = await getProxyView(accountId)
-    const { status } = await selectMihomoNodeForAccount(accountId, nodeName, async (id, cfg) => {
-      const resume = pauseMuseAccountProxy(id)
-      try {
+    // Pause and isolate the account BEFORE changing the controller or persisted proxy.
+    const resume = pauseMuseAccountProxy(accountId)
+    try {
+      let savedView = await getProxyView(accountId)
+      const { status } = await selectMihomoNodeForAccount(accountId, nodeName, async (id, cfg) => {
         savedView = await saveProxyConfig(id, cfg)
+        await closeAccountPartitionConnections(id)
         rebindNonMuseAccountStreams(id)
-      } finally {
-        resume()
-      }
-    })
-    return { status, proxy: savedView }
+      })
+      return { status, proxy: savedView }
+    } finally {
+      resume()
+    }
   })
 
   ipcMain.handle(MUSE_CHANNELS.selectOption, async (event, request: unknown) => {

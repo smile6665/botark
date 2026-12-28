@@ -1,17 +1,25 @@
 /**
  * Managed Mihomo sidecar for per-account airport node selection.
- * Exposes loopback-only mixed listeners (127.0.0.1:basePort+slot-1) mapped 1-to-1
- * to `select` groups (`MUSE-1..N`), keeping accountProxy's fail-closed model intact.
+ *
+ * Isolation guarantees:
+ * - Main process fetches & parses subscriptions directly; `config.yaml` never contains
+ *   the subscription URL or any `proxy-providers` cache, and temp startup YAML is deleted
+ *   immediately after Mihomo binds (and on stop / clear / error).
+ * - Each `MUSE-<slot>` group has an explicit `proxies` list containing ONLY the exact
+ *   bound node (`[nodeName]`) or `['REJECT']` when unbound / missing / filtered.
+ *   Nodes can never silently fall back to another account's node or `COMPATIBLE`/`DIRECT`.
+ * - Runtime node changes and subscription refreshes apply atomically in memory via
+ *   `PUT /configs?force=true` (`payload`), verified against live `/proxies` state.
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer, Socket } from 'node:net'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { basename, delimiter, join } from 'node:path'
 import { app, safeStorage } from 'electron'
-import { stringify as stringifyYaml } from 'yaml'
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import type {
   MihomoBindingView,
   MihomoConfigInput,
@@ -22,16 +30,26 @@ import type {
 import { createMutex } from '@shared/proxyPool'
 import { readJsonFile, writeJsonAtomic } from '../jsonFile'
 import { probeProxyUrl, runWithConcurrency } from '../proxyHealthCheck'
+import { proxyFetch } from '../proxyTransport'
 import { rejectLinuxBasicTextBackend } from '../safeStorageGuard'
 import type { MuseProxyConfig } from './accountProxy'
 
 export const DEFAULT_MIHOMO_BASE_PORT = 18101
 export const DEFAULT_MIN_MIHOMO_SLOTS = 4
+export const MAX_MIHOMO_SLOTS = 64
 export const DEFAULT_MIHOMO_PROVIDER_PROXY = 'DIRECT'
 export const DEFAULT_MIHOMO_EXCLUDE_FILTER = '(?i)剩余流量|套餐到期|官网|距离下次重置'
 
+const EXCLUDE_NAME_RE = /剩余流量|套餐到期|官网|距离下次重置/i
 const VIRTUAL_IFACE_RE =
   /tun|tap|tailscale|wireguard|wintun|clash|karing|vethernet|virtual|vmware|vbox|hyper-v|docker|wsl|bluetooth|teredo|isatap|npcap/i
+const ALLOWED_CORE_BASENAME_RE = /^mihomo(?:[-_.][a-z0-9]+)*(?:\.exe)?$/i
+
+export interface MihomoProxyEntry {
+  name: string
+  type: string
+  [key: string]: unknown
+}
 
 interface StoredBinding {
   slot: number
@@ -48,6 +66,10 @@ interface StoredMihomoSettings {
   bindings: Record<string, StoredBinding>
 }
 
+interface StoredNodesFile {
+  enc?: string
+}
+
 interface RuntimeState {
   proc?: ChildProcess
   controllerPort?: number
@@ -57,6 +79,8 @@ interface RuntimeState {
   activeCorePath?: string
   coreVersion?: string
   nodeCount: number
+  cachedNodes?: MihomoProxyEntry[]
+  cachedNodesEnc?: string
   lastError?: string
   stderrTail: string[]
 }
@@ -73,16 +97,69 @@ function settingsPath(): string {
   return join(app.getPath('userData'), 'mihomo-settings.json')
 }
 
+function nodesStorePath(): string {
+  return join(app.getPath('userData'), 'mihomo-nodes.json')
+}
+
 function mihomoDir(): string {
   return join(app.getPath('userData'), 'mihomo')
 }
 
-function mihomoConfigPath(): string {
-  return join(mihomoDir(), 'config.yaml')
-}
-
 function mihomoPidPath(): string {
   return join(mihomoDir(), 'mihomo.pid')
+}
+
+/** Scrub subscription URLs, secret tokens, and auth query params from error messages. */
+export function redactSensitiveError(raw: unknown, secrets: readonly (string | undefined)[] = []): string {
+  let msg = raw instanceof Error ? raw.message : String(raw ?? '')
+  for (const s of secrets) {
+    if (s && s.length >= 4) {
+      msg = msg.split(s).join('[REDACTED]')
+    }
+  }
+  msg = msg.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+    try {
+      const u = new URL(match)
+      if (u.search || u.username || u.password) return `${u.origin}${u.pathname}?[REDACTED]`
+      return `${u.origin}${u.pathname}`
+    } catch {
+      return '[REDACTED_URL]'
+    }
+  })
+  msg = msg.replace(/(token|key|secret|password|auth|sig|bearer)[=:]\s*[^\s&"';,]+/gi, '$1=[REDACTED]')
+  return msg
+}
+
+function cleanupMihomoDiskArtifacts(options: { removeProviders?: boolean; removeCacheDb?: boolean } = {}): void {
+  const dir = mihomoDir()
+  if (!existsSync(dir)) return
+  try {
+    for (const entry of readdirSync(dir)) {
+      if (/^config(?:\.[^.]+)?\.ya?ml$/i.test(entry)) {
+        try {
+          unlinkSync(join(dir, entry))
+        } catch {
+          // Ignore locked/missing temp file.
+        }
+      }
+    }
+  } catch {
+    // Ignore directory read error.
+  }
+  if (options.removeProviders) {
+    try {
+      rmSync(join(dir, 'providers'), { recursive: true, force: true })
+    } catch {
+      // Ignore.
+    }
+  }
+  if (options.removeCacheDb) {
+    try {
+      unlinkSync(join(dir, 'cache.db'))
+    } catch {
+      // Ignore.
+    }
+  }
 }
 
 function readSettings(): StoredMihomoSettings {
@@ -100,7 +177,7 @@ function readSettings(): StoredMihomoSettings {
     for (const [accountId, entry] of Object.entries(raw.bindings)) {
       if (!entry || typeof entry !== 'object') continue
       const slot = Number((entry as StoredBinding).slot)
-      if (!Number.isInteger(slot) || slot < 1 || slot > 64) continue
+      if (!Number.isInteger(slot) || slot < 1 || slot > MAX_MIHOMO_SLOTS) continue
       const nodeName = typeof entry.nodeName === 'string' && entry.nodeName.trim() ? entry.nodeName : undefined
       bindings[accountId] = { slot, ...(nodeName ? { nodeName } : {}) }
     }
@@ -125,6 +202,55 @@ function writeSettings(next: StoredMihomoSettings): void {
   writeJsonAtomic(settingsPath(), next)
 }
 
+async function readNodesUnlocked(): Promise<MihomoProxyEntry[]> {
+  const file = readJsonFile<StoredNodesFile>(
+    nodesStorePath(),
+    {},
+    (val) => Boolean(val) && typeof val === 'object' && !Array.isArray(val)
+  )
+  if (!file.enc) {
+    runtime.cachedNodes = []
+    runtime.cachedNodesEnc = undefined
+    runtime.nodeCount = 0
+    return []
+  }
+  if (runtime.cachedNodes && runtime.cachedNodesEnc === file.enc) {
+    runtime.nodeCount = runtime.cachedNodes.length
+    return runtime.cachedNodes
+  }
+  const available = await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
+  if (!available) throw new Error('系统钥匙串不可用，无法读取已加密的机场节点缓存')
+  const dec = await safeStorage.decryptStringAsync(Buffer.from(file.enc, 'base64'))
+  const parsed = JSON.parse(dec.result)
+  const nodes = Array.isArray(parsed) ? (parsed as MihomoProxyEntry[]) : []
+  runtime.cachedNodes = nodes
+  runtime.cachedNodesEnc = file.enc
+  runtime.nodeCount = nodes.length
+  return nodes
+}
+
+async function writeNodesUnlocked(nodes: MihomoProxyEntry[]): Promise<void> {
+  rejectLinuxBasicTextBackend(safeStorage)
+  const available = await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
+  if (!available) throw new Error('系统钥匙串不可用，拒绝明文保存机场节点')
+  const enc = (await safeStorage.encryptStringAsync(JSON.stringify(nodes))).toString('base64')
+  writeJsonAtomic(nodesStorePath(), { enc } satisfies StoredNodesFile)
+  runtime.cachedNodes = nodes
+  runtime.cachedNodesEnc = enc
+  runtime.nodeCount = nodes.length
+}
+
+function clearNodesUnlocked(): void {
+  runtime.cachedNodes = []
+  runtime.cachedNodesEnc = undefined
+  runtime.nodeCount = 0
+  try {
+    if (existsSync(nodesStorePath())) unlinkSync(nodesStorePath())
+  } catch {
+    // Ignore.
+  }
+}
+
 export function validateSubscriptionUrl(raw: string): string {
   const trimmed = raw.trim()
   let parsed: URL
@@ -145,6 +271,68 @@ export function validateBasePort(raw: number): number {
     throw new Error('基准端口必须在 1024–65000 之间')
   }
   return port
+}
+
+export function validateProviderProxy(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.toUpperCase() === 'DIRECT') return 'DIRECT'
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error('订阅拉取出站格式无效：使用 DIRECT 或 http:// / socks5:// 地址')
+  }
+  if (!['http:', 'https:', 'socks:', 'socks5:', 'socks5h:'].includes(parsed.protocol)) {
+    throw new Error('订阅拉取出站格式无效：仅支持 DIRECT、http、https、socks5')
+  }
+  return parsed.toString()
+}
+
+export function parseSubscriptionProxiesYaml(rawYaml: string): MihomoProxyEntry[] {
+  let doc: unknown
+  try {
+    doc = parseYaml(rawYaml)
+  } catch (err) {
+    throw new Error(`订阅 YAML 解析失败：${redactSensitiveError(err)}`)
+  }
+  if (!doc || typeof doc !== 'object' || !Array.isArray((doc as { proxies?: unknown }).proxies)) {
+    throw new Error('订阅内容缺少 proxies 数组（请确认是 Clash/Mihomo 格式订阅）')
+  }
+  const seen = new Set<string>()
+  const out: MihomoProxyEntry[] = []
+  for (const item of (doc as { proxies: unknown[] }).proxies) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const name = typeof rec['name'] === 'string' ? rec['name'].trim() : ''
+    const type = typeof rec['type'] === 'string' ? rec['type'].trim() : ''
+    if (!name || !type) continue
+    if (name === 'COMPATIBLE' || name === 'DIRECT' || name === 'REJECT') continue
+    if (EXCLUDE_NAME_RE.test(name)) continue
+    if (seen.has(name)) continue
+    seen.add(name)
+    out.push({ ...rec, name, type })
+  }
+  return out
+}
+
+async function fetchSubscriptionNodes(subscriptionUrl: string, providerProxy: string): Promise<MihomoProxyEntry[]> {
+  const headers = { 'User-Agent': 'clash-verge/v2.2.0', Accept: '*/*' }
+  const signal = AbortSignal.timeout(20_000)
+  let res: Response
+  try {
+    if (!providerProxy || providerProxy.toUpperCase() === 'DIRECT') {
+      res = await fetch(subscriptionUrl, { method: 'GET', headers, signal })
+    } else {
+      res = await proxyFetch(providerProxy, subscriptionUrl, { method: 'GET', headers, signal })
+    }
+  } catch (err) {
+    throw new Error(`拉取订阅失败：${redactSensitiveError(err, [subscriptionUrl])}`)
+  }
+  if (!res.ok) {
+    throw new Error(`拉取订阅返回 HTTP ${res.status}`)
+  }
+  const text = await res.text()
+  return parseSubscriptionProxiesYaml(text)
 }
 
 /** Return active physical network interface names (excluding TUN/VPN/virtual adapters). */
@@ -172,10 +360,15 @@ export function allocateSlotForAccount(
   accountId: string
 ): number {
   const existing = bindings[accountId]
-  if (existing && Number.isInteger(existing.slot) && existing.slot >= 1) return existing.slot
+  if (existing && Number.isInteger(existing.slot) && existing.slot >= 1 && existing.slot <= MAX_MIHOMO_SLOTS) {
+    return existing.slot
+  }
   const used = new Set(Object.values(bindings).map((b) => b.slot))
   let slot = 1
   while (used.has(slot)) slot += 1
+  if (slot > MAX_MIHOMO_SLOTS) {
+    throw new Error(`托管端口槽位已满（最多 ${MAX_MIHOMO_SLOTS} 个账号）`)
+  }
   return slot
 }
 
@@ -184,7 +377,7 @@ export function slotCountForBindings(bindings: Readonly<Record<string, StoredBin
   for (const b of Object.values(bindings)) {
     if (b.slot > maxSlot) maxSlot = b.slot
   }
-  return maxSlot
+  return Math.min(MAX_MIHOMO_SLOTS, maxSlot)
 }
 
 export function groupNameForSlot(slot: number): string {
@@ -192,29 +385,82 @@ export function groupNameForSlot(slot: number): string {
 }
 
 export interface BuildMihomoConfigOptions {
-  subscriptionUrl: string
+  /** Parsed subscription nodes (optional if legacy callers omit it). */
+  nodes?: readonly MihomoProxyEntry[]
+  /** Slot -> desired node name mapping (strict 1-to-1; missing/unbound resolves to REJECT). */
+  bindings?: Readonly<Record<string, StoredBinding>>
   basePort: number
   controllerPort: number
   secret: string
   slotCount: number
   interfaceName?: string
-  providerProxy?: string
 }
 
-/** Generate a loopback-only Mihomo YAML config (pure helper for unit tests). */
+function collectDialerDeps(
+  start: MihomoProxyEntry,
+  nodesByName: ReadonlyMap<string, MihomoProxyEntry>,
+  needed: Map<string, MihomoProxyEntry>
+): void {
+  const queue: MihomoProxyEntry[] = [start]
+  while (queue.length > 0) {
+    const cur = queue.shift()!
+    if (needed.has(cur.name)) continue
+    needed.set(cur.name, cur)
+    const depName = typeof cur['dialer-proxy'] === 'string' ? cur['dialer-proxy'].trim() : ''
+    if (depName && !needed.has(depName)) {
+      const dep = nodesByName.get(depName)
+      if (dep) queue.push(dep)
+    }
+  }
+}
+
+export function expectedGroupTargets(
+  bindings: Readonly<Record<string, StoredBinding>>,
+  nodes: readonly MihomoProxyEntry[],
+  slotCount: number
+): Map<number, string> {
+  const available = new Set(nodes.map((n) => n.name))
+  const bySlot = new Map<number, string>()
+  for (const binding of Object.values(bindings)) {
+    if (binding.nodeName && available.has(binding.nodeName)) {
+      bySlot.set(binding.slot, binding.nodeName)
+    }
+  }
+  const expected = new Map<number, string>()
+  for (let slot = 1; slot <= slotCount; slot += 1) {
+    expected.set(slot, bySlot.get(slot) ?? 'REJECT')
+  }
+  return expected
+}
+
+/**
+ * Generate a loopback-only Mihomo YAML config with NO subscription URL and NO provider cache.
+ * Each `MUSE-<i>` selector contains strictly `[exactBoundNode]` or `['REJECT']`.
+ */
 export function buildMihomoConfigYaml(opts: BuildMihomoConfigOptions): string {
-  const providerProxy = opts.providerProxy?.trim() || DEFAULT_MIHOMO_PROVIDER_PROXY
-  const slotCount = Math.max(1, Math.min(64, Math.floor(opts.slotCount)))
+  const slotCount = Math.max(1, Math.min(MAX_MIHOMO_SLOTS, Math.floor(opts.slotCount)))
+  const nodes = opts.nodes ?? []
+  const bindings = opts.bindings ?? {}
+  const nodesByName = new Map(nodes.map((n) => [n.name, n]))
+  const expected = expectedGroupTargets(bindings, nodes, slotCount)
+
+  const neededProxies = new Map<string, MihomoProxyEntry>()
+  for (const target of expected.values()) {
+    if (target === 'REJECT') continue
+    const node = nodesByName.get(target)
+    if (node) collectDialerDeps(node, nodesByName, neededProxies)
+  }
+
   const groups = Array.from({ length: slotCount }, (_, idx) => {
     const slot = idx + 1
+    const target = expected.get(slot) ?? 'REJECT'
     return {
       name: groupNameForSlot(slot),
       type: 'select',
-      use: ['airport'],
-      'include-all-proxies': true,
-      'exclude-filter': DEFAULT_MIHOMO_EXCLUDE_FILTER
+      proxies: [target]
     }
   })
+
   const listeners = Array.from({ length: slotCount }, (_, idx) => {
     const slot = idx + 1
     return {
@@ -232,31 +478,27 @@ export function buildMihomoConfigYaml(opts: BuildMihomoConfigOptions): string {
     'bind-address': '127.0.0.1',
     ...(opts.interfaceName?.trim() ? { 'interface-name': opts.interfaceName.trim() } : {}),
     mode: 'rule',
-    'log-level': 'info',
+    'log-level': 'warning',
     'external-controller': `127.0.0.1:${opts.controllerPort}`,
     secret: opts.secret,
-    profile: { 'store-selected': true },
-    'proxy-providers': {
-      airport: {
-        type: 'http',
-        url: opts.subscriptionUrl,
-        interval: 86400,
-        path: './providers/airport.yaml',
-        proxy: providerProxy,
-        header: {
-          'User-Agent': ['clash-verge/v2.2.0']
-        },
-        'health-check': {
-          enable: false
-        }
-      }
-    },
+    profile: { 'store-selected': false },
+    proxies: [...neededProxies.values()],
     'proxy-groups': groups,
     listeners,
     rules: ['MATCH,REJECT']
   }
 
   return stringifyYaml(doc)
+}
+
+function isAllowedCoreExecutable(filePath: string): boolean {
+  try {
+    const st = statSync(filePath)
+    if (!st.isFile()) return false
+  } catch {
+    return false
+  }
+  return ALLOWED_CORE_BASENAME_RE.test(basename(filePath))
 }
 
 function executableNames(): string[] {
@@ -269,15 +511,18 @@ function findInPath(names: string[]): string | undefined {
     if (!dir) continue
     for (const name of names) {
       const candidate = join(dir, name)
-      if (existsSync(candidate)) return candidate
+      if (isAllowedCoreExecutable(candidate)) return candidate
     }
   }
   return undefined
 }
 
 export function detectMihomoBinary(manualPath?: string): string | undefined {
+  if (manualPath?.trim()) {
+    const p = manualPath.trim()
+    return isAllowedCoreExecutable(p) ? p : undefined
+  }
   const candidates: string[] = []
-  if (manualPath?.trim()) candidates.push(manualPath.trim())
   const names = executableNames()
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
   if (resourcesPath) {
@@ -288,7 +533,7 @@ export function detectMihomoBinary(manualPath?: string): string | undefined {
     candidates.push('C:\\Program Files\\mihomo\\mihomo.exe')
   }
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate
+    if (isAllowedCoreExecutable(candidate)) return candidate
   }
   return findInPath(names)
 }
@@ -357,7 +602,7 @@ function isTcpPortOpen(port: number, timeoutMs = 300): Promise<boolean> {
 }
 
 function controllerRequest<T>(
-  method: 'GET' | 'PUT',
+  method: 'GET' | 'PUT' | 'DELETE',
   path: string,
   body?: unknown,
   timeoutMs = 15_000
@@ -393,7 +638,7 @@ function controllerRequest<T>(
           const text = Buffer.concat(chunks).toString('utf8')
           const status = res.statusCode ?? 0
           if (status < 200 || status >= 300) {
-            reject(new Error(`Mihomo API ${method} ${path} failed (${status}): ${text.slice(0, 200)}`))
+            reject(new Error(`Mihomo API ${method} ${path} failed (${status}): ${redactSensitiveError(text.slice(0, 200), [secret])}`))
             return
           }
           if (!text.trim()) {
@@ -419,23 +664,55 @@ function isRunning(): boolean {
   return Boolean(runtime.proc && runtime.proc.exitCode === null && !runtime.proc.killed)
 }
 
-function cleanupStalePid(): void {
+function processBelongsToMihomoDir(pid: number, dir: string): Promise<boolean> {
+  if (process.platform === 'win32') {
+    const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; if ($p) { "$($p.Name)|$($p.CommandLine)" }`
+    return new Promise((resolve) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { timeout: 3_000, windowsHide: true },
+        (err, stdout) => {
+          if (err) {
+            resolve(false)
+            return
+          }
+          const line = String(stdout).trim().toLowerCase()
+          resolve(line.includes('mihomo') && line.includes(dir.toLowerCase()))
+        }
+      )
+    })
+  }
+  try {
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8').toLowerCase()
+    return Promise.resolve(cmdline.includes('mihomo') && cmdline.includes(dir.toLowerCase()))
+  } catch {
+    return Promise.resolve(false)
+  }
+}
+
+async function cleanupStalePid(): Promise<void> {
   const pidFile = mihomoPidPath()
   if (!existsSync(pidFile)) return
   try {
     const pid = Number(readFileSync(pidFile, 'ascii').trim())
-    if (Number.isInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 'SIGTERM')
-      } catch {
-        // Process already exited.
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+      const owned = await processBelongsToMihomoDir(pid, mihomoDir())
+      if (owned) {
+        try {
+          process.kill(pid, 'SIGTERM')
+        } catch {
+          // Already gone.
+        }
       }
     }
+  } catch {
+    // Ignore unreadable PID file.
   } finally {
     try {
       unlinkSync(pidFile)
     } catch {
-      // Ignore missing file.
+      // Ignore.
     }
   }
 }
@@ -474,166 +751,233 @@ async function stopProcessUnlocked(): Promise<void> {
   } catch {
     // Ignore.
   }
+  cleanupMihomoDiskArtifacts({ removeProviders: true })
 }
 
-async function replayBindingsUnlocked(settings: StoredMihomoSettings): Promise<void> {
-  if (!isRunning()) return
-  for (const binding of Object.values(settings.bindings)) {
-    if (!binding.nodeName) continue
-    const group = encodeURIComponent(groupNameForSlot(binding.slot))
-    await controllerRequest('PUT', `/proxies/${group}`, { name: binding.nodeName }).catch((err) => {
-      console.warn(`[mihomo] failed to restore ${groupNameForSlot(binding.slot)}`, err)
-    })
-  }
-}
-
-async function fetchNodeNamesUnlocked(): Promise<string[]> {
-  if (!isRunning()) return []
-  const data = await controllerRequest<{ proxies?: Record<string, { all?: string[] }> }>('GET', '/proxies')
-  const sample = data?.proxies?.[groupNameForSlot(1)]
-  const names = Array.isArray(sample?.all)
-    ? sample.all.filter((name): name is string => typeof name === 'string' && name.length > 0 && name !== 'COMPATIBLE')
-    : []
-  runtime.nodeCount = names.length
-  return names
-}
-
-async function startUnlocked(settings: StoredMihomoSettings): Promise<void> {
-  await stopProcessUnlocked()
-  runtime.lastError = undefined
-
-  const corePath = detectMihomoBinary(settings.corePath)
-  if (!corePath) {
-    const err = '未找到 mihomo.exe（请在配置中指定路径，或安装到 resources/bin/mihomo.exe）'
-    runtime.lastError = err
-    throw new Error(err)
-  }
-  const subscriptionUrl = await decryptSubscription(settings)
-  if (!subscriptionUrl) {
-    const err = '尚未设置机场订阅链接'
-    runtime.lastError = err
-    throw new Error(err)
-  }
-
-  const slotCount = slotCountForBindings(settings.bindings)
-  for (let i = 1; i <= slotCount; i += 1) {
-    const port = settings.basePort + i - 1
-    if (await isTcpPortOpen(port, 200)) {
-      const err = `本地端口 127.0.0.1:${port} 已被占用（请更换基准端口或先停止外部代理脚本）`
-      runtime.lastError = err
-      throw new Error(err)
+async function verifyGroupSelectionsUnlocked(
+  expected: ReadonlyMap<number, string>
+): Promise<void> {
+  const data = await controllerRequest<{ proxies?: Record<string, { now?: string }> }>('GET', '/proxies')
+  const map = data?.proxies ?? {}
+  for (const [slot, target] of expected.entries()) {
+    const name = groupNameForSlot(slot)
+    const actual = map[name]?.now
+    if (actual !== target) {
+      throw new Error(`策略组 ${name} 实际指向 "${actual ?? 'unknown'}"，与预期 "${target}" 不一致`)
     }
   }
+}
 
-  const dir = mihomoDir()
-  mkdirSync(join(dir, 'providers'), { recursive: true })
-  const cfgPath = mihomoConfigPath()
-  const controllerPort = await findFreeLoopbackPort()
-  const secret = randomBytes(24).toString('hex')
+async function validateCandidateYaml(corePath: string, dir: string, yamlText: string, secret?: string): Promise<void> {
+  mkdirSync(dir, { recursive: true })
+  const checkPath = join(dir, `config.check.${randomBytes(6).toString('hex')}.yaml`)
+  writeFileSync(checkPath, yamlText, { encoding: 'utf8', mode: 0o600 })
+  try {
+    await execFileText(corePath, ['-t', '-d', dir, '-f', checkPath])
+  } catch (err) {
+    throw new Error(`Mihomo 配置校验失败：${redactSensitiveError(err, [secret])}`)
+  } finally {
+    try {
+      unlinkSync(checkPath)
+    } catch {
+      // Ignore.
+    }
+  }
+}
+
+async function ensurePortsFree(
+  basePort: number,
+  slotCount: number,
+  excludeOwnedRange?: { basePort: number; slotCount: number }
+): Promise<void> {
+  for (let i = 1; i <= slotCount; i += 1) {
+    const port = basePort + i - 1
+    const owned =
+      excludeOwnedRange &&
+      port >= excludeOwnedRange.basePort &&
+      port < excludeOwnedRange.basePort + excludeOwnedRange.slotCount
+    if (owned) continue
+    if (await isTcpPortOpen(port, 200)) {
+      throw new Error(`本地端口 127.0.0.1:${port} 已被占用（请更换基准端口或先停止外部代理脚本）`)
+    }
+  }
+}
+
+function buildYamlForState(
+  settings: StoredMihomoSettings,
+  nodes: readonly MihomoProxyEntry[],
+  controllerPort: number,
+  secret: string,
+  slotCount: number
+): { yamlText: string; expected: Map<number, string> } {
   const physicalIfaces = listPhysicalInterfaces()
   const interfaceName = settings.interfaceName || physicalIfaces[0]
-
+  const expected = expectedGroupTargets(settings.bindings, nodes, slotCount)
   const yamlText = buildMihomoConfigYaml({
-    subscriptionUrl,
+    nodes,
+    bindings: settings.bindings,
     basePort: settings.basePort,
     controllerPort,
     secret,
     slotCount,
-    interfaceName,
-    providerProxy: settings.providerProxy
+    interfaceName
   })
-  writeFileSync(cfgPath, yamlText, { encoding: 'utf8', mode: 0o600 })
-
-  // Validate config before launching so broken YAML fails cleanly.
-  await execFileText(corePath, ['-t', '-d', dir, '-f', cfgPath])
-
-  if (!runtime.coreVersion || runtime.activeCorePath !== corePath) {
-    const ver = await execFileText(corePath, ['-v']).catch(() => ({ stdout: '', stderr: '' }))
-    runtime.coreVersion = ver.stdout.split(/\r?\n/)[0]?.trim() || undefined
-  }
-
-  const proc = spawn(corePath, ['-d', dir, '-f', cfgPath], {
-    windowsHide: true,
-    stdio: ['ignore', 'ignore', 'pipe']
-  })
-  runtime.proc = proc
-  runtime.controllerPort = controllerPort
-  runtime.secret = secret
-  runtime.activeSlots = slotCount
-  runtime.activeBasePort = settings.basePort
-  runtime.activeCorePath = corePath
-  runtime.stderrTail = []
-
-  if (proc.pid) {
-    writeFileSync(mihomoPidPath(), String(proc.pid), { encoding: 'ascii', mode: 0o600 })
-  }
-  proc.stderr?.on('data', (chunk: Buffer) => {
-    const lines = chunk.toString('utf8').split(/\r?\n/).filter(Boolean)
-    runtime.stderrTail.push(...lines)
-    if (runtime.stderrTail.length > 20) {
-      runtime.stderrTail.splice(0, runtime.stderrTail.length - 20)
-    }
-  })
-  proc.once('exit', (code) => {
-    if (runtime.proc === proc) {
-      runtime.proc = undefined
-      runtime.controllerPort = undefined
-      runtime.secret = undefined
-      if (code && code !== 0) {
-        runtime.lastError = `Mihomo 异常退出（code ${code}）：${runtime.stderrTail.slice(-3).join(' | ')}`
-      }
-    }
-  })
-  proc.once('error', (err) => {
-    if (runtime.proc === proc) {
-      runtime.lastError = err.message
-      runtime.proc = undefined
-      runtime.controllerPort = undefined
-      runtime.secret = undefined
-    }
-  })
-
-  // Wait for controller and all listeners to bind.
-  const requiredPorts = [controllerPort, ...Array.from({ length: slotCount }, (_, i) => settings.basePort + i)]
-  let ready = false
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    if (!isRunning()) {
-      const detail = runtime.stderrTail.slice(-5).join(' | ')
-      runtime.lastError = `Mihomo 启动失败${detail ? `：${detail}` : ''}`
-      throw new Error(runtime.lastError)
-    }
-    const checks = await Promise.all(requiredPorts.map((p) => isTcpPortOpen(p, 200)))
-    if (checks.every(Boolean)) {
-      ready = true
-      break
-    }
-    await new Promise((r) => setTimeout(r, 250))
-  }
-  if (!ready) {
-    await stopProcessUnlocked()
-    runtime.lastError = 'Mihomo 启动超时，本地端口未在预期时间内就绪'
-    throw new Error(runtime.lastError)
-  }
-
-  // Wait briefly for initial subscription pull if cache doesn't exist yet.
-  for (let i = 0; i < 12; i += 1) {
-    const names = await fetchNodeNamesUnlocked().catch(() => [])
-    if (names.length > 0) break
-    await new Promise((r) => setTimeout(r, 400))
-  }
-  await replayBindingsUnlocked(settings)
+  return { yamlText, expected }
 }
 
-function buildStatusView(settings: StoredMihomoSettings): MihomoStatusView {
+async function applyInMemoryReloadUnlocked(
+  settings: StoredMihomoSettings,
+  nodes: readonly MihomoProxyEntry[],
+  corePath: string
+): Promise<void> {
+  const slotCount = runtime.activeSlots
+  const { yamlText, expected } = buildYamlForState(
+    settings,
+    nodes,
+    runtime.controllerPort!,
+    runtime.secret!,
+    slotCount
+  )
+  await validateCandidateYaml(corePath, mihomoDir(), yamlText, runtime.secret)
+  await controllerRequest('PUT', '/configs?force=true', { payload: yamlText })
+  await verifyGroupSelectionsUnlocked(expected)
+  runtime.nodeCount = nodes.length
+}
+
+async function startFreshProcessUnlocked(
+  settings: StoredMihomoSettings,
+  nodes: readonly MihomoProxyEntry[]
+): Promise<void> {
+  const corePath = detectMihomoBinary(settings.corePath)
+  if (!corePath) {
+    throw new Error('未找到有效的 mihomo 可执行文件（请在配置中指定路径，或安装到 resources/bin/mihomo.exe）')
+  }
+  const slotCount = slotCountForBindings(settings.bindings)
+  const ownedRange = isRunning()
+    ? { basePort: runtime.activeBasePort, slotCount: runtime.activeSlots }
+    : undefined
+  // Validate ports and candidate YAML BEFORE stopping any running instance.
+  await ensurePortsFree(settings.basePort, slotCount, ownedRange)
+
+  const dir = mihomoDir()
+  cleanupMihomoDiskArtifacts({ removeProviders: true })
+  mkdirSync(dir, { recursive: true })
+  const controllerPort = await findFreeLoopbackPort()
+  const secret = randomBytes(24).toString('hex')
+  const { yamlText, expected } = buildYamlForState(settings, nodes, controllerPort, secret, slotCount)
+
+  await validateCandidateYaml(corePath, dir, yamlText, secret)
+
+  await stopProcessUnlocked()
+
+  const cfgPath = join(dir, `config.${randomBytes(6).toString('hex')}.yaml`)
+  writeFileSync(cfgPath, yamlText, { encoding: 'utf8', mode: 0o600 })
+
+  try {
+    if (!runtime.coreVersion || runtime.activeCorePath !== corePath) {
+      const ver = await execFileText(corePath, ['-v']).catch(() => ({ stdout: '', stderr: '' }))
+      runtime.coreVersion = ver.stdout.split(/\r?\n/)[0]?.trim() || undefined
+    }
+
+    const proc = spawn(corePath, ['-d', dir, '-f', cfgPath], {
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'pipe']
+    })
+    runtime.proc = proc
+    runtime.controllerPort = controllerPort
+    runtime.secret = secret
+    runtime.activeSlots = slotCount
+    runtime.activeBasePort = settings.basePort
+    runtime.activeCorePath = corePath
+    runtime.nodeCount = nodes.length
+    runtime.stderrTail = []
+
+    if (proc.pid) {
+      writeFileSync(mihomoPidPath(), String(proc.pid), { encoding: 'ascii', mode: 0o600 })
+    }
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      const lines = redactSensitiveError(chunk.toString('utf8'), [secret]).split(/\r?\n/).filter(Boolean)
+      runtime.stderrTail.push(...lines)
+      if (runtime.stderrTail.length > 20) {
+        runtime.stderrTail.splice(0, runtime.stderrTail.length - 20)
+      }
+    })
+    proc.once('exit', (code) => {
+      if (runtime.proc === proc) {
+        runtime.proc = undefined
+        runtime.controllerPort = undefined
+        runtime.secret = undefined
+        if (code && code !== 0) {
+          runtime.lastError = `Mihomo 异常退出（code ${code}）：${runtime.stderrTail.slice(-3).join(' | ')}`
+        }
+      }
+    })
+    proc.once('error', (err) => {
+      if (runtime.proc === proc) {
+        runtime.lastError = redactSensitiveError(err, [secret])
+        runtime.proc = undefined
+        runtime.controllerPort = undefined
+        runtime.secret = undefined
+      }
+    })
+
+    const requiredPorts = [controllerPort, ...Array.from({ length: slotCount }, (_, i) => settings.basePort + i)]
+    let ready = false
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      if (!isRunning()) {
+        const detail = runtime.stderrTail.slice(-5).join(' | ')
+        throw new Error(`Mihomo 启动失败${detail ? `：${detail}` : ''}`)
+      }
+      const checks = await Promise.all(requiredPorts.map((p) => isTcpPortOpen(p, 200)))
+      if (checks.every(Boolean)) {
+        ready = true
+        break
+      }
+      await new Promise((r) => setTimeout(r, 250))
+    }
+    if (!ready) {
+      await stopProcessUnlocked()
+      throw new Error('Mihomo 启动超时，本地端口未在预期时间内就绪')
+    }
+
+    await verifyGroupSelectionsUnlocked(expected)
+    runtime.lastError = undefined
+  } finally {
+    // Always remove the temp startup config (Mihomo keeps config in memory).
+    try {
+      unlinkSync(cfgPath)
+    } catch {
+      // Ignore.
+    }
+  }
+}
+
+function buildStatusView(settings: StoredMihomoSettings, nodes?: readonly MihomoProxyEntry[]): MihomoStatusView {
   const corePath = detectMihomoBinary(settings.corePath)
   const availableInterfaces = listPhysicalInterfaces()
+  const knownNodes = nodes ?? runtime.cachedNodes ?? []
+  const nodeSet = new Set(knownNodes.map((n) => n.name))
+  const missingAccounts: string[] = []
+
   const bindings: MihomoBindingView[] = Object.entries(settings.bindings)
-    .map(([accountId, entry]) => ({
-      accountId,
-      slot: entry.slot,
-      port: settings.basePort + entry.slot - 1,
-      ...(entry.nodeName ? { nodeName: entry.nodeName } : {})
-    }))
+    .map(([accountId, entry]) => {
+      let status: MihomoBindingView['status'] = 'unbound'
+      if (entry.nodeName) {
+        if (knownNodes.length > 0 && nodeSet.has(entry.nodeName)) {
+          status = 'active'
+        } else if (knownNodes.length === 0 || !nodeSet.has(entry.nodeName)) {
+          status = 'missing'
+          missingAccounts.push(accountId)
+        }
+      }
+      return {
+        accountId,
+        slot: entry.slot,
+        port: settings.basePort + entry.slot - 1,
+        ...(entry.nodeName ? { nodeName: entry.nodeName } : {}),
+        status
+      }
+    })
     .sort((a, b) => a.slot - b.slot)
 
   return {
@@ -644,28 +988,55 @@ function buildStatusView(settings: StoredMihomoSettings): MihomoStatusView {
     ...(runtime.coreVersion ? { coreVersion: runtime.coreVersion } : {}),
     basePort: settings.basePort,
     ...(isRunning() && runtime.controllerPort ? { controllerPort: runtime.controllerPort } : {}),
-    ...(settings.interfaceName || availableInterfaces[0]
-      ? { interfaceName: settings.interfaceName || availableInterfaces[0] }
-      : {}),
+    ...(settings.interfaceName ? { interfaceName: settings.interfaceName } : {}),
+    ...(availableInterfaces[0] ? { detectedInterfaceName: availableInterfaces[0] } : {}),
     availableInterfaces,
     providerProxy: settings.providerProxy,
     hasSubscription: Boolean(settings.subscriptionEnc),
-    nodeCount: runtime.nodeCount,
+    nodeCount: runtime.nodeCount || knownNodes.length,
     bindings,
+    missingAccounts,
     ...(runtime.lastError ? { lastError: runtime.lastError } : {})
   }
 }
 
+function buildNodeItems(nodes: readonly MihomoProxyEntry[], settings: StoredMihomoSettings): MihomoNodeItem[] {
+  const ownersByNode = new Map<string, string[]>()
+  for (const [accountId, binding] of Object.entries(settings.bindings)) {
+    if (!binding.nodeName) continue
+    const list = ownersByNode.get(binding.nodeName) ?? []
+    list.push(accountId)
+    ownersByNode.set(binding.nodeName, list)
+  }
+  return nodes.map((n) => {
+    const assignedAccountIds = ownersByNode.get(n.name)
+    return assignedAccountIds ? { name: n.name, assignedAccountIds } : { name: n.name }
+  })
+}
+
 export async function getMihomoStatus(): Promise<MihomoStatusView> {
-  return buildStatusView(readSettings())
+  return withMihomoLock(async () => {
+    const settings = readSettings()
+    const nodes = await readNodesUnlocked().catch(() => [])
+    return buildStatusView(settings, nodes)
+  })
 }
 
 export async function startMihomoIfEnabled(): Promise<void> {
   await withMihomoLock(async () => {
-    cleanupStalePid()
+    cleanupMihomoDiskArtifacts({ removeProviders: true })
+    await cleanupStalePid()
     const settings = readSettings()
     if (!settings.enabled || !settings.subscriptionEnc) return
-    await startUnlocked(settings)
+    let nodes = await readNodesUnlocked().catch(() => [])
+    if (nodes.length === 0) {
+      const subUrl = await decryptSubscription(settings)
+      if (subUrl) {
+        nodes = await fetchSubscriptionNodes(subUrl, settings.providerProxy)
+        await writeNodesUnlocked(nodes)
+      }
+    }
+    await startFreshProcessUnlocked(settings, nodes)
   })
 }
 
@@ -678,81 +1049,128 @@ export async function stopMihomo(): Promise<void> {
 export async function saveMihomoConfig(input: MihomoConfigInput): Promise<MihomoStatusView> {
   return withMihomoLock(async () => {
     const prev = readSettings()
+    const prevNodes = await readNodesUnlocked().catch(() => [])
+    const nextBasePort = input.basePort !== undefined ? validateBasePort(input.basePort) : prev.basePort
+    const nextProviderProxy =
+      input.providerProxy !== undefined
+        ? validateProviderProxy(input.providerProxy)
+        : prev.providerProxy
+    const nextCorePath = input.corePath !== undefined ? input.corePath.trim() || undefined : prev.corePath
+    const nextInterfaceName =
+      input.interfaceName !== undefined ? input.interfaceName.trim() || undefined : prev.interfaceName
+    const nextEnabled = typeof input.enabled === 'boolean' ? input.enabled : prev.enabled
+
+    // Reject basePort changes while accounts are bound so no account can ever shift onto another slot's port.
+    if (nextBasePort !== prev.basePort && Object.keys(prev.bindings).length > 0) {
+      throw new Error('已有账号绑定托管端口，请先解除绑定再修改基准端口')
+    }
+
+    if (nextCorePath && !detectMihomoBinary(nextCorePath)) {
+      throw new Error('指定的 Mihomo 路径无效（必须是存在的 mihomo 可执行文件）')
+    }
+
     const next: StoredMihomoSettings = {
       ...prev,
-      enabled: typeof input.enabled === 'boolean' ? input.enabled : prev.enabled,
-      basePort: input.basePort !== undefined ? validateBasePort(input.basePort) : prev.basePort,
-      providerProxy:
-        input.providerProxy !== undefined
-          ? input.providerProxy.trim() || DEFAULT_MIHOMO_PROVIDER_PROXY
-          : prev.providerProxy
+      enabled: nextEnabled,
+      basePort: nextBasePort,
+      providerProxy: nextProviderProxy,
+      ...(nextCorePath ? { corePath: nextCorePath } : {}),
+      ...(nextInterfaceName ? { interfaceName: nextInterfaceName } : {})
     }
-    if (input.corePath !== undefined) {
-      next.corePath = input.corePath.trim() || undefined
+    if (nextCorePath === undefined) delete next.corePath
+    if (nextInterfaceName === undefined) delete next.interfaceName
+
+    const clearingSub = Boolean(input.clearSubscription)
+    const changingSub = !clearingSub && typeof input.subscriptionUrl === 'string' && Boolean(input.subscriptionUrl.trim())
+    let newSubUrl: string | undefined
+
+    if (clearingSub) {
+      delete next.subscriptionEnc
+    } else if (changingSub) {
+      newSubUrl = validateSubscriptionUrl(input.subscriptionUrl!)
+      next.subscriptionEnc = await encryptSubscription(newSubUrl)
     }
-    if (input.interfaceName !== undefined) {
-      next.interfaceName = input.interfaceName.trim() || undefined
-    }
-    if (input.clearSubscription) {
-      next.subscriptionEnc = undefined
-    } else if (typeof input.subscriptionUrl === 'string' && input.subscriptionUrl.trim()) {
-      next.subscriptionEnc = await encryptSubscription(input.subscriptionUrl)
-    }
-    writeSettings(next)
 
     if (!next.enabled) {
-      runtime.lastError = undefined
       await stopProcessUnlocked()
-      return buildStatusView(next)
+      cleanupMihomoDiskArtifacts({ removeProviders: true, removeCacheDb: clearingSub })
+      if (clearingSub) clearNodesUnlocked()
+      writeSettings(next)
+      runtime.lastError = undefined
+      return buildStatusView(next, clearingSub ? [] : prevNodes)
     }
 
-    await startUnlocked(next)
-    return buildStatusView(next)
+    // Validate core binary and fetch candidate subscription BEFORE stopping any running instance.
+    const corePath = detectMihomoBinary(next.corePath)
+    if (!corePath) {
+      throw new Error('未找到有效的 mihomo 可执行文件（请在配置中指定路径，或安装到 resources/bin/mihomo.exe）')
+    }
+
+    const effectiveSubUrl = newSubUrl ?? (await decryptSubscription(next))
+    if (!effectiveSubUrl) {
+      throw new Error('尚未设置机场订阅链接')
+    }
+
+    let candidateNodes = prevNodes
+    const mustFetch = Boolean(newSubUrl) || prevNodes.length === 0
+    if (mustFetch) {
+      candidateNodes = await fetchSubscriptionNodes(effectiveSubUrl, next.providerProxy)
+    }
+
+    const canReuseProcess =
+      isRunning() &&
+      runtime.activeBasePort === next.basePort &&
+      runtime.activeCorePath === corePath &&
+      prev.interfaceName === next.interfaceName
+
+    if (canReuseProcess) {
+      await applyInMemoryReloadUnlocked(next, candidateNodes, corePath)
+    } else {
+      try {
+        await startFreshProcessUnlocked(next, candidateNodes)
+      } catch (err) {
+        runtime.lastError = redactSensitiveError(err, [newSubUrl, effectiveSubUrl, runtime.secret])
+        throw new Error(runtime.lastError)
+      }
+    }
+
+    if (mustFetch) {
+      await writeNodesUnlocked(candidateNodes)
+      cleanupMihomoDiskArtifacts({ removeProviders: true, removeCacheDb: Boolean(newSubUrl) })
+    }
+    writeSettings(next)
+    return buildStatusView(next, candidateNodes)
   })
 }
 
 export async function listMihomoNodes(): Promise<MihomoNodeItem[]> {
   return withMihomoLock(async () => {
     const settings = readSettings()
-    const names = await fetchNodeNamesUnlocked()
-    const ownersByNode = new Map<string, string[]>()
-    for (const [accountId, binding] of Object.entries(settings.bindings)) {
-      if (!binding.nodeName) continue
-      const list = ownersByNode.get(binding.nodeName) ?? []
-      list.push(accountId)
-      ownersByNode.set(binding.nodeName, list)
-    }
-    return names.map((name) => {
-      const assignedAccountIds = ownersByNode.get(name)
-      return assignedAccountIds ? { name, assignedAccountIds } : { name }
-    })
+    const nodes = await readNodesUnlocked().catch(() => [])
+    return buildNodeItems(nodes, settings)
   })
 }
 
 export async function refreshMihomoSubscription(): Promise<{ status: MihomoStatusView; nodes: MihomoNodeItem[] }> {
   return withMihomoLock(async () => {
     const settings = readSettings()
-    if (!isRunning()) {
-      if (!settings.enabled) throw new Error('Mihomo 托管尚未启用')
-      await startUnlocked(settings)
+    if (!settings.enabled) throw new Error('Mihomo 托管尚未启用')
+    const subUrl = await decryptSubscription(settings)
+    if (!subUrl) throw new Error('尚未设置机场订阅链接')
+
+    const freshNodes = await fetchSubscriptionNodes(subUrl, settings.providerProxy)
+    const corePath = detectMihomoBinary(settings.corePath)
+    if (!corePath) throw new Error('未找到有效的 mihomo 可执行文件')
+
+    if (isRunning()) {
+      await applyInMemoryReloadUnlocked(settings, freshNodes, corePath)
     } else {
-      await controllerRequest('PUT', '/providers/proxies/airport', undefined, 25_000)
-      await replayBindingsUnlocked(settings)
+      await startFreshProcessUnlocked(settings, freshNodes)
     }
-    const names = await fetchNodeNamesUnlocked()
-    const ownersByNode = new Map<string, string[]>()
-    for (const [accountId, binding] of Object.entries(settings.bindings)) {
-      if (!binding.nodeName) continue
-      const list = ownersByNode.get(binding.nodeName) ?? []
-      list.push(accountId)
-      ownersByNode.set(binding.nodeName, list)
-    }
+    await writeNodesUnlocked(freshNodes)
     return {
-      status: buildStatusView(settings),
-      nodes: names.map((name) => {
-        const assignedAccountIds = ownersByNode.get(name)
-        return assignedAccountIds ? { name, assignedAccountIds } : { name }
-      })
+      status: buildStatusView(settings, freshNodes),
+      nodes: buildNodeItems(freshNodes, settings)
     }
   })
 }
@@ -769,33 +1187,72 @@ export async function selectMihomoNodeForAccount(
     if (!settings.enabled) {
       throw new Error('请先在「设置 → 代理池」启用 Mihomo 订阅托管')
     }
-    if (isRunning()) {
-      const available = await fetchNodeNamesUnlocked()
-      if (available.length > 0 && !available.includes(cleanNode)) {
-        throw new Error(`未在当前订阅中找到节点：${cleanNode}`)
-      }
+    const corePath = detectMihomoBinary(settings.corePath)
+    if (!corePath) {
+      throw new Error('未找到有效的 mihomo 可执行文件')
     }
-    const prevBinding = settings.bindings[accountId]
+    const nodes = await readNodesUnlocked()
+    if (!nodes.some((n) => n.name === cleanNode)) {
+      throw new Error(`未在当前订阅中找到节点：${cleanNode}`)
+    }
+
+    const prevSettingsSnapshot: StoredMihomoSettings = {
+      ...settings,
+      bindings: { ...settings.bindings }
+    }
     const slot = allocateSlotForAccount(settings.bindings, accountId)
     const needRestart = !isRunning() || slot > runtime.activeSlots || settings.basePort !== runtime.activeBasePort
-    settings.bindings[accountId] = { slot, nodeName: cleanNode }
-
-    if (needRestart) {
-      await startUnlocked(settings)
-      const available = await fetchNodeNamesUnlocked()
-      if (available.length > 0 && !available.includes(cleanNode)) {
-        if (prevBinding) settings.bindings[accountId] = prevBinding
-        else delete settings.bindings[accountId]
-        throw new Error(`未在当前订阅中找到节点：${cleanNode}`)
+    const nextSettings: StoredMihomoSettings = {
+      ...settings,
+      bindings: {
+        ...settings.bindings,
+        [accountId]: { slot, nodeName: cleanNode }
       }
     }
-    writeSettings(settings)
-    const group = encodeURIComponent(groupNameForSlot(slot))
-    await controllerRequest('PUT', `/proxies/${group}`, { name: cleanNode })
 
-    const port = settings.basePort + slot - 1
-    await applyAccountProxy(accountId, { mode: 'socks5', host: '127.0.0.1', port })
-    return { status: buildStatusView(settings), port }
+    if (needRestart) {
+      await startFreshProcessUnlocked(nextSettings, nodes)
+    } else {
+      await applyInMemoryReloadUnlocked(nextSettings, nodes, corePath)
+    }
+
+    const port = nextSettings.basePort + slot - 1
+    try {
+      await applyAccountProxy(accountId, { mode: 'socks5', host: '127.0.0.1', port })
+    } catch (err) {
+      // Roll back Mihomo selector and persisted binding so controller and disk stay consistent.
+      if (isRunning()) {
+        await applyInMemoryReloadUnlocked(prevSettingsSnapshot, nodes, corePath).catch((rbErr) => {
+          runtime.lastError = `回滚节点失败：${redactSensitiveError(rbErr, [runtime.secret])}`
+        })
+      }
+      writeSettings(prevSettingsSnapshot)
+      throw err
+    }
+
+    writeSettings(nextSettings)
+    return { status: buildStatusView(nextSettings, nodes), port }
+  })
+}
+
+/** Release an account's managed binding (when switching to direct/manual/pool or deleting account). */
+export async function releaseMihomoBinding(accountId: string): Promise<void> {
+  await withMihomoLock(async () => {
+    const settings = readSettings()
+    if (!(accountId in settings.bindings)) return
+    const nextBindings = { ...settings.bindings }
+    delete nextBindings[accountId]
+    const next: StoredMihomoSettings = { ...settings, bindings: nextBindings }
+    writeSettings(next)
+    if (isRunning()) {
+      const nodes = await readNodesUnlocked().catch(() => [])
+      const corePath = detectMihomoBinary(next.corePath)
+      if (corePath) {
+        await applyInMemoryReloadUnlocked(next, nodes, corePath).catch((err) => {
+          runtime.lastError = redactSensitiveError(err, [runtime.secret])
+        })
+      }
+    }
   })
 }
 

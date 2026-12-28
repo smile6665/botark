@@ -353,6 +353,12 @@ async function closePartitionConnections(ses: Electron.Session): Promise<void> {
   }
 }
 
+/** Force-close keep-alive sockets for an account partition (e.g. node swap on the same port). */
+export async function closeAccountPartitionConnections(accountId: string): Promise<void> {
+  const ses = electronSession.fromPartition(partitionForAccount(accountId))
+  await closePartitionConnections(ses)
+}
+
 interface PartitionProxyState {
   lock: ReturnType<typeof createMutex>
   applied?: string | null

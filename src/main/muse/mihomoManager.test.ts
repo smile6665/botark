@@ -14,9 +14,14 @@ import {
   allocateSlotForAccount,
   buildMihomoConfigYaml,
   DEFAULT_MIHOMO_EXCLUDE_FILTER,
+  expectedGroupTargets,
   listPhysicalInterfaces,
+  MAX_MIHOMO_SLOTS,
+  parseSubscriptionProxiesYaml,
+  redactSensitiveError,
   slotCountForBindings,
   validateBasePort,
+  validateProviderProxy,
   validateSubscriptionUrl
 } from './mihomoManager'
 
@@ -44,9 +49,16 @@ describe('mihomoManager pure helpers', () => {
     expect(result).toEqual(['WLAN 2', 'Ethernet'])
   })
 
-  it('builds a loopback-only fail-closed Mihomo YAML config', () => {
+  it('builds a loopback-only fail-closed YAML without subscription URL or provider cache', () => {
     const yamlText = buildMihomoConfigYaml({
-      subscriptionUrl: 'https://example.com/sub?token=abc',
+      nodes: [
+        { name: 'US-1', type: 'http', server: '127.0.0.1', port: 40001 },
+        { name: 'SG-1', type: 'http', server: '127.0.0.1', port: 40002 }
+      ],
+      bindings: {
+        accA: { slot: 1, nodeName: 'US-1' },
+        accB: { slot: 2, nodeName: 'MISSING-NODE' }
+      },
       basePort: 18101,
       controllerPort: 45123,
       secret: 'secret-token-123',
@@ -61,18 +73,20 @@ describe('mihomoManager pure helpers', () => {
     expect(doc['interface-name']).toBe('WLAN 2')
     expect(doc['external-controller']).toBe('127.0.0.1:45123')
     expect(doc['secret']).toBe('secret-token-123')
-    expect((doc['profile'] as Record<string, unknown>)['store-selected']).toBe(true)
+    expect(doc['proxy-providers']).toBeUndefined()
+    expect((doc['profile'] as Record<string, unknown>)['store-selected']).toBe(false)
 
-    const airport = (doc['proxy-providers'] as Record<string, Record<string, unknown>>)['airport']!
-    expect(airport['url']).toBe('https://example.com/sub?token=abc')
-    expect(airport['proxy']).toBe('DIRECT')
+    // Only bound existing proxies are embedded.
+    const proxies = doc['proxies'] as Array<Record<string, unknown>>
+    expect(proxies.map((p) => p['name'])).toEqual(['US-1'])
 
+    // Each selector strictly contains ONLY its bound node or REJECT.
     const groups = doc['proxy-groups'] as Array<Record<string, unknown>>
     expect(groups).toHaveLength(4)
-    expect(groups[0]?.['name']).toBe('MUSE-1')
-    expect(groups[3]?.['name']).toBe('MUSE-4')
-    expect(groups[0]?.['type']).toBe('select')
-    expect(groups[0]?.['exclude-filter']).toContain('剩余流量')
+    expect(groups[0]?.['proxies']).toEqual(['US-1'])
+    expect(groups[1]?.['proxies']).toEqual(['REJECT'])
+    expect(groups[2]?.['proxies']).toEqual(['REJECT'])
+    expect(groups[3]?.['proxies']).toEqual(['REJECT'])
 
     const listeners = doc['listeners'] as Array<Record<string, unknown>>
     expect(listeners.map((l) => [l['listen'], l['port'], l['proxy']])).toEqual([
@@ -85,7 +99,27 @@ describe('mihomoManager pure helpers', () => {
     expect(doc['rules']).toEqual(['MATCH,REJECT'])
   })
 
-  it('allocates stable deterministic slots and reuses freed gaps', () => {
+  it('parses subscription YAML, filters pseudo nodes, and computes strict targets', () => {
+    const raw = `
+proxies:
+  - { name: '剩余流量：100 GB', type: http, server: 1.1.1.1, port: 80 }
+  - { name: '套餐到期：永久', type: http, server: 1.1.1.1, port: 80 }
+  - { name: 'COMPATIBLE', type: http, server: 1.1.1.1, port: 80 }
+  - { name: 'US-1', type: http, server: 127.0.0.1, port: 40001 }
+  - { name: 'US-1', type: http, server: 127.0.0.1, port: 40002 }
+`
+    const nodes = parseSubscriptionProxiesYaml(raw)
+    expect(nodes.map((n) => n.name)).toEqual(['US-1'])
+    const expected = expectedGroupTargets(
+      { a: { slot: 1, nodeName: 'US-1' }, b: { slot: 2, nodeName: 'GONE' } },
+      nodes,
+      2
+    )
+    expect(expected.get(1)).toBe('US-1')
+    expect(expected.get(2)).toBe('REJECT')
+  })
+
+  it('allocates deterministic slots, reuses gaps, and enforces MAX_MIHOMO_SLOTS', () => {
     const bindings = {
       acc1: { slot: 1, nodeName: 'US-1' },
       acc3: { slot: 3, nodeName: 'SG-1' }
@@ -94,14 +128,28 @@ describe('mihomoManager pure helpers', () => {
     expect(allocateSlotForAccount(bindings, 'acc2')).toBe(2)
     expect(slotCountForBindings(bindings)).toBe(4)
     expect(slotCountForBindings({ acc5: { slot: 6 } })).toBe(6)
+
+    const full: Record<string, { slot: number }> = {}
+    for (let i = 1; i <= MAX_MIHOMO_SLOTS; i += 1) full[`a${i}`] = { slot: i }
+    expect(() => allocateSlotForAccount(full, 'overflow')).toThrow(/已满/)
   })
 
-  it('validates subscription URL and base port strictly', () => {
+  it('validates subscription URL, base port, provider proxy, and redacts secrets', () => {
     expect(validateSubscriptionUrl('https://sub.example.com/api')).toBe('https://sub.example.com/api')
     expect(() => validateSubscriptionUrl('file:///etc/passwd')).toThrow()
     expect(() => validateSubscriptionUrl('not-a-url')).toThrow()
     expect(validateBasePort(18101)).toBe(18101)
     expect(() => validateBasePort(80)).toThrow()
     expect(() => validateBasePort(65500)).toThrow()
+    expect(validateProviderProxy('DIRECT')).toBe('DIRECT')
+    expect(validateProviderProxy('socks5://127.0.0.1:1080')).toBe('socks5://127.0.0.1:1080')
+    expect(() => validateProviderProxy('file:///bad')).toThrow()
+
+    const scrubbed = redactSensitiveError(
+      'fetch failed: https://sub.example.com/api?token=supersecret123 secret=abc999',
+      ['abc999']
+    )
+    expect(scrubbed).not.toContain('supersecret123')
+    expect(scrubbed).not.toContain('abc999')
   })
 })

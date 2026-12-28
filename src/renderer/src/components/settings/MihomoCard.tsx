@@ -55,6 +55,7 @@ export function MihomoCard({ credentialRevision, botsByAccountId, activity, onPr
       const next = await muse.mihomoStatus()
       setStatus(next)
       setBasePort(String(next.basePort))
+      // Keep explicit choice separate from auto-detected NIC so saving never accidentally pins auto mode.
       setInterfaceName(next.interfaceName || '__auto__')
       setProviderProxy(next.providerProxy || 'DIRECT')
       if (next.running && muse.mihomoListNodes) {
@@ -140,7 +141,17 @@ export function MihomoCard({ credentialRevision, botsByAccountId, activity, onPr
       const res = await muse.mihomoRefreshSub()
       setStatus(res.status)
       setNodes(res.nodes)
-      setHint(desktopCopy('订阅已刷新，共 {0} 个节点', 'Subscription refreshed ({0} nodes)', [res.nodes.length]))
+      if (res.status.missingAccounts.length > 0) {
+        setHint(
+          desktopCopy(
+            '订阅已刷新（{0} 个节点），但 {1} 个账号的原节点已失效并阻断（REJECT），请重新选择节点',
+            'Subscription refreshed ({0} nodes); {1} account(s) lost their node and are blocked (REJECT). Re-select nodes.',
+            [res.nodes.length, res.status.missingAccounts.length]
+          )
+        )
+      } else {
+        setHint(desktopCopy('订阅已刷新，共 {0} 个节点', 'Subscription refreshed ({0} nodes)', [res.nodes.length]))
+      }
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -196,7 +207,12 @@ export function MihomoCard({ credentialRevision, botsByAccountId, activity, onPr
   }
 
   const ifaceOptions = [
-    { value: '__auto__', label: desktopCopy('自动探测物理网卡', 'Auto-detect physical NIC') },
+    {
+      value: '__auto__',
+      label: status?.detectedInterfaceName
+        ? desktopCopy('自动探测（当前：{0}）', 'Auto-detect (current: {0})', [status.detectedInterfaceName])
+        : desktopCopy('自动探测物理网卡', 'Auto-detect physical NIC')
+    },
     ...(status?.availableInterfaces ?? []).map((name) => ({ value: name, label: name }))
   ]
 
@@ -361,6 +377,12 @@ export function MihomoCard({ credentialRevision, botsByAccountId, activity, onPr
                     {binding && (
                       <span className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary">
                         :{binding.port}
+                      </span>
+                    )}
+                    {binding?.status === 'missing' && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-status-error/10 px-2 py-0.5 text-[11px] font-medium text-status-error">
+                        <AlertTriangle className="size-3" />
+                        {desktopCopy('节点已失效（已阻断）', 'Node missing (blocked)')}
                       </span>
                     )}
                   </div>

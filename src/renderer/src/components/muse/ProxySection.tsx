@@ -421,6 +421,11 @@ function AccountProxySection({ accountId }: { accountId: string }) {
           <div className="flex flex-col gap-1 text-[12px]">
             <span className="font-medium text-ink">
               {desktopCopy('机场节点（Mihomo）', 'Airport node (Mihomo)')}
+              {activeBinding?.status === 'missing' && (
+                <span className="ml-1.5 text-[11px] font-normal text-status-error">
+                  {desktopCopy('· 原节点已失效（已阻断）', '· Node missing (blocked)')}
+                </span>
+              )}
             </span>
             <Select
               size="sm"
