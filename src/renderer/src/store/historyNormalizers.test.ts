@@ -203,3 +203,63 @@ describe('mergeHydratedMessages ordering and fallback matching', () => {
     expect(merged.map((m) => m.id)).toEqual(['remote_1', 'remote_2', 'live_1'])
   })
 })
+
+describe('Gemini Web refresh and live reply identity', () => {
+  const msg = (id: string, text: string, createdAt: number, role: 'bot' | 'user' = 'bot'): ChatMessage =>
+    ({ id, text, createdAt, role, botId: 'b', accountId: 'a', ...(role === 'user' ? { delivery: 'sent' as const } : {}) })
+  const q1 = msg('msg_1', 'one', 1000, 'user')
+  const a1 = msg('geminiweb_rc_1', 'first', 3000)
+  const q2 = msg('msg_2', 'two', 35000, 'user')
+  const a2 = msg('geminiweb_rc_2', 'second', 39000)
+  const history = [msg('r_1', 'one', 65000, 'user'), msg('rc_1', 'first', 65000),
+    msg('r_2', 'two', 65000, 'user'), msg('rc_2', 'second', 65000)]
+  const refresh = (local: ChatMessage[], rows = history, before = local) =>
+    mergeHydratedMessages(local, rows, before, { geminiWeb: true })
+
+  it('keeps a just-sent second answer at the end on repeated polls with synthetic times', () => {
+    let state = [...history.slice(0, 2), q2, a2]
+    for (const offset of [0, 30000, 60000]) {
+      state = refresh(state, history.map(m => ({ ...m, createdAt: m.createdAt + offset })))
+      expect(state.map(m => m.id)).toEqual(['r_1', a1.id, 'r_2', a2.id])
+    }
+  })
+
+  it('repairs both spellings in a pre-existing duplicate cache in one pass', () => {
+    const result = refresh([a1, a2, ...history], history.map(m => ({ ...m, createdAt: 96000 })))
+    expect(result.map(m => m.id)).toEqual(['r_1', a1.id, 'r_2', a2.id])
+  })
+
+  it('preserves question/answer order when only the answers have timestamps', () => {
+    const rows = [history[0]!, { ...history[1]!, createdAt: 3000 }, history[2]!, { ...history[3]!, createdAt: 39000 }]
+    expect(refresh([], rows).map(m => m.text)).toEqual(['one', 'first', 'two', 'second'])
+  })
+
+  it('retains a newer live turn behind a stale poll, even with identical text', () => {
+    const prior = [history[0]!, a1]
+    const result = refresh([...prior, { ...q2, text: 'one' }, { ...a2, text: 'first' }], history.slice(0, 2), prior)
+    expect(result.map(m => m.id)).toEqual(['r_1', a1.id, q2.id, a2.id])
+  })
+
+  it('matches long-delayed user echoes by the adjacent candidate and keeps distinct repeated prompts', () => {
+    const rows = history.map(m => ({ ...m, text: m.role === 'user' ? 'one' : 'first', createdAt: 300000 }))
+    expect(refresh([q1, a1, { ...q2, text: 'one' }, { ...a2, text: 'first' }], rows).map(m => m.id))
+      .toEqual(['r_1', a1.id, 'r_2', a2.id])
+  })
+
+  it('preserves a live update during a request and leaves other platforms untouched', () => {
+    const longer = { ...a2, text: 'second in progress' }
+    const result = refresh([q1, a1, q2, longer], history, [q1, a1, q2])
+    expect(result.map(m => m.text)).toEqual(['one', 'first', 'two', longer.text])
+    expect(mergeHydratedMessages([], history).map(m => m.id)).toEqual(['r_1', 'rc_1', 'r_2', 'rc_2'])
+  })
+
+  it('keeps different candidate IDs separate even for identical live and historical answers', () => {
+    const result = refresh([q2, { ...a2, text: 'first' }], history.slice(0, 2), [])
+    expect(result.map(m => m.id)).toEqual(['r_1', a1.id, q2.id, a2.id])
+  })
+
+  it('keeps a local answer while the matching remote question is still pending', () => {
+    const result = refresh([q1, a1, q2, { ...a2, createdAt: 64500 }], history.slice(0, 3))
+    expect(result.map(m => m.id)).toEqual(['r_1', a1.id, 'r_2', a2.id])
+  })
+})

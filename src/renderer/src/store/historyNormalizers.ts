@@ -570,7 +570,13 @@ export function mergeReplyDelta(prev: ChatMessage, delta: ReplyDelta, finalized:
   return { ...prev, text, widgets, tools, media, richWidgets }
 }
 
+// Live Gemini replies use geminiweb_rc_*. Keep raw RPC cursors unchanged outside the UI.
+function geminiReplyIdentity(m: ChatMessage): ChatMessage {
+  return m.role === 'bot' && /^rc_(?!pending$)\S+$/.test(m.id) ? { ...m, id: `geminiweb_${m.id}` } : m
+}
+
 export interface HydratedMergeOptions {
+  geminiWeb?: boolean
   /** Keep one copy of turn media when history attributes it to a different bubble than the live stream (#173). */
   turnMediaDedup?: boolean
 }
@@ -637,13 +643,17 @@ export function mergeHydratedMessages(
   const existingById = new Map<string, ChatMessage>()
   for (const m of existing) {
     if (m.accountId !== accountId || (agentId && m.agentId && m.agentId !== agentId)) continue
-    const normalized = m.id.startsWith('dot_dot_') ? { ...m, id: m.id.replace(/^dot_dot_/, 'dot_') } : m
+    const normalized = options?.geminiWeb ? geminiReplyIdentity(m)
+      : m.id.startsWith('dot_dot_') ? { ...m, id: m.id.replace(/^dot_dot_/, 'dot_') } : m
     if (baseline && !baseline.has(m)) liveIds.add(normalized.id)
     normalizedExisting.push(normalized)
     existingById.set(normalized.id, normalized)
   }
   const hydratedById = new Map<string, ChatMessage>()
-  for (const m of hydrated) hydratedById.set(m.id, m)
+  for (const row of hydrated) {
+    const m = options?.geminiWeb ? geminiReplyIdentity(row) : row
+    hydratedById.set(m.id, m)
+  }
   const fallbackRows = new Map<string, Map<string, ChatMessage[]>>()
   const findFallbackRows = (message: ChatMessage): ChatMessage[] | undefined =>
     fallbackRows.get(message.role)?.get(message.text.trim())
@@ -687,10 +697,24 @@ export function mergeHydratedMessages(
     if (localMsg.role === 'user') currentLocalUser = localMsg
     else precedingLocalUser.set(localMsg, currentLocalUser)
   }
+  // A synthetic history timestamp may be minutes after the send. Pair a local prompt
+  // with its server echo by the confirmed answer, even for repeated prompts.
+  if (options?.geminiWeb) {
+    for (const [answer, prompt] of precedingLocalUser) {
+      if (!prompt || !answer.id.startsWith('geminiweb_rc_') || !prompt.id.startsWith('msg_') ||
+          prompt.delivery === 'failed' || hydratedById.has(prompt.id) || historyIdByLocal.has(prompt)) continue
+      const remote = precedingRemoteUser.get(answer.id)
+      if (!remote || existingById.has(remote.id) || localByHistoryId.has(remote.id) ||
+          remote.text.trim() !== prompt.text.trim()) continue
+      localByHistoryId.set(remote.id, prompt)
+      historyIdByLocal.set(prompt, remote.id)
+    }
+  }
   for (const localMsg of normalizedExisting) {
-    if (hydratedById.has(localMsg.id)) continue
+    if (hydratedById.has(localMsg.id) || historyIdByLocal.has(localMsg)) continue
     const live = liveIds.has(localMsg.id)
-    if (
+    const geminiCandidate = options?.geminiWeb && localMsg.role === 'bot' && localMsg.id.startsWith('geminiweb_rc_')
+    if (!geminiCandidate &&
       localMsg.text && localMsg.delivery !== 'failed' &&
       (live || (localMsg.role === 'user' && (localMsg.id.startsWith('msg_') || localMsg.id.startsWith('opt_'))))
     ) {
@@ -729,7 +753,7 @@ export function mergeHydratedMessages(
       ? (hydratedById.has(localTurnUser.id) ? localTurnUser.id : historyIdByLocal.get(localTurnUser))
       : undefined
     const missingFallbackTurnReply = Boolean(
-      isFallbackBot && localText && matchedTurnUserId && !remoteTurnsWithBot.has(matchedTurnUserId)
+      ((isFallbackBot && localText) || geminiCandidate) && matchedTurnUserId && !remoteTurnsWithBot.has(matchedTurnUserId)
     )
     if (
       live ||
@@ -787,7 +811,30 @@ export function mergeHydratedMessages(
   })
 
   let combined: ChatMessage[]
-  if (keptLocal.length === 0) {
+  if (options?.geminiWeb) {
+    // RPC rows already have turn order. Date.now() substitutes for missing timestamps,
+    // so sorting individual messages by time can move a live reply above its prompt.
+    const kept = new Set(keptLocal)
+    const after = new Map<string, ChatMessage[]>()
+    let anchor = ''
+    for (const local of normalizedExisting) {
+      const match = historyIdByLocal.get(local) ?? local.id
+      if (hydratedById.has(match)) {
+        anchor = match
+      } else if (kept.has(local)) {
+        const group = after.get(anchor) ?? []
+        group.push(local)
+        after.set(anchor, group)
+      }
+    }
+    const unanchored = after.get('') ?? []
+    const isTail = (m: ChatMessage) => liveIds.has(m.id) || m.delivery === 'sending' || m.delivery === 'accepted'
+    combined = unanchored.filter(m => !isTail(m))
+    for (const [index, id] of Array.from(hydratedById.keys()).entries()) {
+      combined.push(mergedHydrated[index]!, ...(after.get(id) ?? []))
+    }
+    combined.push(...unanchored.filter(isTail))
+  } else if (keptLocal.length === 0) {
     if (!hydratedOrdered) mergedHydrated.sort((a, b) => a.createdAt - b.createdAt)
     combined = mergedHydrated
   } else if (

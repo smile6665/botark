@@ -1133,7 +1133,7 @@ export const useBotStore = create<BotHubState>()(
               conversationId: targetSessionId
             })
             if (res?.ok) {
-              applyHydrated(geminiWebHistory(res.data, bot.id, accountId))
+              applyHydrated(geminiWebHistory(res.data, bot.id, accountId), { geminiWeb: true })
               const currentBot = get().bots.find((b) => b.id === bot.id)
               if (currentBot?.activeAccountId === accountId && currentBot.activeSessionId === targetSessionId) {
                 const partial = Boolean(res.data && typeof res.data === 'object' && (res.data as { partialHistory?: unknown }).partialHistory)
@@ -2697,7 +2697,7 @@ export const useBotStore = create<BotHubState>()(
         return
       }
       const hydrated = geminiWebHistory(res.data, botId, bot.activeAccountId)
-      if (hydrated) commitHistory(target, selection, before, hydrated)
+      if (hydrated) commitHistory(target, selection, before, hydrated, { geminiWeb: true })
       const partial = Boolean(res.data && typeof res.data === 'object' && (res.data as { partialHistory?: unknown }).partialHistory)
       setChatActionError(target.id, partial ? '仅显示部分历史，可重试' : undefined)
     },
