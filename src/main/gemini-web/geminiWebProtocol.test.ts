@@ -1018,5 +1018,59 @@ describe('GeminiWebBatchexecuteParser UTF-8 byte & UTF-16 char framing', () => {
     expect(partialParser.getDiagnostics().availableBytes).toBeUndefined()
     expect(partialParser.getDiagnostics(true).availableBytes).toBe(12)
   })
+
+  it('preserves all turns when r_ is missing, blank, or placeholder and never substitutes c_ as responseId', () => {
+    const missingRidTurns = [
+      [['c_A', ''], [1700000006, 0], [['Q3']], [[['rc_3', ['A3']]]]],
+      [['c_A', ''], [1700000004, 0], [['Q2']], [[['rc_2', ['A2']]]]],
+      [['c_A', ''], [1700000002, 0], [['Q1']], [[['rc_1', ['A1']]]]]
+    ]
+    const parsed = parseGeminiWebConversation(missingRidTurns, 'c_A')
+    expect(parsed.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Q1'], ['assistant', 'A1'],
+      ['user', 'Q2'], ['assistant', 'A2'],
+      ['user', 'Q3'], ['assistant', 'A3']
+    ])
+    expect(new Set(parsed.messages.map((m) => m.id)).size).toBe(6)
+    expect(parsed.lastTurn).toEqual({ conversationId: 'c_A', responseId: '', candidateId: 'rc_3' })
+
+    const blankAndPlaceholderTurns = [
+      [['c_A', ''], [1700000008, 0], [['QP']], [[['rc_pending', ['AP']]]]],
+      [['c_A', '   '], [1700000006, 0], [['QB']], [[['rc_', ['AB']]]]],
+      [['c_A', 'r_'], [1700000004, 0], [['QE']], [[['rc_pending', ['AE']]]]]
+    ]
+    const parsedBad = parseGeminiWebConversation(blankAndPlaceholderTurns, 'c_A')
+    expect(parsedBad.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'QE'], ['assistant', 'AE'],
+      ['user', 'QB'], ['assistant', 'AB'],
+      ['user', 'QP'], ['assistant', 'AP']
+    ])
+    expect(new Set(parsedBad.messages.map((m) => m.id)).size).toBe(6)
+    expect(parsedBad.lastTurn).toEqual({ conversationId: 'c_A', responseId: '', candidateId: '' })
+
+    // Reordering input frames must produce the same stable fallback message IDs.
+    const reordered = parseGeminiWebConversation([...blankAndPlaceholderTurns].reverse(), 'c_A')
+    expect(reordered.messages.map((m) => m.id)).toEqual(parsedBad.messages.map((m) => m.id))
+
+    // Payload builder strictly isolates c_, r_, rc_ and drops orphan rc_ without a valid r_.
+    expect(buildStreamGeneratePayload({
+      text: 'Next',
+      conversationId: 'c_A',
+      responseId: 'c_A',
+      candidateId: 'rc_3'
+    })[2]).toEqual(['c_A', '', '', null, null, null, null, null, null, ''])
+    expect(buildStreamGeneratePayload({
+      text: 'Next',
+      conversationId: 'c_A',
+      responseId: 'r_',
+      candidateId: 'rc_3'
+    })[2]).toEqual(['c_A', '', '', null, null, null, null, null, null, ''])
+    expect(buildStreamGeneratePayload({
+      text: 'Next',
+      conversationId: 'c_A',
+      responseId: 'r_3',
+      candidateId: 'rc_pending'
+    })[2]).toEqual(['c_A', 'r_3', '', null, null, null, null, null, null, ''])
+  })
 })
 

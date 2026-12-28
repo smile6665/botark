@@ -163,6 +163,7 @@ function setSessionCursor(
     expectedGeneration: number
     expectedEpoch?: number
     fromHistory?: boolean
+    allowCandidateBackfill?: boolean
     transcriptResponseIds?: string[]
     incomingTimestampMs?: number
   }
@@ -174,16 +175,30 @@ function setSessionCursor(
     // Never store a cursor belonging to a different conversation under this session's key.
     return false
   }
-  const normalizedCursor: GeminiWebTurnCursor = {
-    conversationId: normalizedTarget,
-    responseId: cursor.responseId,
-    candidateId: cursor.candidateId
-  }
-  const key = cursorKey(accountId, normalizedTarget)
-  if (opts.expectedEpoch !== undefined && (cursorEpochs.get(key) ?? 0) !== opts.expectedEpoch) {
+  const safeResponseId = isRealGeminiWebResponseId(cursor.responseId) ? cursor.responseId : ''
+  const safeCandidateId = isRealGeminiWebCandidateId(cursor.candidateId) ? cursor.candidateId : ''
+  if (!safeResponseId) {
+    // Strictly distinguish c_, r_, and rc_; never cache a cursor without a valid r_ responseId.
     return false
   }
+  const normalizedCursor: GeminiWebTurnCursor = {
+    conversationId: normalizedTarget,
+    responseId: safeResponseId,
+    candidateId: safeCandidateId
+  }
+  const key = cursorKey(accountId, normalizedTarget)
   const existing = sessionCursors.get(key)
+  if (opts.expectedEpoch !== undefined && (cursorEpochs.get(key) ?? 0) !== opts.expectedEpoch) {
+    const canBackfillSameTurnCandidate = Boolean(
+      opts.allowCandidateBackfill &&
+      existing &&
+      existing.conversationId === normalizedTarget &&
+      existing.responseId === normalizedCursor.responseId &&
+      !isRealGeminiWebCandidateId(existing.candidateId) &&
+      isRealGeminiWebCandidateId(normalizedCursor.candidateId)
+    )
+    if (!canBackfillSameTurnCandidate) return false
+  }
   if (
     existing &&
     existing.conversationId === normalizedCursor.conversationId &&
@@ -197,10 +212,14 @@ function setSessionCursor(
     return true
   }
   if (opts.fromHistory && existing && existing.responseId) {
+    const existingHasCandidate = isRealGeminiWebCandidateId(existing.candidateId)
+    const incomingHasCandidate = isRealGeminiWebCandidateId(normalizedCursor.candidateId)
+    if (!incomingHasCandidate && existingHasCandidate) {
+      // Incomplete history turns are display-only and must never preempt a confirmed complete cursor.
+      return false
+    }
     if (normalizedCursor.responseId === existing.responseId) {
-      const canUpgradeCandidate =
-        normalizedCursor.candidateId.startsWith('rc_') &&
-        (!existing.candidateId || !existing.candidateId.startsWith('rc_'))
+      const canUpgradeCandidate = incomingHasCandidate && !existingHasCandidate
       if (!canUpgradeCandidate) return false
     } else {
       const order = opts.transcriptResponseIds ?? []
@@ -1259,24 +1278,45 @@ export async function fetchGeminiWebConversation(
       elapsedMs: Date.now() - startedAtMs,
       ...(rpcError instanceof GeminiWebRpcError ? { httpStatus: rpcError.status, errorCode: rpcError.code } : {})
     })
-    // Only authoritative non-partial RPC history (or initial clean bootstrap when no cursor exists)
-    // may update the confirmed send cursor, and never downgrade a newer confirmed turn.
+    // Only authoritative non-partial RPC history may update the confirmed send cursor,
+    // never downgrade a newer confirmed turn, and incomplete turns stay display-only during
+    // active streaming or when a confirmed cursor already exists.
     if (
       !readOnly &&
       !enriched.partialHistory &&
-      enriched.lastTurn?.responseId &&
+      enriched.lastTurn &&
+      isRealGeminiWebResponseId(enriched.lastTurn.responseId) &&
       enriched.historySource === 'rpc'
     ) {
-      const transcriptResponseIds = enriched.messages
-        .filter((m) => m.role === 'user' && m.id)
-        .map((m) => m.id)
-      setSessionCursor(accountId, normalizedId, enriched.lastTurn, {
-        expectedGeneration: startGen,
-        expectedEpoch: startEpoch,
-        fromHistory: true,
-        transcriptResponseIds,
-        incomingTimestampMs: enriched.lastTurnTimestampMs
-      })
+      const safeCandId = isRealGeminiWebCandidateId(enriched.lastTurn.candidateId) ? enriched.lastTurn.candidateId : ''
+      const activeRun = activeRuns.get(accountId)
+      const isActiveForSession = Boolean(
+        activeRun?.sessionId &&
+        normalizeGeminiWebConversationId(activeRun.sessionId) === normalizedId
+      )
+      const hasExistingCursor = sessionCursors.has(cursorKey(accountId, normalizedId))
+      const shouldWriteCursor = Boolean(safeCandId) || (!isActiveForSession && !hasExistingCursor)
+      if (shouldWriteCursor) {
+        const transcriptResponseIds = enriched.messages
+          .filter((m) => m.role === 'user' && isRealGeminiWebResponseId(m.id))
+          .map((m) => m.id)
+        setSessionCursor(
+          accountId,
+          normalizedId,
+          {
+            conversationId: enriched.lastTurn.conversationId,
+            responseId: enriched.lastTurn.responseId,
+            candidateId: safeCandId
+          },
+          {
+            expectedGeneration: startGen,
+            expectedEpoch: startEpoch,
+            fromHistory: true,
+            transcriptResponseIds,
+            incomingTimestampMs: enriched.lastTurnTimestampMs
+          }
+        )
+      }
     }
     return enriched
   }
@@ -1718,6 +1758,9 @@ export async function sendAndStreamGeminiWebMessage(
     controller.signal.throwIfAborted()
 
     let cursor: GeminiWebTurnCursor | undefined = sessionId ? sessionCursors.get(cursorKey(accountId, sessionId)) : undefined
+    if (cursor && !isRealGeminiWebResponseId(cursor.responseId)) {
+      cursor = undefined
+    }
     timings.cursorCacheHit = Boolean(sessionId && cursor)
 
     let bootstrapResult: { bootstrap: GeminiWebBootstrap; authUser: string; cacheHit?: boolean }
@@ -1741,11 +1784,16 @@ export async function sendAndStreamGeminiWebMessage(
       })
       const [history, boot] = await Promise.all([cursorPromise, bootPromise])
       const cachedAfterFetch = sessionCursors.get(cursorKey(accountId, sessionId))
-      const candidateCursor = cachedAfterFetch ?? (history.partialHistory ? undefined : history.lastTurn)
+      const rawCandidateCursor = cachedAfterFetch ?? (history.partialHistory ? undefined : history.lastTurn)
       const normalizedTarget = normalizeGeminiWebConversationId(sessionId)
-      cursor = candidateCursor &&
-        normalizeGeminiWebConversationId(candidateCursor.conversationId) === normalizedTarget
-        ? candidateCursor
+      cursor = rawCandidateCursor &&
+        normalizeGeminiWebConversationId(rawCandidateCursor.conversationId) === normalizedTarget &&
+        isRealGeminiWebResponseId(rawCandidateCursor.responseId)
+        ? {
+            conversationId: normalizedTarget,
+            responseId: rawCandidateCursor.responseId,
+            candidateId: isRealGeminiWebCandidateId(rawCandidateCursor.candidateId) ? rawCandidateCursor.candidateId : ''
+          }
         : undefined
       bootstrapResult = boot
     } else {
@@ -1798,9 +1846,16 @@ export async function sendAndStreamGeminiWebMessage(
       authUser,
       requestId: (reqIdCounter += 1000)
     })
+    const safeResponseId = cursor && isRealGeminiWebResponseId(cursor.responseId) ? cursor.responseId : ''
+    const safeCandidateId = safeResponseId && cursor && isRealGeminiWebCandidateId(cursor.candidateId) ? cursor.candidateId : ''
     const safeCursor = cursor && sessionId &&
+      safeResponseId &&
       normalizeGeminiWebConversationId(cursor.conversationId) === normalizeGeminiWebConversationId(sessionId)
-      ? cursor
+      ? {
+          conversationId: normalizeGeminiWebConversationId(cursor.conversationId),
+          responseId: safeResponseId,
+          candidateId: safeCandidateId
+        }
       : undefined
     const payload = buildStreamGeneratePayload({
       text,
@@ -2222,7 +2277,7 @@ async function consumeGeminiWebStream(opts: {
         accountId,
         targetSessionId,
         { conversationId: targetSessionId, responseId, candidateId },
-        { expectedGeneration: runGeneration, expectedEpoch }
+        { expectedGeneration: runGeneration, expectedEpoch, allowCandidateBackfill: true }
       )
       return
     }
@@ -2486,10 +2541,16 @@ async function consumeGeminiWebStream(opts: {
 
       const effectiveResponseId = isRealGeminiWebResponseId(lastResponseId)
         ? lastResponseId
-        : recoveredCursor?.responseId
+        : (isRealGeminiWebResponseId(recoveredCursor?.responseId) ? recoveredCursor!.responseId : undefined)
       const effectiveCandidateId = isRealGeminiWebCandidateId(lastCandidateId)
         ? lastCandidateId
-        : recoveredCursor?.candidateId
+        : (
+            recoveredCursor &&
+            (!effectiveResponseId || !isRealGeminiWebResponseId(recoveredCursor.responseId) || recoveredCursor.responseId === effectiveResponseId) &&
+            isRealGeminiWebCandidateId(recoveredCursor.candidateId)
+              ? recoveredCursor.candidateId
+              : undefined
+          )
       commitTurnCursorOnce(
         finalSessionId,
         effectiveResponseId,

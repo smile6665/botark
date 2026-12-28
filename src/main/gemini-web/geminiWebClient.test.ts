@@ -2096,4 +2096,138 @@ describe('Gemini Web attachment uploads', () => {
     const res2 = await p2
     expect(res2.messages).toHaveLength(6)
   })
+
+  it('keeps all turns when r_ is missing and never sends c_ or orphan rc_ in follow-up POST', async () => {
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockClear()
+
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([
+      [['c_no_rid', ''], [1700000006, 0], [['Q3']], [[['rc_3', ['A3']]]]],
+      [['c_no_rid', ''], [1700000004, 0], [['Q2']], [[['rc_2', ['A2']]]]],
+      [['c_no_rid', ''], [1700000002, 0], [['Q1']], [[['rc_1', ['A1']]]]]
+    ]))
+    const history = await fetchGeminiWebConversation('acct', 'c_no_rid')
+    expect(history.messages).toHaveLength(6)
+    expect(history.partialHistory).toBe(false)
+    expect(history.lastTurn).toEqual({ conversationId: 'c_no_rid', responseId: '', candidateId: 'rc_3' })
+
+    // Next send re-reads history (still missing r_) and must send ['c_no_rid', '', ''], never ['c_no_rid', 'c_no_rid', 'rc_3'].
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([
+      [['c_no_rid', ''], [1700000006, 0], [['Q3']], [[['rc_3', ['A3']]]]],
+      [['c_no_rid', ''], [1700000004, 0], [['Q2']], [[['rc_2', ['A2']]]]],
+      [['c_no_rid', ''], [1700000002, 0], [['Q1']], [[['rc_1', ['A1']]]]]
+    ]))
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_no_rid', 'r_4', 'rc_4']], ['A4']]])
+    ]))
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_no_rid',
+      clientMessageId: 'msg-no-rid', text: 'Q4', onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const streamCall = fetchRpc.mock.calls.find(([url]) => String(url).includes('/StreamGenerate'))!
+    const inner = JSON.parse(JSON.parse(new URLSearchParams(String(streamCall[1].body)).get('f.req')!)[1])
+    expect(inner[2].slice(0, 3)).toEqual(['c_no_rid', '', ''])
+  })
+
+  it('preserves confirmed rc_ when incomplete history refreshes during streaming, without resurrecting deleted sessions', async () => {
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockClear()
+
+    // Turn 1 confirms r_1/rc_1 for c_race_cand.
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_race_cand', 'r_1', 'rc_1']], ['A1']]])
+    ]))
+    const e1: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1',
+      clientMessageId: 'msg-rc-1', text: 'Q1', onEvent: (e) => e1.push(e)
+    })
+    await vi.waitFor(() => expect(e1.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    // Turn 2 emits r_2/rc_2 and pauses before EOF.
+    const encoder = new TextEncoder()
+    let streamCtrl!: ReadableStreamDefaultController<Uint8Array>
+    const liveBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        streamCtrl = c
+        c.enqueue(encoder.encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_race_cand', 'r_2', 'rc_2']], ['A2']]])))
+      }
+    })
+    fetchRpc.mockResolvedValueOnce(new Response(liveBody, { status: 200 }))
+    const e2: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_race_cand',
+      clientMessageId: 'msg-rc-2', text: 'Q2', onEvent: (e) => e2.push(e)
+    })
+    await vi.waitFor(() => expect(e2.some((e) => e.type === 'stream' && e.text === 'A2')).toBe(true))
+
+    // Incomplete history refresh arrives before EOF: Turn 2 user prompt without candidate + Turn 1 complete Q&A.
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([
+      [['c_race_cand', 'r_2'], [1700000004, 0], [['Q2']], [[]]],
+      [['c_race_cand', 'r_1', 'rc_1'], [1700000002, 0], [['Q1']], [[['rc_1', ['A1']]]]]
+    ]))
+    const midHistory = await fetchGeminiWebConversation('acct', 'c_race_cand')
+    expect(midHistory.messages.map((m) => m.text)).toEqual(['Q1', 'A1', 'Q2'])
+
+    // Now Turn 2 finishes EOF.
+    streamCtrl.close()
+    await vi.waitFor(() => expect(e2.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    // Turn 3 follow-up POST must carry ['c_race_cand', 'r_2', 'rc_2'], NOT ['c_race_cand', 'r_2', ''].
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_race_cand', 'r_3', 'rc_3']], ['A3']]])
+    ]))
+    const e3: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_race_cand',
+      clientMessageId: 'msg-rc-3', text: 'Q3', onEvent: (e) => e3.push(e)
+    })
+    await vi.waitFor(() => expect(e3.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const streamCalls = fetchRpc.mock.calls.filter(([url]) => String(url).includes('/StreamGenerate'))
+    const inner3 = JSON.parse(JSON.parse(new URLSearchParams(String(streamCalls[2]![1].body)).get('f.req')!)[1])
+    expect(inner3[2].slice(0, 3)).toEqual(['c_race_cand', 'r_2', 'rc_2'])
+
+    // Deleting the session while Turn 4 is in flight prevents EOF from resurrecting the cursor.
+    let delStreamCtrl!: ReadableStreamDefaultController<Uint8Array>
+    const delLiveBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        delStreamCtrl = c
+        c.enqueue(encoder.encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_race_cand', 'r_4', 'rc_4']], ['A4']]])))
+      }
+    })
+    fetchRpc.mockResolvedValueOnce(new Response(delLiveBody, { status: 200 }))
+    const e4: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_race_cand',
+      clientMessageId: 'msg-rc-4', text: 'Q4', onEvent: (e) => e4.push(e)
+    })
+    await vi.waitFor(() => expect(e4.some((e) => e.type === 'stream' && e.text === 'A4')).toBe(true))
+
+    fetchRpc.mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('GzXR5e', [true])}`, { status: 200 }))
+    await deleteGeminiWebConversation('acct', 'c_race_cand')
+    delStreamCtrl.close()
+    await vi.waitFor(() => expect(e4.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    // Verify cursor was NOT resurrected: next send triggers a fresh history fetch (returns empty).
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, []]))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(`<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script></html>`))
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_race_cand', 'r_5', 'rc_5']], ['A5']]])
+    ]))
+    const e5: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_race_cand',
+      clientMessageId: 'msg-rc-5', text: 'Q5', onEvent: (e) => e5.push(e)
+    })
+    await vi.waitFor(() => expect(e5.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const finalStreamCalls = fetchRpc.mock.calls.filter(([url]) => String(url).includes('/StreamGenerate'))
+    const inner5 = JSON.parse(JSON.parse(new URLSearchParams(String(finalStreamCalls[4]![1].body)).get('f.req')!)[1])
+    expect(inner5[2].slice(0, 3)).toEqual(['c_race_cand', '', ''])
+  })
 })

@@ -723,10 +723,13 @@ export function buildStreamGeneratePayload(opts: {
   const inner: unknown[] = new Array(69).fill(null)
   inner[0] = [opts.text, 0, null, buildGeminiWebAttachmentTuple(opts.attachments), null, null, 0]
   inner[1] = [opts.language || 'en']
+  const safeConversationId = isRealGeminiWebConversationId(opts.conversationId) ? opts.conversationId : ''
+  const safeResponseId = isRealGeminiWebResponseId(opts.responseId) ? opts.responseId : ''
+  const safeCandidateId = safeResponseId && isRealGeminiWebCandidateId(opts.candidateId) ? opts.candidateId : ''
   inner[2] = [
-    opts.conversationId || '',
-    opts.responseId || '',
-    opts.candidateId || '',
+    safeConversationId,
+    safeResponseId,
+    safeCandidateId,
     null, null, null, null, null, null, ''
   ]
   inner[6] = [1]
@@ -1327,10 +1330,13 @@ function collectToolsFromCandidate(
 function isTurnMetaTuple(value: unknown): value is unknown[] {
   const arr = asArr(value)
   if (!arr || arr.length < 2) return false
-  const a = asStr(arr[0])
-  const b = asStr(arr[1])
-  const c = asStr(arr[2])
-  return Boolean((a?.startsWith('c_') || a === '') && (b?.startsWith('r_') || b === '') && (c === undefined || c.startsWith('rc_') || c === ''))
+  const a = asStr(arr[0])?.trim()
+  const b = asStr(arr[1])?.trim()
+  const c = arr[2] === undefined ? undefined : asStr(arr[2])?.trim()
+  const validA = a === '' || Boolean(a?.startsWith('c_'))
+  const validB = b === '' || Boolean(b?.startsWith('r_'))
+  const validC = c === undefined || c === '' || Boolean(c.startsWith('rc_'))
+  return validA && validB && validC
 }
 
 function extractCandidateFromNode(node: unknown): {
@@ -1352,30 +1358,36 @@ function extractCandidateFromNode(node: unknown): {
     const meta = rawMeta
     const parts = asArr(tuple[1])
     const hasInlineText = typeof parts?.[0] === 'string'
-    const hasCandidateId = Boolean(asStr(meta[2])?.startsWith('rc_'))
+    const rawCid = asStr(meta[0])?.trim() || ''
+    const rawRid = asStr(meta[1])?.trim() || ''
+    const rawCandId = asStr(meta[2])?.trim() || ''
+    const safeCid = isRealGeminiWebConversationId(rawCid) ? rawCid : ''
+    const safeRid = isRealGeminiWebResponseId(rawRid) ? rawRid : ''
+    const safeCandId = isRealGeminiWebCandidateId(rawCandId) ? rawCandId : ''
+    const hasCandidateId = Boolean(safeCandId)
     // ListConversationTurns (hNvQHb) wraps [[cid, rid], ts, [[userText]], [[[rcid, [reply]]]]];
     // do not swallow those turn containers as empty StreamGenerate candidates.
     if (!hasInlineText && !hasCandidateId) return null
     const text = hasInlineText ? parts![0] as string : ''
     const ts = meta.slice(3).map(parseTimestampMs).find((n) => n > 0) ?? 0
     return {
-      conversationId: asStr(meta[0]) || '',
-      responseId: asStr(meta[1]) || '',
-      candidateId: asStr(meta[2]) || '',
+      conversationId: safeCid,
+      responseId: safeRid,
+      candidateId: safeCandId,
       createdAt: ts,
       text,
       raw: tuple
     }
   }
   // History / AF_initDataCallback candidate shape: [candId, [markdownText], ..., [sec, nanos], ...]
-  const first = asStr(tuple[0])
+  const first = asStr(tuple[0])?.trim()
   const parts = asArr(tuple[1])
   if (first?.startsWith('rc_') && parts && typeof parts[0] === 'string') {
     const ts = tuple.slice(2).map(parseTimestampMs).find((n) => n > 0) ?? 0
     return {
       conversationId: '',
       responseId: '',
-      candidateId: first,
+      candidateId: isRealGeminiWebCandidateId(first) ? first : '',
       createdAt: ts,
       text: parts[0],
       raw: tuple
@@ -1403,12 +1415,28 @@ interface CandidateAccum {
   latestRaw: unknown[]
 }
 
+export function isRealGeminiWebConversationId(value: string | undefined): value is string {
+  const trimmed = value?.trim()
+  return Boolean(trimmed && trimmed === value && /^c_\S+$/.test(trimmed))
+}
+
 export function isRealGeminiWebCandidateId(value: string | undefined): value is string {
-  return Boolean(value && value.startsWith('rc_') && value !== 'rc_pending')
+  const trimmed = value?.trim()
+  return Boolean(trimmed && trimmed === value && /^rc_(?!pending$)\S+$/.test(trimmed))
 }
 
 export function isRealGeminiWebResponseId(value: string | undefined): value is string {
-  return Boolean(value && value.startsWith('r_'))
+  const trimmed = value?.trim()
+  return Boolean(trimmed && trimmed === value && /^r_\S+$/.test(trimmed))
+}
+
+function stableShortHash(input: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(36)
 }
 
 /**
@@ -1619,7 +1647,7 @@ function extractUserPromptNode(node: unknown): {
   if (isTurnMetaTuple(arr[0]) || (typeof arr[0] === 'string' && arr[0].startsWith('rc_'))) return null
   // User turn in AF_initDataCallback: ["r_<reqId>", ["<prompt>", ...attachments], ..., [sec, nanos]]
   // or [["<prompt>", ...], ..., "r_<reqId>", ...]
-  const reqIdx = arr.findIndex((v, i) => i < 4 && typeof v === 'string' && v.startsWith('r_') && !v.startsWith('rc_'))
+  const reqIdx = arr.findIndex((v, i) => i < 4 && typeof v === 'string' && isRealGeminiWebResponseId(v.trim()))
   const partsIdx = arr.findIndex((v, i) => i < 2 && isTextPartsArray(v))
   if (partsIdx < 0) return null
   const parts = arr[partsIdx] as unknown[]
@@ -1629,7 +1657,7 @@ function extractUserPromptNode(node: unknown): {
     collectMediaFromTree(parts.slice(1), mediaMap)
     if (mediaMap.size === 0) return null
   }
-  const id = reqIdx >= 0 ? (arr[reqIdx] as string) : ''
+  const id = reqIdx >= 0 ? (arr[reqIdx] as string).trim() : ''
   const createdAt = arr.map(parseTimestampMs).find((n) => n > 0) ?? 0
   if (!id && createdAt === 0) return null
   return { id, text, createdAt, raw: arr }
@@ -1674,27 +1702,45 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
   let nodesVisited = 0
   let currentUserId = ''
   let currentUserCreatedAt = 0
+  const usedFallbackIds = new Set<string>()
+  const targetCid = normalizedTarget || conversationId
+  const allocateUniqueId = (base: string): string => {
+    let candidate = base
+    let suffix = 1
+    while (usedFallbackIds.has(candidate)) {
+      candidate = `${base}_${suffix++}`
+    }
+    usedFallbackIds.add(candidate)
+    return candidate
+  }
+  const allocateStableMessageId = (role: 'u' | 'a', tsMs: number, text: string): string =>
+    allocateUniqueId(`geminiweb_${targetCid}_${role}_h_${stableShortHash(`${tsMs}|${text}`)}`)
 
   const flushAssistant = () => {
     if (!pendingAssistant) return
-    const candId = pendingAssistant.candidateId || `turn_${turnSeq}`
+    const safeCandId = isRealGeminiWebCandidateId(pendingAssistant.candidateId) ? pendingAssistant.candidateId : ''
+    const safeRespId = isRealGeminiWebResponseId(pendingAssistant.responseId)
+      ? pendingAssistant.responseId
+      : (isRealGeminiWebResponseId(currentUserId) ? currentUserId : '')
+    const candId = safeCandId || `turn_${turnSeq}`
     const text = pendingAssistant.text.trim()
-    const tools = collectToolsFromCandidate(pendingAssistant.latestRaw, conversationId, candId, true)
+    const createdAt = pendingAssistant.createdAt || (currentUserCreatedAt ? currentUserCreatedAt + 1000 : Date.now())
+    const tools = collectToolsFromCandidate(pendingAssistant.latestRaw, targetCid, candId, true)
     if (text || tools.length > 0 || pendingAssistant.media.size > 0) {
       messages.push({
-        id: pendingAssistant.candidateId || `geminiweb_${conversationId}_a_${turnSeq}`,
+        id: safeCandId || allocateStableMessageId('a', createdAt, text),
         role: 'assistant',
         text,
-        createdAt: pendingAssistant.createdAt || (currentUserCreatedAt ? currentUserCreatedAt + 1000 : Date.now()),
+        createdAt,
         thought: pendingAssistant.thought,
         tools: tools.length > 0 ? tools : undefined,
         media: pendingAssistant.media.size > 0 ? [...pendingAssistant.media.values()] : undefined
       })
     }
     lastTurn = {
-      conversationId,
-      responseId: pendingAssistant.responseId || currentUserId,
-      candidateId: pendingAssistant.candidateId
+      conversationId: targetCid,
+      responseId: safeRespId,
+      candidateId: safeCandId
     }
     pendingAssistant = null
   }
@@ -1724,39 +1770,51 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       const tupleCid = asStr(meta[0])
       // Strictly reject any structured turn explicitly belonging to a different conversation (no recursion).
       if (isForeignConversationId(tupleCid)) return
-      const rid = asStr(meta[1]) || asStr(meta[0]) || ''
+      const rawRid = asStr(meta[1])?.trim()
+      const rid = isRealGeminiWebResponseId(rawRid) ? rawRid : ''
       const ts = parseTimestampMs(arr[1]) || meta.slice(2).map(parseTimestampMs).find((n) => n > 0) || 0
       const userParts = asArr((arr[2] as unknown[])[0])
       const userText = asStr(userParts?.[0])?.trim() ?? ''
+      const candidates = asArr((arr[3] as unknown[])[0]) ?? []
+      const candRaw = candidates.find((c) => Boolean(extractCandidateFromNode(c)))
+      const candidate = candRaw ? extractCandidateFromNode(candRaw) : null
+      if (candidate && isForeignConversationId(candidate.conversationId)) return
+      const realCandId = candidate && isRealGeminiWebCandidateId(candidate.candidateId) ? candidate.candidateId : ''
       let userMsg: GeminiWebTranscriptMessage | undefined
       const mediaMap = new Map<string, MuseMediaPartView>()
       collectMediaFromTree(arr[2], mediaMap)
       if (userText || mediaMap.size > 0) {
+        const userMsgId = rid
+          ? allocateUniqueId(rid)
+          : realCandId
+            ? allocateUniqueId(`geminiweb_${targetCid}_u_${realCandId}`)
+            : allocateStableMessageId('u', ts, userText)
         userMsg = {
-          id: rid || `geminiweb_${normalizedTarget || conversationId}_u_rpc_${rpcTurns.length}`,
+          id: userMsgId,
           role: 'user',
           text: userText,
           createdAt: ts || Date.now(),
           media: mediaMap.size > 0 ? [...mediaMap.values()] : undefined
         }
       }
-      const candidates = asArr((arr[3] as unknown[])[0]) ?? []
-      const candRaw = candidates.find((c) => Boolean(extractCandidateFromNode(c)))
-      const candidate = candRaw ? extractCandidateFromNode(candRaw) : null
-      if (candidate && isForeignConversationId(candidate.conversationId)) return
       let assistantMsg: GeminiWebTranscriptMessage | undefined
       if (candidate && candRaw) {
-        const candId = candidate.candidateId
         const text = candidate.text.trim()
-        const tools = collectToolsFromCandidate(candidate.raw, normalizedTarget || conversationId, candId, true)
+        const tools = collectToolsFromCandidate(candidate.raw, targetCid, realCandId || `turn_${rpcTurns.length}`, true)
         const media = new Map<string, MuseMediaPartView>()
         collectMediaFromTree(candidate.raw, media)
+        const assistantTs = candidate.createdAt || ts || 0
         if (text || tools.length > 0 || media.size > 0) {
+          const assistantMsgId = realCandId
+            ? allocateUniqueId(realCandId)
+            : rid
+              ? allocateUniqueId(`geminiweb_${targetCid}_a_${rid}`)
+              : allocateStableMessageId('a', assistantTs, text)
           assistantMsg = {
-            id: candId || `geminiweb_${normalizedTarget || conversationId}_a_rpc_${rpcTurns.length}`,
+            id: assistantMsgId,
             role: 'assistant',
             text,
-            createdAt: candidate.createdAt || ts || Date.now(),
+            createdAt: assistantTs || Date.now(),
             thought: collectThoughtFromCandidate(candidate.raw),
             tools: tools.length > 0 ? tools : undefined,
             media: media.size > 0 ? [...media.values()] : undefined
@@ -1769,9 +1827,9 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
         order: rpcTurns.length,
         timestampMs: ts || candidate?.createdAt || 0,
         cursor: {
-          conversationId: normalizedTarget || conversationId,
+          conversationId: targetCid,
           responseId: rid,
-          candidateId: candidate?.candidateId || ''
+          candidateId: realCandId
         }
       })
       return
@@ -1827,22 +1885,32 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
   flushAssistant()
   flushUser()
   if (rpcTurns.length > 0) {
-    // Deduplicate turns across multiple hNvQHb frames by real responseId/candidateId.
+    // Deduplicate turns across multiple hNvQHb frames by valid r_ first, then valid rc_;
+    // turns lacking both stay distinct so unrelated turns never collapse into one.
     const deduped: typeof rpcTurns = []
     const seenKeys = new Map<string, number>()
     for (const turn of rpcTurns) {
-      const key = turn.cursor.responseId || turn.cursor.candidateId
+      const respKey = isRealGeminiWebResponseId(turn.cursor.responseId) ? turn.cursor.responseId : ''
+      const candKey = isRealGeminiWebCandidateId(turn.cursor.candidateId) ? turn.cursor.candidateId : ''
+      const key = respKey ? `r:${respKey}` : (candKey ? `rc:${candKey}` : '')
       if (key && seenKeys.has(key)) {
         const idx = seenKeys.get(key)!
         const existing = deduped[idx]!
+        const mergedRespId = isRealGeminiWebResponseId(existing.cursor.responseId)
+          ? existing.cursor.responseId
+          : respKey
+        const mergedCandId = isRealGeminiWebCandidateId(existing.cursor.candidateId)
+          ? existing.cursor.candidateId
+          : candKey
         deduped[idx] = {
           user: existing.user ?? turn.user,
           assistant: existing.assistant ?? turn.assistant,
           order: existing.order,
           timestampMs: Math.max(existing.timestampMs, turn.timestampMs),
           cursor: {
-            ...existing.cursor,
-            candidateId: existing.cursor.candidateId || turn.cursor.candidateId
+            conversationId: existing.cursor.conversationId,
+            responseId: mergedRespId,
+            candidateId: mergedCandId
           }
         }
       } else {
@@ -1873,8 +1941,8 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
   if (!lastTurn && messages.length > 0) {
     const lastUser = [...messages].reverse().find((m) => m.role === 'user')
     lastTurn = {
-      conversationId: normalizedTarget || conversationId,
-      responseId: lastUser?.id ?? '',
+      conversationId: targetCid,
+      responseId: isRealGeminiWebResponseId(lastUser?.id) ? lastUser!.id : '',
       candidateId: ''
     }
     if (lastUser?.createdAt) lastTurnTimestampMs = lastUser.createdAt
