@@ -514,4 +514,34 @@ describe('GeminiWebAdapter', () => {
     expect(activities[1]).toEqual({ code: 'generating', text: null })
     expect(activities.at(-1)).toEqual({ code: 'idle', text: null })
   })
+
+  it('binds sessionId from activity without calling onAccepted and maps DELIVERY_UNCONFIRMED to no-reply', async () => {
+    const adapter = new GeminiWebAdapter()
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({
+          type: 'activity', accountId: req.accountId, messageId: req.clientMessageId!,
+          sessionId: 'c_bound_unconf', activityCode: 'waiting-confirmation',
+          activityText: '等待 Gemini 确认…', busy: true
+        } as GeminiWebMainEvent)
+        emitMain({
+          type: 'stream', accountId: req.accountId, conversationId: req.conversationId,
+          sessionId: 'c_bound_unconf', messageId: req.clientMessageId!,
+          text: '', done: true,
+          error: { status: 504, code: 'DELIVERY_UNCONFIRMED', message: 'ambiguous timeout' }
+        } as GeminiWebMainEvent)
+      })
+      return { ok: true as const, sessionId: '', messageId: req.clientMessageId! }
+    })
+
+    const onAccepted = vi.fn()
+    const onSessionResolved = vi.fn()
+    await expect(adapter.sendMessage({
+      accountId: 'a', conversationId: 'bot-1', text: 'New ambiguous chat', onAccepted, onSessionResolved
+    })).rejects.toMatchObject({ code: 'no-reply', message: '送达未确认，请先检查历史记录后再决定是否重发' })
+    expect(onSessionResolved).toHaveBeenCalledOnce()
+    expect(onSessionResolved).toHaveBeenCalledWith('c_bound_unconf')
+    expect(onAccepted).not.toHaveBeenCalled()
+    expect(adapter.getStatus('a')).toBe('online')
+  })
 })

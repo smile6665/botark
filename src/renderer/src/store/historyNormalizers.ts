@@ -316,9 +316,11 @@ export function antigravityHistory(data: unknown, botId: string, accountId: stri
   if (Array.isArray(rows)) return assistantHistory(rows as AssistantHistoryRow[], botId, accountId, false)
 }
 
-export function geminiWebHistory(data: unknown, botId: string, accountId: string): ChatMessage[] | undefined {
-  const rows = asObj(data)?.messages
+export function geminiWebHistory(data: unknown, botId: string, accountId: string, sessionId?: string): ChatMessage[] | undefined {
+  const objData = asObj(data)
+  const rows = objData?.messages
   if (!Array.isArray(rows)) return undefined
+  const resolvedSessionId = sessionId || (typeof objData?.conversationId === 'string' ? objData.conversationId : undefined)
   const valid = rows
     .filter((row): row is AssistantHistoryRow => {
       const obj = asObj(row)
@@ -334,7 +336,8 @@ export function geminiWebHistory(data: unknown, botId: string, accountId: string
         richWidgets: withGeminiWebFollowUpsWidget(`${row.id}_followups`, row.richWidgets, parsed.followUps) as ChatRichWidget[] | undefined
       }
     })
-  return assistantHistory(valid, botId, accountId, true, true)
+  const normalized = assistantHistory(valid, botId, accountId, true, true)
+  return resolvedSessionId ? normalized.map((m) => ({ ...m, sessionId: resolvedSessionId })) : normalized
 }
 
 export function grokHistory(data: unknown, botId: string, accountId: string, agentId: string): ChatMessage[] | undefined {
@@ -577,6 +580,7 @@ function geminiReplyIdentity(m: ChatMessage): ChatMessage {
 
 export interface HydratedMergeOptions {
   geminiWeb?: boolean
+  geminiWebSessionId?: string
   /** Keep one copy of turn media when history attributes it to a different bubble than the live stream (#173). */
   turnMediaDedup?: boolean
 }
@@ -643,6 +647,7 @@ export function mergeHydratedMessages(
   const existingById = new Map<string, ChatMessage>()
   for (const m of existing) {
     if (m.accountId !== accountId || (agentId && m.agentId && m.agentId !== agentId)) continue
+    if (options?.geminiWeb && options.geminiWebSessionId && m.sessionId && m.sessionId !== options.geminiWebSessionId) continue
     const normalized = options?.geminiWeb ? geminiReplyIdentity(m)
       : m.id.startsWith('dot_dot_') ? { ...m, id: m.id.replace(/^dot_dot_/, 'dot_') } : m
     if (baseline && !baseline.has(m)) liveIds.add(normalized.id)
@@ -714,7 +719,8 @@ export function mergeHydratedMessages(
     if (hydratedById.has(localMsg.id) || historyIdByLocal.has(localMsg)) continue
     const live = liveIds.has(localMsg.id)
     const geminiCandidate = options?.geminiWeb && localMsg.role === 'bot' && localMsg.id.startsWith('geminiweb_rc_')
-    if (!geminiCandidate &&
+    const geminiUnconfirmed = Boolean(options?.geminiWeb && localMsg.role === 'user' && localMsg.delivery === 'no-reply')
+    if (!geminiCandidate && !geminiUnconfirmed &&
       localMsg.text && localMsg.delivery !== 'failed' &&
       (live || (localMsg.role === 'user' && (localMsg.id.startsWith('msg_') || localMsg.id.startsWith('opt_'))))
     ) {
@@ -757,6 +763,7 @@ export function mergeHydratedMessages(
     )
     if (
       live ||
+      geminiUnconfirmed ||
       missingFallbackTurnReply ||
       localMsg.delivery === 'sending' ||
       localMsg.delivery === 'accepted' ||
@@ -828,7 +835,11 @@ export function mergeHydratedMessages(
       }
     }
     const unanchored = after.get('') ?? []
-    const isTail = (m: ChatMessage) => liveIds.has(m.id) || m.delivery === 'sending' || m.delivery === 'accepted'
+    const isTail = (m: ChatMessage) =>
+      liveIds.has(m.id) ||
+      m.delivery === 'sending' ||
+      m.delivery === 'accepted' ||
+      m.delivery === 'no-reply'
     combined = unanchored.filter(m => !isTail(m))
     for (const [index, id] of Array.from(hydratedById.keys()).entries()) {
       combined.push(mergedHydrated[index]!, ...(after.get(id) ?? []))

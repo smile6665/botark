@@ -1447,22 +1447,40 @@ function stableShortHash(input: string): string {
 const ANON_PRIMARY_CANDIDATE_KEY = 'anon'
 
 export class GeminiWebStreamAccumulator {
+  private readonly expectedConversationId: string
   private readonly candidates = new Map<string, CandidateAccum>()
   private primaryId: string | undefined
   private fallbackConversationId = ''
   private fallbackResponseId = ''
   private reportedModel: string | undefined
   private seq = 0
+  lastFrameRejectedForeign = false
+
+  constructor(expectedConversationId?: string) {
+    const trimmed = expectedConversationId?.trim() ?? ''
+    this.expectedConversationId = trimmed
+      ? (trimmed.startsWith('c_') ? trimmed : `c_${trimmed}`)
+      : ''
+  }
+
+  private isForeignConversationId(rawCid: string | undefined): boolean {
+    if (!this.expectedConversationId || !rawCid) return false
+    const trimmed = rawCid.trim()
+    return Boolean(trimmed.startsWith('c_') && trimmed !== this.expectedConversationId)
+  }
 
   push(payload: unknown): GeminiWebTurnSnapshot | null {
-    const modelInFrame = extractReportedGeminiWebModel(payload)
-    if (modelInFrame) this.reportedModel = modelInFrame
     let found = false
     let seenAnon = false
+    let sawForeign = false
     const visit = (node: unknown, depth: number) => {
       if (depth > 8) return
       const candidate = extractCandidateFromNode(node)
       if (candidate) {
+        if (this.isForeignConversationId(candidate.conversationId)) {
+          sawForeign = true
+          return
+        }
         found = true
         if (!candidate.candidateId) {
           if (seenAnon) return
@@ -1494,12 +1512,21 @@ export class GeminiWebStreamAccumulator {
       }
       const arr = asArr(node)
       if (!arr) return
+      // Reject wrapper tuples explicitly scoped to a different conversation before recursing.
+      if (typeof arr[0] === 'string' && arr[0].startsWith('c_') && this.isForeignConversationId(arr[0])) {
+        sawForeign = true
+        return
+      }
       // Conversation-level frame wrapper can carry conversation/response IDs at the front.
-      if (typeof arr[0] === 'string' && arr[0].startsWith('c_')) this.fallbackConversationId = arr[0]
-      if (typeof arr[1] === 'string' && arr[1].startsWith('r_')) this.fallbackResponseId = arr[1]
+      if (typeof arr[0] === 'string' && isRealGeminiWebConversationId(arr[0])) this.fallbackConversationId = arr[0]
+      if (typeof arr[1] === 'string' && isRealGeminiWebResponseId(arr[1])) this.fallbackResponseId = arr[1]
       for (const child of arr) visit(child, depth + 1)
     }
     visit(payload, 0)
+    this.lastFrameRejectedForeign = sawForeign && !found
+    if (this.lastFrameRejectedForeign) return null
+    const modelInFrame = extractReportedGeminiWebModel(payload)
+    if (modelInFrame) this.reportedModel = modelInFrame
     if (!found && this.candidates.size === 0) return null
     this.seq++
     return this.snapshot(false)

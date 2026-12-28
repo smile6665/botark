@@ -677,7 +677,7 @@ describe('Gemini Web StreamGenerate turns', () => {
     resolveBoot(htmlResponse(APP_HTML))
     resolveConv(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/par1234567890`))
     await sendPromise
-    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true), { timeout: 6000 })
     expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ done: true, text: 'Parallel ok' })
   })
 
@@ -796,7 +796,8 @@ describe('Gemini Web StreamGenerate turns', () => {
         onEvent: (e) => events.push(e)
       })
       controllerRef.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_olddup1234567', null, null]], ['']]])))
-      await vi.waitFor(() => expect(events.some((e) => e.type === 'accepted')).toBe(true))
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'activity' && e.activityCode === 'waiting-confirmation')).toBe(true))
+      expect(events.some((e) => e.type === 'accepted')).toBe(false)
 
       await vi.advanceTimersByTimeAsync(12_100)
       await Promise.resolve()
@@ -2230,4 +2231,88 @@ describe('Gemini Web attachment uploads', () => {
     const inner5 = JSON.parse(JSON.parse(new URLSearchParams(String(finalStreamCalls[4]![1].body)).get('f.req')!)[1])
     expect(inner5[2].slice(0, 3)).toEqual(['c_race_cand', '', ''])
   })
+
+  it('never marks accepted on empty/old-id/new-r-only/foreign frames and ends ambiguous timeouts as DELIVERY_UNCONFIRMED', async () => {
+    const cases: Array<{ name: string; frame: string; expectActivity?: string; expectAccepted: boolean; expectSession: string }> = [
+      {
+        name: 'empty array',
+        frame: ")]}'\n\n" + wrb('hNvQHb', []),
+        expectAccepted: false,
+        expectSession: 'c_deliv_a'
+      },
+      {
+        name: 'existing session id only',
+        frame: ")]}'\n\n" + wrb('hNvQHb', [[[['c_deliv_a', null, null]], ['']]]),
+        expectActivity: 'waiting-confirmation',
+        expectAccepted: false,
+        expectSession: 'c_deliv_a'
+      },
+      {
+        name: 'old response id only',
+        frame: ")]}'\n\n" + wrb('hNvQHb', [[[['c_deliv_a', 'r_0', null]], ['']]]),
+        expectActivity: 'waiting-confirmation',
+        expectAccepted: false,
+        expectSession: 'c_deliv_a'
+      },
+      {
+        name: 'new response id without content',
+        frame: ")]}'\n\n" + wrb('hNvQHb', [[[['c_deliv_a', 'r_1', null]], ['']]]),
+        expectActivity: 'generating',
+        expectAccepted: false,
+        expectSession: 'c_deliv_a'
+      },
+      {
+        name: 'foreign conversation frame',
+        frame: ")]}'\n\n" + wrb('hNvQHb', [[[['c_deliv_b', 'r_7', 'rc_7']], ['Foreign']]]),
+        expectAccepted: false,
+        expectSession: 'c_deliv_a'
+      },
+      {
+        name: 'new candidate with content',
+        frame: ")]}'\n\n" + wrb('hNvQHb', [[[['c_deliv_a', 'r_1', 'rc_1']], ['Real reply']]]),
+        expectAccepted: true,
+        expectSession: 'c_deliv_a'
+      }
+    ]
+
+    for (const tc of cases) {
+      clearGeminiWebAccountState('acct')
+      fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+      await fetchGeminiWebBootstrap('acct')
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([
+        [['c_deliv_a', 'r_0', 'rc_0'], [1700000002, 0], [['Prev Q']], [[['rc_0', ['Prev A']]]]]
+      ]))
+      await fetchGeminiWebConversation('acct', 'c_deliv_a')
+      fetchRpc.mockClear()
+
+      fetchRpc.mockResolvedValueOnce(streamResponse([tc.frame]))
+      if (!tc.expectAccepted) {
+        for (let i = 0; i < 3; i++) {
+          fetchRpc.mockResolvedValueOnce(rpcConvResponse([
+            [['c_deliv_a', 'r_0', 'rc_0'], [1700000002, 0], [['Prev Q']], [[['rc_0', ['Prev A']]]]]
+          ]))
+        }
+      }
+      const events: GeminiWebTurnEvent[] = []
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_deliv_a',
+        clientMessageId: `msg-${tc.name.replace(/\s+/g, '-')}`, text: 'Check delivery',
+        onEvent: (e) => events.push(e)
+      })
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true), { timeout: 6000 })
+      expect(fetchRpc.mock.calls.filter(([u]) => String(u).includes('/StreamGenerate'))).toHaveLength(1)
+      expect(events.some((e) => e.type === 'accepted'), tc.name).toBe(tc.expectAccepted)
+      if (tc.expectActivity) {
+        expect(events.some((e) => e.type === 'activity' && e.activityCode === tc.expectActivity), tc.name).toBe(true)
+      }
+      const last = events.filter((e) => e.type === 'stream').at(-1)!
+      expect(last.sessionId, tc.name).toBe(tc.expectSession)
+      if (tc.expectAccepted) {
+        expect(last.text, tc.name).toBe('Real reply')
+        expect(last.error, tc.name).toBeUndefined()
+      } else {
+        expect(last.error?.code, tc.name).toBe('DELIVERY_UNCONFIRMED')
+      }
+    }
+  }, 30_000)
 })

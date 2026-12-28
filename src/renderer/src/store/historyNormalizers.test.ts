@@ -262,4 +262,46 @@ describe('Gemini Web refresh and live reply identity', () => {
     const result = refresh([q1, a1, q2, { ...a2, createdAt: 64500 }], history.slice(0, 3))
     expect(result.map(m => m.id)).toEqual(['r_1', a1.id, 'r_2', a2.id])
   })
+
+  it('preserves unconfirmed no-reply prompts, avoids text/time swallow, keeps them at tail, and isolates sessions', () => {
+    const unconfirmed: ChatMessage = {
+      ...msg('msg_u2', 'same prompt', 35000, 'user'),
+      delivery: 'no-reply',
+      error: '送达未确认，请先检查历史记录后再决定是否重发',
+      sessionId: 'c_sess_a'
+    }
+    const q1Same = { ...history[0]!, text: 'same prompt', createdAt: 34000, sessionId: 'c_sess_a' }
+    const a1Same = { ...history[1]!, createdAt: 34500, sessionId: 'c_sess_a' }
+    const q3 = { ...history[2]!, id: 'r_3', text: 'three', createdAt: 40000, sessionId: 'c_sess_a' }
+    const a3 = { ...history[3]!, id: 'rc_3', text: 'third', createdAt: 41000, sessionId: 'c_sess_a' }
+
+    // Middle unconfirmed prompt must NOT be swallowed or cleared by an older same-text prompt within 120s.
+    const keptMid = mergeHydratedMessages(
+      [q1Same, a1Same, unconfirmed, { ...q3, id: 'msg_3' }, { ...a3, id: 'geminiweb_rc_3' }],
+      [q1Same, a1Same, q3, a3],
+      undefined,
+      { geminiWeb: true, geminiWebSessionId: 'c_sess_a' }
+    )
+    const foundMid = keptMid.find((m) => m.id === 'msg_u2')
+    expect(foundMid).toMatchObject({ delivery: 'no-reply', error: unconfirmed.error })
+    expect(keptMid.map((m) => m.id)).toEqual(['r_1', 'geminiweb_rc_1', 'msg_u2', 'r_3', 'geminiweb_rc_3'])
+
+    // Unanchored unconfirmed prompt must stay at the tail behind older remote history, not jump to the front.
+    const keptTail = mergeHydratedMessages(
+      [unconfirmed],
+      [q1Same, a1Same],
+      [],
+      { geminiWeb: true, geminiWebSessionId: 'c_sess_a' }
+    )
+    expect(keptTail.map((m) => m.id)).toEqual(['r_1', 'geminiweb_rc_1', 'msg_u2'])
+
+    // Unconfirmed prompt from session A must NOT leak into session B.
+    const isolated = mergeHydratedMessages(
+      [unconfirmed],
+      [{ ...q1Same, sessionId: 'c_sess_b' }, { ...a1Same, sessionId: 'c_sess_b' }],
+      [],
+      { geminiWeb: true, geminiWebSessionId: 'c_sess_b' }
+    )
+    expect(isolated.some((m) => m.id === 'msg_u2')).toBe(false)
+  })
 })

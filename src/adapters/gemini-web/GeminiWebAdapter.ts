@@ -105,6 +105,9 @@ export class GeminiWebAdapter implements PlatformAdapter {
     const turn = this.pendingTurns.get(event.accountId)
     if (event.type === 'activity') {
       if (event.messageId && (!turn || event.messageId !== turn.id)) return
+      if (turn && event.sessionId) {
+        this.resolveTurnSession(turn, event.sessionId)
+      }
       // Keep the waiting-confirmation cue visible while a new session has not yet bound its c_* ID.
       if (
         turn &&
@@ -307,8 +310,12 @@ export class GeminiWebAdapter implements PlatformAdapter {
   }
 
   private sendError(status: number, message: string, accepted: boolean, code?: string): AdapterError {
-    if (accepted) {
-      const msg = code === 'STREAM_INTERRUPTED' ? '回复中断，已保留收到的内容' : message
+    if (accepted || code === 'DELIVERY_UNCONFIRMED') {
+      const msg = code === 'STREAM_INTERRUPTED'
+        ? '回复中断，已保留收到的内容'
+        : code === 'DELIVERY_UNCONFIRMED'
+          ? '送达未确认，请先检查历史记录后再决定是否重发'
+          : message
       const err = new AdapterError('no-reply', msg)
       if (status === 499) err.name = 'AbortError'
       return err

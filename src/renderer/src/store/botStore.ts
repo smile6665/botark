@@ -1133,7 +1133,10 @@ export const useBotStore = create<BotHubState>()(
               conversationId: targetSessionId
             })
             if (res?.ok) {
-              applyHydrated(geminiWebHistory(res.data, bot.id, accountId), { geminiWeb: true })
+              applyHydrated(
+                geminiWebHistory(res.data, bot.id, accountId, targetSessionId),
+                { geminiWeb: true, geminiWebSessionId: targetSessionId }
+              )
               const currentBot = get().bots.find((b) => b.id === bot.id)
               if (currentBot?.activeAccountId === accountId && currentBot.activeSessionId === targetSessionId) {
                 const partial = Boolean(res.data && typeof res.data === 'object' && (res.data as { partialHistory?: unknown }).partialHistory)
@@ -1228,6 +1231,9 @@ export const useBotStore = create<BotHubState>()(
       const loading = transcriptTransitions.get(botId)
       if (isCurrentSession(bot, selection) && (!loading || loading.sessionId !== bot.activeSessionId)) {
         trackActiveTurnSession(botId, message.accountId, sessionId)
+        if (bot.platformId === 'gemini-web' && !message.sessionId) {
+          updateMessage(botId, messageId, { sessionId })
+        }
         if (sessionId !== bot.activeSessionId) {
           const previousSessionId = get().bots.find((b) => b.id === botId)?.activeSessionId
           patchBot(botId, () => ({ activeSessionId: sessionId }))
@@ -1369,6 +1375,7 @@ export const useBotStore = create<BotHubState>()(
       botId,
       accountId: bot.activeAccountId,
       ...(bot.selectedAgentId ? { agentId: bot.selectedAgentId } : {}),
+      ...(bot.platformId === 'gemini-web' && bot.activeSessionId ? { sessionId: bot.activeSessionId } : {}),
       role: 'user',
       text,
       createdAt: Date.now(),
@@ -1985,11 +1992,13 @@ export const useBotStore = create<BotHubState>()(
         return deliver(botId, messageId, true, hooks)
       }
       const agentId = input.agentId ?? bot.selectedAgentId
+      const outboxSessionId = input.sessionId ?? bot.activeSessionId
       const message: ChatMessage = {
         id: messageId,
         botId,
         accountId: input.accountId,
         ...(agentId ? { agentId } : {}),
+        ...(bot.platformId === 'gemini-web' && outboxSessionId ? { sessionId: outboxSessionId } : {}),
         role: 'user',
         text: trimmed,
         createdAt: Date.now(),
@@ -2696,8 +2705,8 @@ export const useBotStore = create<BotHubState>()(
         reportHistoryError(target, selection, new Error(res.message))
         return
       }
-      const hydrated = geminiWebHistory(res.data, botId, bot.activeAccountId)
-      if (hydrated) commitHistory(target, selection, before, hydrated, { geminiWeb: true })
+      const hydrated = geminiWebHistory(res.data, botId, bot.activeAccountId, sessionId)
+      if (hydrated) commitHistory(target, selection, before, hydrated, { geminiWeb: true, geminiWebSessionId: sessionId })
       const partial = Boolean(res.data && typeof res.data === 'object' && (res.data as { partialHistory?: unknown }).partialHistory)
       setChatActionError(target.id, partial ? '仅显示部分历史，可重试' : undefined)
     },

@@ -2410,6 +2410,7 @@ export type GeminiWebMainEvent =
       type: 'activity'
       accountId: string
       messageId?: string
+      sessionId?: string
       activityCode: string
       activityText?: string | null
       busy: boolean

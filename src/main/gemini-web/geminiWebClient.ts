@@ -2070,9 +2070,15 @@ export async function sendAndStreamGeminiWebMessage(
         bufferTailLen: streamState.bufferTailLen,
         ...timings
       })
+      const isAmbiguousTimeout =
+        !streamState.accepted && (errCode === 'STREAM_IDLE_TIMEOUT' || errCode === 'TURN_TIMEOUT')
+      const terminalCode = isAmbiguousTimeout ? 'DELIVERY_UNCONFIRMED' : errCode
+      const terminalMessage = isAmbiguousTimeout
+        ? '送达未确认，请先检查历史记录后再决定是否重发'
+        : message
       emitTerminal({
         type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
-        text: '', done: true, error: { status, message, ...(errCode ? { code: errCode } : {}) }
+        text: '', done: true, error: { status, message: terminalMessage, ...(terminalCode ? { code: terminalCode } : {}) }
       })
     }).finally(() => {
       if (activeRuns.get(accountId) === run) activeRuns.delete(accountId)
@@ -2216,7 +2222,7 @@ async function consumeGeminiWebStream(opts: {
   const streamState: GeminiWebStreamState = opts.streamState ?? { firstFrameReceived: false, accepted: false, stallChecks: 0 }
   const startedAtMs = opts.startedAtMs ?? Date.now()
   const timings = opts.timings ?? {}
-  const accumulator = new GeminiWebStreamAccumulator()
+  const accumulator = new GeminiWebStreamAccumulator(opts.initialSessionId || undefined)
   const parser = new GeminiWebBatchexecuteParser()
   const transport = new AbortController()
   const streamSignal = AbortSignal.any([signal, transport.signal])
@@ -2227,6 +2233,8 @@ async function consumeGeminiWebStream(opts: {
   const overallSignal = AbortSignal.any([streamSignal, overallController.signal])
 
   let accepted = false
+  let waitingConfirmationEmitted = false
+  let turnProcessingEmitted = false
   let lastDisplay: DisplaySnapshot | null = null
   const getLastDisplay = (): DisplaySnapshot | null => lastDisplay
   let lastResponseId = ''
@@ -2260,7 +2268,11 @@ async function consumeGeminiWebStream(opts: {
     opts.preSendCursor?.responseId || opts.preSendCursor?.candidateId
   )
   const canPollHistory = (): boolean => Boolean(
-    run.sessionId && (accepted || (opts.initialSessionId && hasReliablePreSendBoundary))
+    run.sessionId && (
+      accepted ||
+      !opts.initialSessionId ||
+      hasReliablePreSendBoundary
+    )
   )
 
   const commitTurnCursorOnce = (
@@ -2469,20 +2481,29 @@ async function consumeGeminiWebStream(opts: {
     }
   }
 
-  const markAccepted = (sid: string) => {
-    if (sid) {
-      if (!cursorSessionId) {
-        cursorSessionId = sid
-        cursorEpoch = cursorEpochs.get(cursorKey(accountId, sid)) ?? 0
-      }
-      if (accepted && streamState.hadSessionOnAccept === false && !run.sessionId) {
-        streamState.sessionLateBound = true
-      }
-      run.sessionId = sid
-      if (getAccountGeneration(accountId) === runGeneration) {
-        knownAccounts.add(accountId)
-      }
+  const isForeignSessionId = (sid: string | undefined): boolean => Boolean(
+    sid && opts.initialSessionId &&
+    normalizeGeminiWebConversationId(sid) !== normalizeGeminiWebConversationId(opts.initialSessionId)
+  )
+
+  const markSessionBound = (sid: string): boolean => {
+    if (!sid || isForeignSessionId(sid)) return false
+    if (!cursorSessionId) {
+      cursorSessionId = sid
+      cursorEpoch = cursorEpochs.get(cursorKey(accountId, sid)) ?? 0
     }
+    if (accepted && streamState.hadSessionOnAccept === false && !run.sessionId) {
+      streamState.sessionLateBound = true
+    }
+    run.sessionId = sid
+    if (getAccountGeneration(accountId) === runGeneration) {
+      knownAccounts.add(accountId)
+    }
+    return true
+  }
+
+  const markAccepted = (sid: string) => {
+    if (sid) markSessionBound(sid)
     if (accepted) return
     accepted = true
     streamState.accepted = true
@@ -2501,7 +2522,7 @@ async function consumeGeminiWebStream(opts: {
     const snap = accumulator.snapshot(done)
     if (snap) {
       if (snap.reportedModel) lastReportedModel = snap.reportedModel
-      if (snap.conversationId) markAccepted(snap.conversationId)
+      if (snap.conversationId) markSessionBound(snap.conversationId)
       if (isRealGeminiWebResponseId(snap.responseId) && snap.responseId !== opts.preSendCursor?.responseId) {
         lastResponseId = snap.responseId
       }
@@ -2689,23 +2710,45 @@ async function consumeGeminiWebStream(opts: {
         timings.firstFrameMs = Date.now() - startedAtMs
       }
       accumulator.push(event.payload)
+      if (accumulator.lastFrameRejectedForeign) continue
       const currentSnap = accumulator.snapshot(false)
+      if (currentSnap?.conversationId && isForeignSessionId(currentSnap.conversationId)) continue
+      if (currentSnap?.conversationId) markSessionBound(currentSnap.conversationId)
       const hasNewResponseId = Boolean(
         isRealGeminiWebResponseId(currentSnap?.responseId) &&
         currentSnap!.responseId !== opts.preSendCursor?.responseId
       )
-      const hasNewCandidateId = Boolean(
-        isRealGeminiWebCandidateId(currentSnap?.candidateId) &&
-        currentSnap!.candidateId !== opts.preSendCursor?.candidateId
-      )
-      const hasMeaningfulSignal = Boolean(
-        (currentSnap?.conversationId && currentSnap.conversationId !== opts.initialSessionId) ||
-        hasNewResponseId ||
-        hasNewCandidateId ||
-        hasDisplayContent(currentSnap)
-      )
-      if (hasMeaningfulSignal) {
+      const hasContent = hasDisplayContent(currentSnap)
+      if (hasContent) {
         markAccepted(run.sessionId || currentSnap?.conversationId || '')
+      } else if (hasNewResponseId) {
+        if (!accepted && !turnProcessingEmitted) {
+          turnProcessingEmitted = true
+          onEvent({
+            type: 'activity',
+            accountId,
+            messageId,
+            sessionId: run.sessionId,
+            activityCode: 'generating',
+            activityText: 'Gemini 正在处理…',
+            busy: true
+          })
+        }
+        scheduleStallCheck()
+      } else if (currentSnap?.conversationId) {
+        if (!accepted && !waitingConfirmationEmitted) {
+          waitingConfirmationEmitted = true
+          onEvent({
+            type: 'activity',
+            accountId,
+            messageId,
+            sessionId: run.sessionId,
+            activityCode: 'waiting-confirmation',
+            activityText: '等待 Gemini 确认…',
+            busy: true
+          })
+        }
+        scheduleStallCheck()
       }
       publish(false)
     }
@@ -2813,15 +2856,15 @@ async function consumeGeminiWebStream(opts: {
         commitTurnCursorOnce(run.sessionId, lastResponseId, lastCandidateId || undefined, true)
       }
       streamState.recoveryOutcome = remainingChecks > 0 ? 'MISS' : 'SKIPPED'
-      const emptyError = new GeminiWebRpcError(502, 'Gemini Web returned no StreamGenerate payload')
-      if (!accepted) throw emptyError
+      const emptyError = new GeminiWebRpcError(502, 'Gemini Web returned no StreamGenerate payload', 'DELIVERY_UNCONFIRMED')
       finishOnce({
         type: 'stream', accountId, conversationId, sessionId: run.sessionId, messageId,
-        text: '', done: true, error: { status: emptyError.status, message: emptyError.message }
+        text: '', done: true, error: { status: emptyError.status, code: emptyError.code, message: emptyError.message }
       }, {
         phase: 'first-frame',
         outcome: 'network',
-        httpStatus: emptyError.status
+        httpStatus: emptyError.status,
+        errorCode: emptyError.code
       })
       return
     }
@@ -2851,7 +2894,7 @@ async function consumeGeminiWebStream(opts: {
     if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
       throw error
     }
-    if (accepted && run.sessionId && !recoveryAttempted) {
+    if (run.sessionId && canPollHistory() && !recoveryAttempted) {
       const remainingChecks = Math.max(1, MAX_STALL_RECOVERY_CHECKS - streamState.stallChecks)
       const match = await recoverGeminiWebReplyFromHistory(
         accountId,

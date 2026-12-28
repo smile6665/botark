@@ -227,6 +227,8 @@ export interface ChatMessage {
   accountId: string
   /** Optional Grok agentId scoping this message when multiple agents share one bot/account. */
   agentId?: string
+  /** Optional cloud sessionId scoping this message (e.g. Gemini Web) across session switches. */
+  sessionId?: string
   role: MessageRole
   text: string
   createdAt: number
