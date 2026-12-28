@@ -54,6 +54,7 @@ import {
 } from './schedules/schedulesIpc'
 import { todayCancelLogin } from './today/todayClient'
 import { applyAllStoredProxies } from './muse/accountProxy'
+import { startMihomoIfEnabled, stopMihomo } from './muse/mihomoManager'
 import { closeAllLocalProxyBridges } from './localProxyBridge'
 import { hardenVaultFilePermissions, registerVaultIpc } from './securityVault'
 import { getAppWindowIcon } from './appIcon'
@@ -380,7 +381,8 @@ app.on('before-quit', (event) => {
     stopDispatchConnector({ awaitPending: true }),
     stopMobileSyncServer(),
     stopPeerSync(),
-    closeAllLocalProxyBridges()
+    closeAllLocalProxyBridges(),
+    stopMihomo()
   ])
   const deadline = new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, 2500)
@@ -400,6 +402,8 @@ app.on('will-quit', () => {
 app.whenReady().then(async () => {
   if (!gotLock) return
   hardenVaultFilePermissions()
+  // Start managed Mihomo listeners (when enabled) before applying stored account proxies.
+  await startMihomoIfEnabled().catch((err) => console.warn('[mihomo] startup failed', err))
   // Finish restoring the Chromium partitions before starting account clients.
   await applyAllStoredProxies()
   registerWebViewIpc()

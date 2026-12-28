@@ -106,7 +106,13 @@ export const MUSE_CHANNELS = {
   removeProxyPoolItem: 'bothub:muse:proxy-pool:remove',
   clearProxyPool: 'bothub:muse:proxy-pool:clear',
   assignProxyPool: 'bothub:muse:proxy-pool:assign',
-  testProxyPool: 'bothub:muse:proxy-pool:test'
+  testProxyPool: 'bothub:muse:proxy-pool:test',
+  mihomoStatus: 'bothub:muse:mihomo:status',
+  mihomoSaveConfig: 'bothub:muse:mihomo:save',
+  mihomoListNodes: 'bothub:muse:mihomo:nodes',
+  mihomoSelectNode: 'bothub:muse:mihomo:select',
+  mihomoRefreshSub: 'bothub:muse:mihomo:refresh',
+  mihomoProbeBindings: 'bothub:muse:mihomo:probe'
 } as const
 
 export interface MuseEnsureRequest {
@@ -347,6 +353,47 @@ export interface MuseProxyTestResult {
   error?: string
   /** Timestamp (epoch ms) when the check finished. */
   checkedAt: number
+}
+
+export interface MihomoBindingView {
+  accountId: string
+  slot: number
+  port: number
+  nodeName?: string
+}
+
+/** Renderer-safe Mihomo status (subscription URL and controller secret are never returned). */
+export interface MihomoStatusView {
+  enabled: boolean
+  running: boolean
+  pid?: number
+  corePath?: string
+  coreVersion?: string
+  basePort: number
+  controllerPort?: number
+  interfaceName?: string
+  availableInterfaces: string[]
+  providerProxy: string
+  hasSubscription: boolean
+  nodeCount: number
+  bindings: MihomoBindingView[]
+  lastError?: string
+}
+
+export interface MihomoConfigInput {
+  enabled?: boolean
+  corePath?: string
+  /** Blank string preserves existing encrypted subscription URL unless `clearSubscription` is true. */
+  subscriptionUrl?: string
+  clearSubscription?: boolean
+  basePort?: number
+  interfaceName?: string
+  providerProxy?: string
+}
+
+export interface MihomoNodeItem {
+  name: string
+  assignedAccountIds?: string[]
 }
 
 export interface MuseIdentityView {

@@ -199,7 +199,15 @@ const bridge: BotHubBridge = {
     removeProxyPoolItem: (id) => ipcRenderer.invoke(MUSE_CHANNELS.removeProxyPoolItem, id),
     clearProxyPool: () => ipcRenderer.invoke(MUSE_CHANNELS.clearProxyPool),
     assignProxyPool: (accountIds, keepIds) => ipcRenderer.invoke(MUSE_CHANNELS.assignProxyPool, accountIds, keepIds),
-    testProxyPool: (ids) => ipcRenderer.invoke(MUSE_CHANNELS.testProxyPool, ids)
+    testProxyPool: (ids) => ipcRenderer.invoke(MUSE_CHANNELS.testProxyPool, ids),
+    mihomoStatus: () => ipcRenderer.invoke(MUSE_CHANNELS.mihomoStatus),
+    mihomoSaveConfig: (input) => ipcRenderer.invoke(MUSE_CHANNELS.mihomoSaveConfig, input),
+    mihomoListNodes: () => ipcRenderer.invoke(MUSE_CHANNELS.mihomoListNodes),
+    mihomoSelectNode: (accountId, nodeName) =>
+      ipcRenderer.invoke(MUSE_CHANNELS.mihomoSelectNode, accountId, nodeName),
+    mihomoRefreshSub: () => ipcRenderer.invoke(MUSE_CHANNELS.mihomoRefreshSub),
+    mihomoProbeBindings: (accountIds) =>
+      ipcRenderer.invoke(MUSE_CHANNELS.mihomoProbeBindings, accountIds)
   },
   updates: {
     check: () => ipcRenderer.invoke(UPDATE_CHANNELS.check),

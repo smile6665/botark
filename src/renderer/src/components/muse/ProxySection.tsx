@@ -1,7 +1,7 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Activity, CheckCircle2, Loader2, ShieldCheck, XCircle } from 'lucide-react'
-import type { MuseProxyConfigInput, MuseProxyMode, MuseProxyTestResult, MuseProxyView } from '@shared/ipc'
+import type { MihomoNodeItem, MihomoStatusView, MuseProxyConfigInput, MuseProxyMode, MuseProxyTestResult, MuseProxyView } from '@shared/ipc'
 import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { TextInput } from '@/components/ui/Field'
@@ -198,6 +198,10 @@ function AccountProxySection({ accountId }: { accountId: string }) {
   const [testResult, setTestResult] = useState<MuseProxyTestResult | null>(null)
   const [error, setError] = useState<string>()
   const [hint, setHint] = useState<string>()
+  const [mihomoStatus, setMihomoStatus] = useState<MihomoStatusView | null>(null)
+  const [mihomoNodes, setMihomoNodes] = useState<MihomoNodeItem[]>([])
+  const [switchingNode, setSwitchingNode] = useState(false)
+  const accounts = useBotStore((s) => s.accounts)
   const refreshRequest = useRef(0)
   const mutationRequest = useRef(0)
   const mutating = useRef(false)
@@ -229,6 +233,17 @@ function AccountProxySection({ accountId }: { accountId: string }) {
       setPort(next.port != null ? String(next.port) : '')
       setUsername(next.username || '')
       setPassword('')
+      if (muse.mihomoStatus) {
+        const ms = await muse.mihomoStatus().catch(() => null)
+        if (!current()) return
+        setMihomoStatus(ms)
+        if (ms?.running && muse.mihomoListNodes) {
+          const list = await muse.mihomoListNodes().catch(() => [])
+          if (current()) setMihomoNodes(list)
+        } else {
+          setMihomoNodes([])
+        }
+      }
     } catch (err) {
       if (current()) setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -341,6 +356,47 @@ function AccountProxySection({ accountId }: { accountId: string }) {
     }
   }
 
+  const selectNode = async (nodeName: string) => {
+    const muse = getBridge()?.muse
+    if (!muse?.mihomoSelectNode || !nodeName || switchingNode || saving || testing) return
+    const version = ++mutationRequest.current
+    const current = () => mounted.current && mutationRequest.current === version
+    mutating.current = true
+    setSwitchingNode(true)
+    setError(undefined)
+    setHint(undefined)
+    setTestResult(null)
+    try {
+      const res = await muse.mihomoSelectNode(accountId, nodeName)
+      if (!current()) return
+      setMihomoStatus(res.status)
+      setView(res.proxy)
+      setMode(res.proxy.mode)
+      setHost(res.proxy.host || '')
+      setPort(res.proxy.port != null ? String(res.proxy.port) : '')
+      setUsername(res.proxy.username || '')
+      setPassword('')
+      if (muse.mihomoListNodes) {
+        const list = await muse.mihomoListNodes().catch(() => mihomoNodes)
+        if (current()) setMihomoNodes(list)
+      }
+      setHint(
+        desktopCopy(
+          '已切换到节点 {0}（127.0.0.1:{1}），正在重连',
+          'Switched to node {0} (127.0.0.1:{1}), reconnecting',
+          [nodeName, res.proxy.port ?? '']
+        )
+      )
+    } catch (err) {
+      if (current()) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (current()) mutating.current = false
+      if (mounted.current) setSwitchingNode(false)
+    }
+  }
+
+  const activeBinding = mihomoStatus?.bindings.find((b) => b.accountId === accountId)
+
   if (!getBridge()?.muse?.getProxy) {
     return (
       <Section title={t('Account proxy')}>
@@ -361,6 +417,34 @@ function AccountProxySection({ accountId }: { accountId: string }) {
         <span>{desktopCopy("钥匙串加密存储 · 不可读时自动阻断直连", "Encrypted in Keychain. Direct connections are blocked if credentials can’t be read.")}</span>
       </p>
       <div className="flex flex-col gap-2">
+        {mihomoStatus?.running && mihomoNodes.length > 0 && (
+          <div className="flex flex-col gap-1 text-[12px]">
+            <span className="font-medium text-ink">
+              {desktopCopy('机场节点（Mihomo）', 'Airport node (Mihomo)')}
+            </span>
+            <Select
+              size="sm"
+              variant="field"
+              value={activeBinding?.nodeName || ''}
+              placeholder={desktopCopy('选择一个节点…', 'Select a node…')}
+              disabled={switchingNode || saving || testing}
+              onValueChange={(nextNode) => void selectNode(nextNode)}
+              options={mihomoNodes.map((n) => {
+                const others = (n.assignedAccountIds ?? []).filter((id) => id !== accountId)
+                return {
+                  value: n.name,
+                  label: n.name,
+                  description:
+                    others.length > 0
+                      ? desktopCopy('已被使用：{0}', 'In use by: {0}', [
+                          others.map((id) => accounts[id]?.displayName || id).join(', ')
+                        ])
+                      : undefined
+                }
+              })}
+            />
+          </div>
+        )}
         <div className="flex flex-col gap-1 text-[12px]">
           <span className="font-medium text-ink">{t('Mode')}</span>
           <Select

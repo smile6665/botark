@@ -22,6 +22,15 @@ import {
   type MuseProxyConfig,
   type MuseProxyMode
 } from './accountProxy'
+import {
+  getMihomoStatus,
+  listMihomoNodes,
+  probeMihomoBindings,
+  refreshMihomoSubscription,
+  saveMihomoConfig,
+  selectMihomoNodeForAccount
+} from './mihomoManager'
+import type { MihomoConfigInput } from '@shared/ipc'
 import { rebindGrokAccountWatch } from '../grok/grokWatchManager'
 import { rebindDotAccountNetwork } from '../dot/dotClient'
 import { cancelHarkWatch } from '../hark/harkClient'
@@ -355,6 +364,49 @@ export function registerMuseIpc(): void {
       (accId) => kept.has(accId) || [...managers.values()].some((m) => m.isLoginInFlight(accId)),
       pauseMuseAccountProxy
     )
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.mihomoStatus, async () => {
+    return getMihomoStatus()
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.mihomoSaveConfig, async (_event, input: unknown) => {
+    if (!input || typeof input !== 'object') throw new TypeError('Invalid mihomo config')
+    return saveMihomoConfig(input as MihomoConfigInput)
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.mihomoListNodes, async () => {
+    return listMihomoNodes()
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.mihomoRefreshSub, async () => {
+    return refreshMihomoSubscription()
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.mihomoProbeBindings, async (_event, accountIds?: unknown) => {
+    if (accountIds !== undefined && !Array.isArray(accountIds)) throw new TypeError('Invalid accountIds')
+    const filtered = Array.isArray(accountIds)
+      ? accountIds.filter((id): id is string => typeof id === 'string')
+      : undefined
+    return probeMihomoBindings(filtered)
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.mihomoSelectNode, async (event, accountId: unknown, nodeName: unknown) => {
+    if (typeof accountId !== 'string' || typeof nodeName !== 'string') {
+      throw new TypeError('Invalid accountId or nodeName')
+    }
+    managerFor(event)
+    let savedView = await getProxyView(accountId)
+    const { status } = await selectMihomoNodeForAccount(accountId, nodeName, async (id, cfg) => {
+      const resume = pauseMuseAccountProxy(id)
+      try {
+        savedView = await saveProxyConfig(id, cfg)
+        rebindNonMuseAccountStreams(id)
+      } finally {
+        resume()
+      }
+    })
+    return { status, proxy: savedView }
   })
 
   ipcMain.handle(MUSE_CHANNELS.selectOption, async (event, request: unknown) => {

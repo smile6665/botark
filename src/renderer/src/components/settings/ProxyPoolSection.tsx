@@ -10,6 +10,7 @@ import { useT } from '@/lib/i18n'
 import { proxyPoolArgsForAccounts, useBotStore } from '@/store/botStore'
 import type { Bot } from '@/types'
 import { errorMessage } from './PlatformAccountsSection'
+import { MihomoCard } from './MihomoCard'
 import type { SettingsActivity, SettingsTab } from './SettingsView'
 
 const PROXY_PLACEHOLDER = `# 支持每行一个代理（自动识别格式）：
@@ -302,6 +303,13 @@ export function ProxyPoolSection({
           </Button>
         )}
       </div>
+
+      <MihomoCard
+        credentialRevision={credentialRevision}
+        botsByAccountId={botsByAccountId}
+        activity={activity}
+        onProxyChanged={() => void refresh()}
+      />
 
       {/* Proxy Pool Importer Card */}
       <div className="rounded-2xl border border-line bg-surface p-4 shadow-soft">

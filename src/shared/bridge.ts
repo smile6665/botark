@@ -226,6 +226,12 @@ export interface MuseBridge {
   /** `keepIds`: accounts whose current slot is kept but who get no new one. */
   assignProxyPool(accountIds: string[], keepIds?: string[]): Promise<{ assignedCount: number; items: MuseProxyPoolItemView[] }>
   testProxyPool(ids?: string[]): Promise<Record<string, import('./ipc').MuseProxyTestResult>>
+  mihomoStatus(): Promise<import('./ipc').MihomoStatusView>
+  mihomoSaveConfig(input: import('./ipc').MihomoConfigInput): Promise<import('./ipc').MihomoStatusView>
+  mihomoListNodes(): Promise<import('./ipc').MihomoNodeItem[]>
+  mihomoSelectNode(accountId: string, nodeName: string): Promise<{ status: import('./ipc').MihomoStatusView; proxy: MuseProxyView }>
+  mihomoRefreshSub(): Promise<{ status: import('./ipc').MihomoStatusView; nodes: import('./ipc').MihomoNodeItem[] }>
+  mihomoProbeBindings(accountIds?: string[]): Promise<Record<string, import('./ipc').MuseProxyTestResult>>
 }
 
 export interface UpdateBridge {
