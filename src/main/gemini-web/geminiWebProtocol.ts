@@ -1447,7 +1447,7 @@ function stableShortHash(input: string): string {
 const ANON_PRIMARY_CANDIDATE_KEY = 'anon'
 
 export class GeminiWebStreamAccumulator {
-  private readonly expectedConversationId: string
+  private expectedConversationId: string
   private readonly candidates = new Map<string, CandidateAccum>()
   private primaryId: string | undefined
   private fallbackConversationId = ''
@@ -1456,31 +1456,47 @@ export class GeminiWebStreamAccumulator {
   private seq = 0
   lastFrameRejectedForeign = false
 
-  constructor(expectedConversationId?: string) {
+  constructor(expectedConversationId?: string, private readonly previous?: GeminiWebTurnCursor) {
     const trimmed = expectedConversationId?.trim() ?? ''
     this.expectedConversationId = trimmed
       ? (trimmed.startsWith('c_') ? trimmed : `c_${trimmed}`)
       : ''
   }
 
-  private isForeignConversationId(rawCid: string | undefined): boolean {
-    if (!this.expectedConversationId || !rawCid) return false
-    const trimmed = rawCid.trim()
-    return Boolean(trimmed.startsWith('c_') && trimmed !== this.expectedConversationId)
+  // A wrapper can scope a sibling rc_* candidate, so validate the whole frame
+  // before mutating the accumulated reply. Do not descend into candidate text.
+  private acceptsFrame(payload: unknown): boolean {
+    let session = this.expectedConversationId
+    let replay = false
+    let hasCandidate = false
+    const check = (node: unknown, depth: number): boolean => {
+      if (depth > 8 || !Array.isArray(node)) return true
+      const candidate = extractCandidateFromNode(node)
+      const cid = candidate ? candidate.conversationId : asStr(node[0])
+      if (isRealGeminiWebConversationId(cid)) {
+        if (session && session !== cid) return false
+        session = cid
+      }
+      if (candidate && (candidate.text || candidate.candidateId || candidate.raw.length > 2)) hasCandidate = true
+      const rid = candidate ? candidate.responseId : asStr(node[1])
+      if ((rid && rid === this.previous?.responseId) ||
+          (candidate?.candidateId && candidate.candidateId === this.previous?.candidateId)) replay = true
+      return Boolean(candidate) || node.every(child => check(child, depth + 1))
+    }
+    this.lastFrameRejectedForeign = !check(payload, 0)
+    if (this.lastFrameRejectedForeign || (replay && hasCandidate)) return false
+    this.expectedConversationId = session
+    return true
   }
 
   push(payload: unknown): GeminiWebTurnSnapshot | null {
+    if (!this.acceptsFrame(payload)) return null
     let found = false
     let seenAnon = false
-    let sawForeign = false
     const visit = (node: unknown, depth: number) => {
       if (depth > 8) return
       const candidate = extractCandidateFromNode(node)
       if (candidate) {
-        if (this.isForeignConversationId(candidate.conversationId)) {
-          sawForeign = true
-          return
-        }
         found = true
         if (!candidate.candidateId) {
           if (seenAnon) return
@@ -1512,19 +1528,12 @@ export class GeminiWebStreamAccumulator {
       }
       const arr = asArr(node)
       if (!arr) return
-      // Reject wrapper tuples explicitly scoped to a different conversation before recursing.
-      if (typeof arr[0] === 'string' && arr[0].startsWith('c_') && this.isForeignConversationId(arr[0])) {
-        sawForeign = true
-        return
-      }
       // Conversation-level frame wrapper can carry conversation/response IDs at the front.
       if (typeof arr[0] === 'string' && isRealGeminiWebConversationId(arr[0])) this.fallbackConversationId = arr[0]
       if (typeof arr[1] === 'string' && isRealGeminiWebResponseId(arr[1])) this.fallbackResponseId = arr[1]
       for (const child of arr) visit(child, depth + 1)
     }
     visit(payload, 0)
-    this.lastFrameRejectedForeign = sawForeign && !found
-    if (this.lastFrameRejectedForeign) return null
     const modelInFrame = extractReportedGeminiWebModel(payload)
     if (modelInFrame) this.reportedModel = modelInFrame
     if (!found && this.candidates.size === 0) return null

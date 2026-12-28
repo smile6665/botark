@@ -230,7 +230,7 @@ const WORKSPACE_COMPACTION_LIMITS = [
 
 type CompactionLimit = (typeof WORKSPACE_COMPACTION_LIMITS)[number]
 
-function stripAttachmentBytes(message: ChatMessage): ChatMessage {
+export function stripAttachmentBytes(message: ChatMessage): ChatMessage {
   return message.attachments?.some((a) => a.dataBase64)
     ? { ...message, attachments: message.attachments.map(({ dataBase64: _bytes, ...rest }) => rest) }
     : message
@@ -529,7 +529,7 @@ export function clearNoReplyFlag(list: ChatMessage[], accountId?: string): ChatM
   for (let i = list.length - 1; i >= 0; i--) {
     const m = list[i]!
     if (m.role !== "user" || (accountId !== undefined && m.accountId !== accountId)) continue
-    if (m.delivery !== "no-reply" && m.delivery !== "accepted") return list
+    if (m.deliveryUnconfirmed || (m.delivery !== "no-reply" && m.delivery !== "accepted")) return list
     const next = list.slice()
     next[i] = { ...m, delivery: "sent", error: undefined }
     return next

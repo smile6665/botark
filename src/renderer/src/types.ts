@@ -233,6 +233,8 @@ export interface ChatMessage {
   text: string
   createdAt: number
   delivery?: MessageDelivery
+  /** A later, unrelated reply cannot confirm this message. */
+  deliveryUnconfirmed?: boolean
   error?: string
   /** Platform id of the quoted message when replying to a specific bubble. */
   replyToId?: string

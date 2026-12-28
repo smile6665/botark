@@ -178,7 +178,7 @@ export function resetOutboxPumpLifecycle(): void {
   inFlightItems.clear()
 }
 
-async function deliverClaimedItem(queueKey: string, claimed: OutboxItem, epoch: number): Promise<boolean> {
+async function deliverClaimedItem(queueKey: string, claimed: OutboxItem, epoch: number, force: boolean): Promise<boolean> {
   const outbox = useOutboxStore.getState()
   let ackSent = false
   const onAccepted = () => {
@@ -193,6 +193,7 @@ async function deliverClaimedItem(queueKey: string, claimed: OutboxItem, epoch: 
             claimed.target.botId,
             {
               itemId: claimed.id,
+              ...(force ? { explicitResend: true } : {}),
               accountId: claimed.target.accountId,
               ...(claimed.target.sessionId ? { sessionId: claimed.target.sessionId } : {}),
               ...(claimed.target.agentId ? { agentId: claimed.target.agentId } : {}),
@@ -223,6 +224,12 @@ async function deliverClaimedItem(queueKey: string, claimed: OutboxItem, epoch: 
       return outcome.ok
     }
 
+    if ('deliveryUnconfirmed' in outcome && outcome.deliveryUnconfirmed) {
+      await useOutboxStore.getState().release(claimed.id, 'failed', {
+        reason: 'delivery-unconfirmed', error: outcome.error
+      })
+      return false
+    }
     if (outcome.failureKind === 'busy-offline') {
       await useOutboxStore.getState().release(claimed.id, 'requeue')
       return false
@@ -265,6 +272,10 @@ async function runPumpPass(epoch: number): Promise<boolean> {
     if (!head || head.status !== 'queued' || inFlightItems.has(head.id)) continue
     const keyForHead = outboxQueueKey(head.target)
     const force = outbox.isForceSend(head.id)
+    if (head.deliveryUnconfirmed && !force) {
+      await outbox.pause(keyForHead, 'delivery-unconfirmed', head.lastError)
+      continue
+    }
     const gate = evaluateOutboxTargetGate(head, snapshotOutboxGate(), force)
     if (!gate.ready) {
       if (gate.reason === 'missing') {
@@ -277,7 +288,7 @@ async function runPumpPass(epoch: number): Promise<boolean> {
     try {
       const claimed = await useOutboxStore.getState().claim(head.id)
       if (!claimed || epoch !== lifecycleEpoch) continue
-      if (await deliverClaimedItem(keyForHead, claimed, epoch)) progressed = true
+      if (await deliverClaimedItem(keyForHead, claimed, epoch, force)) progressed = true
     } finally {
       inFlightItems.delete(head.id)
     }
@@ -332,7 +343,7 @@ export async function reconcileInterruptedOutbox(): Promise<void> {
           (candidate.attachments?.length ?? 0) === (item.attachments?.length ?? 0)
       )
       if (
-        message &&
+        message && !message.deliveryUnconfirmed && !item.deliveryUnconfirmed &&
         (message.delivery === 'sent' ||
           message.delivery === 'accepted' ||
           message.delivery === 'no-reply' ||

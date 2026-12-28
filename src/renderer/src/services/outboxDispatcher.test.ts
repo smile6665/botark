@@ -136,6 +136,30 @@ describe('outboxDispatcher', () => {
     ])
   })
 
+  it('requires explicit resend for a Gemini delivery that was never confirmed', async () => {
+    useBotStore.setState({ bots: [{ ...bot, platformId: 'gemini-web' }] })
+    const adapter = new HermesAdapter()
+    vi.spyOn(adapterRegistry, 'get').mockReturnValue(adapter)
+    vi.spyOn(adapter, 'getStatus').mockReturnValue('online')
+    const send = vi.spyOn(adapter, 'sendMessage')
+      .mockRejectedValueOnce(new AdapterError('no-reply', 'Unconfirmed'))
+      .mockResolvedValue({ messageId: 'ok', acceptedAt: 1 })
+    const outbox = useOutboxStore.getState
+    await outbox().enqueue({ id: 'out_uncertain', target, text: 'First' })
+    await pumpOutbox()
+    expect(outbox().queues[queueKey]?.items[0]?.deliveryUnconfirmed).toBe(true)
+    await outbox().resume(queueKey)
+    await pumpOutbox()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(outbox().queues[queueKey]?.items).toHaveLength(1)
+    await outbox().sendNow('out_uncertain')
+    await pumpOutbox()
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(outbox().queues[queueKey]).toBeUndefined()
+    expect(useBotStore.getState().geminiWebPending).toEqual([])
+    expect(useBotStore.getState().messages[bot.id]?.[0]?.delivery).toBe('sent')
+  })
+
   it('pauses immediately on auth or adapter error and never auto-fires the remaining queue', async () => {
     const adapter = new HermesAdapter()
     vi.spyOn(adapterRegistry, 'get').mockReturnValue(adapter)

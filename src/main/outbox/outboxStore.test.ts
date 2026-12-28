@@ -27,6 +27,20 @@ describe('OutboxStore', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  it('keeps an unconfirmed item paused across reload and normal resume', () => {
+    const store = new OutboxStore({ filePath })
+    const key = outboxQueueKey(target)
+    store.enqueue(draft('out_1', 'test'))
+    store.claim('out_1')
+    store.release('out_1', { outcome: 'failed', reason: 'delivery-unconfirmed' })
+    const restored = new OutboxStore({ filePath })
+    restored.resume(key)
+    expect(restored.claim('out_1')).toBeNull()
+    expect(restored.getQueue(key)?.items[0]?.deliveryUnconfirmed).toBe(true)
+    restored.sendNow('out_1')
+    expect(restored.claim('out_1')?.status).toBe('sending')
+  })
+
   it('persists atomically with 0600 permissions and reloads queued follow-ups with attachments', () => {
     const store = new OutboxStore({ filePath, now: () => now })
     const created = store.enqueue(

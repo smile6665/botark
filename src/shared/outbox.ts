@@ -41,6 +41,7 @@ export type OutboxPauseReason =
   | 'stopped'
   | 'auth'
   | 'adapter-error'
+  | 'delivery-unconfirmed'
   | 'interrupted'
   | 'room-stopped'
   | 'round-limit'
@@ -90,6 +91,7 @@ export interface OutboxItem {
   createdAt: string
   updatedAt: string
   lastError?: string
+  deliveryUnconfirmed?: boolean
   /** True once the adapter accepted the send; prevents reload double-sends. */
   acknowledged?: boolean
 }
@@ -162,6 +164,7 @@ const PAUSE_REASONS: readonly OutboxPauseReason[] = [
   'stopped',
   'auth',
   'adapter-error',
+  'delivery-unconfirmed',
   'interrupted',
   'room-stopped',
   'round-limit'
@@ -378,6 +381,7 @@ function normalizeItem(raw: unknown, nowIso: string): OutboxItem | null {
     createdAt: cleanIso(raw['createdAt']) ?? nowIso,
     updatedAt: cleanIso(raw['updatedAt']) ?? nowIso,
     ...(lastError ? { lastError } : {}),
+    ...(raw['deliveryUnconfirmed'] === true ? { deliveryUnconfirmed: true } : {}),
     ...(raw['acknowledged'] === true ? { acknowledged: true } : {})
   }
 }

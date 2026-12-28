@@ -2070,10 +2070,12 @@ export async function sendAndStreamGeminiWebMessage(
         bufferTailLen: streamState.bufferTailLen,
         ...timings
       })
-      const isAmbiguousTimeout =
-        !streamState.accepted && (errCode === 'STREAM_IDLE_TIMEOUT' || errCode === 'TURN_TIMEOUT')
-      const terminalCode = isAmbiguousTimeout ? 'DELIVERY_UNCONFIRMED' : errCode
-      const terminalMessage = isAmbiguousTimeout
+      const unconfirmed = !streamState.accepted && (
+        errCode === 'STREAM_IDLE_TIMEOUT' || errCode === 'TURN_TIMEOUT' ||
+        errCode === 'NETWORK' || errCode === 'TRANSPORT_ABORTED'
+      )
+      const terminalCode = unconfirmed ? 'DELIVERY_UNCONFIRMED' : errCode
+      const terminalMessage = unconfirmed
         ? '送达未确认，请先检查历史记录后再决定是否重发'
         : message
       emitTerminal({
@@ -2171,8 +2173,8 @@ function hasDisplayContent(snap: {
 } | null | undefined): boolean {
   return Boolean(
     snap && (
-      snap.text ||
-      snap.thought ||
+      snap.text?.trim() ||
+      snap.thought?.trim() ||
       (snap.tools && snap.tools.length > 0) ||
       (snap.media && snap.media.length > 0) ||
       (snap.richWidgets && snap.richWidgets.length > 0)
@@ -2222,7 +2224,7 @@ async function consumeGeminiWebStream(opts: {
   const streamState: GeminiWebStreamState = opts.streamState ?? { firstFrameReceived: false, accepted: false, stallChecks: 0 }
   const startedAtMs = opts.startedAtMs ?? Date.now()
   const timings = opts.timings ?? {}
-  const accumulator = new GeminiWebStreamAccumulator(opts.initialSessionId || undefined)
+  const accumulator = new GeminiWebStreamAccumulator(opts.initialSessionId || undefined, opts.preSendCursor)
   const parser = new GeminiWebBatchexecuteParser()
   const transport = new AbortController()
   const streamSignal = AbortSignal.any([signal, transport.signal])
@@ -2420,7 +2422,8 @@ async function consumeGeminiWebStream(opts: {
         const hasNewMedia = (mergedMedia?.length ?? 0) > (lastDisplay?.media?.length ?? 0)
         if (!isStrictExtension && !hasNewMedia) return match
 
-        const activeReplyId = ensureReplyId()
+        markAccepted(run.sessionId || '')
+        const activeReplyId = ensureReplyId(matchedCursor?.candidateId)
         const nextText = isStrictExtension ? recovered.text : currentText
         const nextDisplay: DisplaySnapshot = {
           sessionId: recovered.sessionId || run.sessionId || opts.initialSessionId,
@@ -2482,8 +2485,8 @@ async function consumeGeminiWebStream(opts: {
   }
 
   const isForeignSessionId = (sid: string | undefined): boolean => Boolean(
-    sid && opts.initialSessionId &&
-    normalizeGeminiWebConversationId(sid) !== normalizeGeminiWebConversationId(opts.initialSessionId)
+    sid && cursorSessionId &&
+    normalizeGeminiWebConversationId(sid) !== normalizeGeminiWebConversationId(cursorSessionId)
   )
 
   const markSessionBound = (sid: string): boolean => {
@@ -2734,7 +2737,7 @@ async function consumeGeminiWebStream(opts: {
             busy: true
           })
         }
-        scheduleStallCheck()
+        if (stallTimer === undefined) scheduleStallCheck()
       } else if (currentSnap?.conversationId) {
         if (!accepted && !waitingConfirmationEmitted) {
           waitingConfirmationEmitted = true
@@ -2748,7 +2751,7 @@ async function consumeGeminiWebStream(opts: {
             busy: true
           })
         }
-        scheduleStallCheck()
+        if (stallTimer === undefined) scheduleStallCheck()
       }
       publish(false)
     }
@@ -2973,6 +2976,9 @@ async function consumeGeminiWebStream(opts: {
       })
       return
     }
+    if (isRealGeminiWebResponseId(lastResponseId) && lastResponseId !== opts.preSendCursor?.responseId) {
+      commitTurnCursorOnce(run.sessionId, lastResponseId, lastCandidateId || undefined, true)
+    }
     throw error
   } finally {
     streamFinished = true
@@ -3081,7 +3087,7 @@ async function recoverGeminiWebReplyFromHistory(
     const turnMessages = nextUserOffset >= 0 ? afterPrompt.slice(0, nextUserOffset) : afterPrompt
     const candidates = turnMessages.filter((m) =>
       m.role === 'assistant' &&
-      (m.text || m.media?.length) &&
+      (m.text.trim() || m.media?.length) &&
       (!opts?.preSendCandidateId || m.id !== opts.preSendCandidateId)
     )
     const reply = opts?.expectedCandidateId

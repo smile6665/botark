@@ -1707,7 +1707,8 @@ describe('Gemini Web attachment uploads', () => {
           [["r_mine", ["Q1"], null, [1700000010, 0]], [["rc_mine", ["Maybe"], null, [1700000012, 0]]]]
         ]]});</script></html>`
       fetchRpc.mockResolvedValueOnce(htmlResponse(preHtml, `${GEMINI_WEB_ORIGIN}/app/amb1234567890`))
-      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_mine', ['Q1'], null, [1700000010, 0]], [['rc_mine', ['Maybe'], null, [1700000012, 0]]]]]]))
+      // The pre-send RPC must agree with preHtml. r_mine only appears after the POST.
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_0', ['Q0'], null, [1700000000, 0]], [['rc_0', ['A0'], null, [1700000001, 0]]]]]]))
       await fetchGeminiWebConversation('acct', 'c_amb1234567890')
       fetchRpc.mockClear()
 
@@ -2230,6 +2231,44 @@ describe('Gemini Web attachment uploads', () => {
     const finalStreamCalls = fetchRpc.mock.calls.filter(([url]) => String(url).includes('/StreamGenerate'))
     const inner5 = JSON.parse(JSON.parse(new URLSearchParams(String(finalStreamCalls[4]![1].body)).get('f.req')!)[1])
     expect(inner5[2].slice(0, 3)).toEqual(['c_race_cand', '', ''])
+  })
+
+  it('recovers at 12s despite repeated metadata, empty frames and a stale answer', async () => {
+    vi.useFakeTimers()
+    try {
+      const sid = 'c_deliv_a'
+      const turn = (n: number) => [[sid, 'r_' + n], [1700000000 + n, 0], [['Q' + n]], [[['rc_' + n, ['A' + n]]]]]
+      let stream!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({ start(c) { stream = c } })
+      const push = (data: unknown) => stream.enqueue(new TextEncoder().encode(wrb('hNvQHb', data)))
+      const events: GeminiWebTurnEvent[] = []
+      fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+      await fetchGeminiWebBootstrap('acct')
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([[turn(0)]]))
+      await fetchGeminiWebConversation('acct', sid)
+      fetchRpc.mockClear()
+      fetchRpc.mockResolvedValueOnce(new Response(body)).mockImplementation(async () => rpcConvResponse([[turn(1), turn(0)]]))
+      await sendAndStreamGeminiWebMessage({
+        accountId: 'acct', conversationId: 'bot-1', sessionId: sid, text: 'Q1', onEvent: e => events.push(e)
+      })
+      push([[[sid, 'r_0', 'rc_0'], ['A0']]])
+      push([[sid, 'r_1']])
+      push([[[sid, 'r_1', 'rc_1'], ['   ']]])
+      await vi.advanceTimersByTimeAsync(10_000)
+      push([])
+      push([[sid, 'r_1']])
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(events.some(e => e.type === 'accepted' || e.type === 'stream')).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(events.some(e => e.type === 'stream' && e.text === 'A1')).toBe(true)
+      expect(events.filter(e => e.type === 'accepted')).toHaveLength(1)
+      stream.close()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(events.filter(e => e.type === 'stream' && e.done)).toHaveLength(1)
+      expect(fetchRpc.mock.calls.filter(([url]) => url.includes('/StreamGenerate'))).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('never marks accepted on empty/old-id/new-r-only/foreign frames and ends ambiguous timeouts as DELIVERY_UNCONFIRMED', async () => {

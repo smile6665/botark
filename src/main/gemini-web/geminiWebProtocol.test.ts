@@ -298,6 +298,17 @@ describe('GeminiWebBatchexecuteParser', () => {
 })
 
 describe('GeminiWebStreamAccumulator', () => {
+  it('rejects foreign sibling candidates and locks a new chat to its first session', () => {
+    const acc = new GeminiWebStreamAccumulator()
+    acc.push([['c_A', 'r_1']])
+    acc.push([null, ['c_B', 'r_7'], null, null, [['rc_7', ['foreign']]]])
+    expect(acc.snapshot(false)).toMatchObject({ conversationId: 'c_A', text: '' })
+    acc.push([[['c_B', 'r_7', 'rc_7'], ['foreign']]])
+    expect(acc.lastFrameRejectedForeign).toBe(true)
+    acc.push([[['c_A', 'r_1', 'rc_1'], ['valid']]])
+    expect(acc.snapshot(true)).toMatchObject({ conversationId: 'c_A', text: 'valid' })
+  })
+
   it('reassembles cumulative snapshots and delta chunks while picking the primary draft', () => {
     const acc = new GeminiWebStreamAccumulator()
     acc.push([

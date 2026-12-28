@@ -707,7 +707,7 @@ export function mergeHydratedMessages(
   if (options?.geminiWeb) {
     for (const [answer, prompt] of precedingLocalUser) {
       if (!prompt || !answer.id.startsWith('geminiweb_rc_') || !prompt.id.startsWith('msg_') ||
-          prompt.delivery === 'failed' || hydratedById.has(prompt.id) || historyIdByLocal.has(prompt)) continue
+          prompt.deliveryUnconfirmed || prompt.delivery === 'failed' || hydratedById.has(prompt.id) || historyIdByLocal.has(prompt)) continue
       const remote = precedingRemoteUser.get(answer.id)
       if (!remote || existingById.has(remote.id) || localByHistoryId.has(remote.id) ||
           remote.text.trim() !== prompt.text.trim()) continue

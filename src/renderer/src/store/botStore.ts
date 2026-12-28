@@ -24,7 +24,7 @@ import {
 } from './botNaming'
 import {
   ATTACHMENTS_LOST_TEXT, clearNoReplyFlag, createDeliveryAttempts, deliveryAfterError,
-  formatDeliveryError, hasLostAttachments, isSupersededTurnError, sanitizePersisted, SEND_HARD_TIMEOUT_MS,
+  formatDeliveryError, hasLostAttachments, stripAttachmentBytes, isSupersededTurnError, sanitizePersisted, SEND_HARD_TIMEOUT_MS,
   SEND_STILL_PENDING_TEXT, SEND_TIMEOUT_TEXT, SendTimeoutError, withTimeout
 } from './delivery'
 import { createShardedWorkspaceStorage } from './workspaceStorage'
@@ -39,6 +39,7 @@ import { markStalledReply, replyWatchdog } from './replyWatchdog'
 import { useOutboxStore } from './outboxStore'
 
 export interface SendOutboxMessageInput {
+  explicitResend?: boolean
   itemId: string
   accountId: string
   sessionId?: string
@@ -54,6 +55,7 @@ export interface DeliverOutcome {
   accepted: boolean
   messageId?: string
   error?: string
+  deliveryUnconfirmed?: boolean
   failureKind?: 'busy-offline' | 'auth' | 'adapter-error' | 'superseded' | 'stopped'
 }
 
@@ -78,6 +80,7 @@ function partializeWorkspace(state: BotHubState) {
     bots: state.bots,
     accounts: persistedAccounts,
     messages: state.messages,
+    geminiWebPending: state.geminiWebPending?.map(stripAttachmentBytes),
     selectedBotId: state.selectedBotId,
     collapsedGroups: state.collapsedGroups,
     dismissedGrokAgents: state.dismissedGrokAgents,
@@ -133,6 +136,8 @@ export interface BotHubState {
   accounts: Record<string, BotAccount>
   /** Conversation per bot, keyed by bot id. */
   messages: Record<string, ChatMessage[]>
+  /** Unresolved sends survive replacement of the visible transcript. */
+  geminiWebPending?: ChatMessage[]
   /** Bot ids whose reply is currently being generated. */
   typing: Record<string, boolean>
   /** Per-account Muse agent.status phrase. */
@@ -680,9 +685,14 @@ export const useBotStore = create<BotHubState>()(
     const selection = markSessionSelection(bot.id)
     const before = get().messages[bot.id] ?? []
     if (bot.activeSessionId !== sessionId) {
-      transcriptTransitions.set(bot.id, { sessionId, previous: before })
+      const gemini = bot.platformId === 'gemini-web'
+      // Avoid retrying A's messages in B while B's history is loading.
+      transcriptTransitions.set(bot.id, { sessionId, previous: gemini ? [] : before })
       set((state) => ({
         ...clearedSession(state, bot),
+        ...(gemini ? { messages: { ...state.messages, [bot.id]: (state.geminiWebPending ?? []).filter(
+          m => m.botId === bot.id && m.accountId === bot.activeAccountId && m.sessionId === sessionId
+        ) } } : {}),
         bots: state.bots.map((b) => b.id === bot.id ? { ...b, activeSessionId: sessionId } : b)
       }))
     } else {
@@ -1222,7 +1232,16 @@ export const useBotStore = create<BotHubState>()(
     const selection = sessionSelections.get(botId)
     const bindingOrder = ++deliveryBindingOrder
     latestSessionBindingByBot.set(botId, { selection, order: bindingOrder })
-    if (retry) updateMessage(botId, messageId, { delivery: 'sending', error: undefined })
+    const gemini = bot.platformId === 'gemini-web'
+    let boundSession = message.sessionId ?? bot.activeSessionId
+    const matchesPending = (m: ChatMessage) =>
+      m.botId === botId && m.accountId === message.accountId && m.id === messageId
+    const forgetPending = () => {
+      if (gemini && get().geminiWebPending?.some(matchesPending)) {
+        set(s => ({ geminiWebPending: s.geminiWebPending?.filter(m => !matchesPending(m)) }))
+      }
+    }
+    if (retry) updateMessage(botId, messageId, { delivery: 'sending', error: undefined, deliveryUnconfirmed: undefined })
 
     const bindActiveSendSession = (sessionId?: string) => {
       if (!sessionId || !isCurrent()) return
@@ -1243,6 +1262,7 @@ export const useBotStore = create<BotHubState>()(
     }
 
     const applyReceipt = (receipt: SendReceipt) => {
+      forgetPending()
       if (!isCurrent()) return
       bindActiveSendSession(receipt.sessionId)
       const current = get().messages[botId]?.find((m) => m.id === messageId)
@@ -1258,7 +1278,9 @@ export const useBotStore = create<BotHubState>()(
     let accepted = false
     let timedOut = false
     const onAccepted = (sessionId?: string) => {
-      if (accepted || !isCurrent()) return
+      if (accepted) return
+      forgetPending()
+      if (!isCurrent()) return
       accepted = true
       emitBotDelivery({ type: 'phase', botId, phase: 'streaming' })
       bindActiveSendSession(sessionId)
@@ -1268,10 +1290,31 @@ export const useBotStore = create<BotHubState>()(
       ensureAccountLive(message.accountId, 'online', { onlyFrom: ['offline', 'error'] })
     }
     const onSessionResolved = (sessionId: string) => {
+      if (gemini && !boundSession) boundSession = sessionId
       if (!isCurrent()) return
       bindActiveSendSession(sessionId)
     }
+    const isUnconfirmed = (error: unknown) => gemini && !accepted &&
+      (error instanceof SendTimeoutError || (error instanceof AdapterError && error.code === 'no-reply'))
     const applyError = (error: unknown, late = false) => {
+      if (isUnconfirmed(error) && accountIsCurrent() && attempts.isCurrent(key, attempt)) {
+        const pending: ChatMessage = {
+          ...message, sessionId: boundSession, delivery: 'no-reply', deliveryUnconfirmed: true,
+          error: error instanceof SendTimeoutError ? SEND_STILL_PENDING_TEXT : errorMessage(error)
+        }
+        set(s => {
+          const current = s.bots.find(b => b.id === botId)
+          if (!current?.accountIds.includes(message.accountId)) return s
+          const list = s.messages[botId] ?? []
+          const visible = current.activeAccountId === message.accountId && current.activeSessionId === boundSession
+          const updated = list.some(matchesPending) ? list.map(m => matchesPending(m) ? pending : m) : [...list, pending]
+          return {
+            geminiWebPending: [...(s.geminiWebPending ?? []).filter(m => !matchesPending(m)), pending],
+            ...(visible ? { messages: { ...s.messages, [botId]: updated } } : {})
+          }
+        })
+        return
+      }
       if (!isCurrent()) return
       if (error instanceof SendTimeoutError && isCurrentSession(bot, selection)) get().finishReply(botId)
       const current = get().messages[botId]?.find((m) => m.id === messageId)
@@ -1355,7 +1398,10 @@ export const useBotStore = create<BotHubState>()(
       if (!hooks && (failureKind === 'auth' || failureKind === 'adapter-error')) {
         await pauseBotOutboxQueue(botId, message.accountId, failureKind === 'auth' ? 'auth' : 'adapter-error', detail)
       }
-      return { ok: false, accepted: accepted || failureKind === 'superseded', messageId, error: detail, failureKind }
+      return {
+        ok: false, accepted: accepted || failureKind === 'superseded', messageId, error: detail, failureKind,
+        ...(isUnconfirmed(error) ? { deliveryUnconfirmed: true } : {})
+      }
     } finally {
       if (!timedOut) finish()
     }
@@ -1450,7 +1496,10 @@ export const useBotStore = create<BotHubState>()(
         const drop = new Set(messageIds)
         const nextList = list.filter((m) => !drop.has(m.id))
         if (nextList.length === list.length) return state
-        return { messages: { ...state.messages, [botId]: nextList } }
+        return {
+          messages: { ...state.messages, [botId]: nextList },
+          geminiWebPending: state.geminiWebPending?.filter(m => m.botId !== botId || !drop.has(m.id))
+        }
       }),
 
     selectBot: (botId) => {
@@ -1889,6 +1938,7 @@ export const useBotStore = create<BotHubState>()(
         return {
           ...turn,
           bots: s.bots.filter((b) => b.id !== botId),
+          geminiWebPending: s.geminiWebPending?.filter(m => m.botId !== botId),
           messages,
           accounts: orphaned.reduce(omitKey<BotAccount>, turn.accounts),
           activity: orphaned.reduce(omitKey, turn.activity),
@@ -1981,6 +2031,18 @@ export const useBotStore = create<BotHubState>()(
       }
       const messageId = outboxMessageId(input.itemId)
       const existing = get().messages[botId]?.find((m) => m.id === messageId)
+      if (bot.platformId === 'gemini-web') {
+        const unresolved = get().geminiWebPending?.find(m => m.botId === botId && m.accountId === input.accountId && m.id === messageId)
+        if (unresolved || existing?.deliveryUnconfirmed) {
+          if (!input.explicitResend || (unresolved ?? existing)?.sessionId !== bot.activeSessionId) {
+            return { ok: false, accepted: false, deliveryUnconfirmed: true, messageId, error: unresolved?.error ?? existing?.error, failureKind: 'adapter-error' }
+          }
+          if (existing) {
+            updateMessage(botId, messageId, { text: trimmed, attachments: input.attachments })
+            return deliver(botId, messageId, true, hooks)
+          }
+        }
+      }
       if (existing) {
         if (existing.role !== 'user') {
           return { ok: false, accepted: false, messageId, error: 'Message ID is already in use', failureKind: 'adapter-error' }
@@ -2060,6 +2122,13 @@ export const useBotStore = create<BotHubState>()(
     retryMessage: async (botId, messageId) => {
       const message = get().messages[botId]?.find((m) => m.id === messageId)
       if (!message || (message.delivery !== 'failed' && message.delivery !== 'no-reply')) return
+      if (message.deliveryUnconfirmed) {
+        const bot = get().bots.find(b => b.id === botId)
+        if (bot?.activeSessionId !== message.sessionId || bot?.activeAccountId !== message.accountId) return
+        const key = outboxQueueKey({ kind: 'bot', botId, accountId: message.accountId })
+        const item = useOutboxStore.getState().queues[key]?.items.find(i => outboxMessageId(i.id) === messageId)
+        if (item) return useOutboxStore.getState().sendNow(item.id)
+      }
       // Retrying would silently drop the files (or send an empty message).
       if (hasLostAttachments(message)) {
         // Keep "delivered" messages delivered: looking unsent invites a duplicate.
@@ -2728,6 +2797,9 @@ export const useBotStore = create<BotHubState>()(
       if (!bot || bot.platformId !== 'gemini-web' || !api?.rpc) return
       const res = await api.rpc({ accountId: bot.activeAccountId, action: 'deleteConversation', conversationId: sessionId })
       if (!res.ok) throw new Error(res.message)
+      set(s => ({ geminiWebPending: s.geminiWebPending?.filter(
+        m => m.accountId !== bot.activeAccountId || m.sessionId !== sessionId
+      ) }))
       const current = get().bots.find((b) => b.id === botId)
       if (current?.activeAccountId === bot.activeAccountId && current.activeSessionId === sessionId) {
         markSessionSelection(botId)
@@ -2757,6 +2829,9 @@ export const useBotStore = create<BotHubState>()(
       }
       invalidateCueRoster(bot, [accountId])
       patchBot(botId, (b) => ({ accountIds: b.accountIds.filter((id) => id !== accountId) }))
+      if (bot.platformId === 'gemini-web') {
+        set(s => ({ geminiWebPending: s.geminiWebPending?.filter(m => m.botId !== botId || m.accountId !== accountId) }))
+      }
     },
 
     setActiveAccount: (botId, accountId) => {
@@ -2860,6 +2935,9 @@ export const useBotStore = create<BotHubState>()(
       const account = get().accounts[accountId]
       if (!account) return
       invalidateAccount(accountId)
+      if (account.platformId === 'gemini-web') {
+        set(s => ({ geminiWebPending: s.geminiWebPending?.filter(m => m.accountId !== accountId) }))
+      }
       await cleanupAccount(account)
     },
 
@@ -4153,6 +4231,7 @@ export const useBotStore = create<BotHubState>()(
         bots: fresh.bots,
         accounts: fresh.accounts,
         messages: fresh.messages,
+        geminiWebPending: [],
         typing: {},
         activity: {},
         conversationEpochs: {},

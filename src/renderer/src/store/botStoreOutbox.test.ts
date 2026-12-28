@@ -64,6 +64,33 @@ describe('botStore outbox integration', () => {
     })
   })
 
+  it('preserves unconfirmed Gemini messages without acknowledging or resending on resume', async () => {
+    const target: Bot = { ...bot, platformId: 'gemini-web', activeSessionId: 'c_A' }
+    const rpc = vi.fn(async () => ({ ok: true, data: { messages: [] } }))
+    vi.stubGlobal('window', { electron: { geminiWeb: { rpc } } })
+    useBotStore.setState({ bots: [target], accounts: { [account.id]: { ...account, platformId: 'gemini-web' } } })
+    const adapter = new HermesAdapter()
+    const send = vi.spyOn(adapter, 'sendMessage').mockRejectedValue(new AdapterError('no-reply', 'Unconfirmed'))
+    vi.spyOn(adapterRegistry, 'get').mockReturnValue(adapter)
+    const get = useBotStore.getState
+    const input = { itemId: 'item', accountId: account.id, text: 'queued', sessionId: 'c_A' }
+    const onAccepted = vi.fn()
+    const dispatch = () => get().sendOutboxMessage(bot.id, input, { onAccepted })
+    await dispatch()
+    await get().sendMessage(bot.id, 'direct')
+    expect(await dispatch()).toMatchObject({ ok: false, accepted: false })
+    await get().switchGeminiWebSession(bot.id, 'c_B')
+    expect(get().messages[bot.id]).toEqual([])
+    await get().switchGeminiWebSession(bot.id, 'c_A')
+    expect(get().messages[bot.id]?.map(m => m.text)).toEqual(['queued', 'direct'])
+    expect(await dispatch()).toMatchObject({ ok: false, accepted: false })
+    expect(onAccepted).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalledTimes(2)
+    await get().deleteGeminiWebSession(bot.id, 'c_A')
+    await get().switchGeminiWebSession(bot.id, 'c_A')
+    expect(get().messages[bot.id]).toEqual([])
+  })
+
   it('sendOutboxMessage is idempotent by item id and fires onAccepted before reply completion', async () => {
     const adapter = new HermesAdapter()
     let finishReply!: () => void

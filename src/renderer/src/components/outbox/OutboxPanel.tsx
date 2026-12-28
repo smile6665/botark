@@ -124,7 +124,7 @@ export function OutboxQueueCard({
           {paused ? (
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || queue.items[0]?.deliveryUnconfirmed}
               onClick={() => void run(() => resume(queue.key))}
               className="press inline-flex items-center gap-1 rounded-full border border-accent-600/30 bg-accent-50 px-2.5 py-0.5 text-[11.5px] font-medium text-accent-600 hover:bg-accent-100 disabled:opacity-50"
             >
@@ -239,14 +239,14 @@ export function OutboxQueueCard({
                     <>
                       <button
                         type="button"
-                        aria-label={tr('Send now')}
-                        title={tr('Send now')}
+                        aria-label={item.deliveryUnconfirmed ? tr('Send again') : tr('Send now')}
+                        title={item.deliveryUnconfirmed ? tr('Send again') : tr('Send now')}
                         disabled={busy || sending}
                         onClick={() => void run(() => sendNow(item.id))}
                         className="press-icon inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium text-accent-600 hover:bg-accent-50 disabled:opacity-40"
                       >
                         <Send className="size-3" aria-hidden />
-                        {tr('Send now')}
+                        {item.deliveryUnconfirmed ? tr('Send again') : tr('Send now')}
                       </button>
                       <button
                         type="button"

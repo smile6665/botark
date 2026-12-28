@@ -273,6 +273,7 @@ export class OutboxStore {
     queue.items[index] = {
       ...item,
       status: input.outcome === 'stopped' ? 'paused' : 'error',
+      ...(reason === 'delivery-unconfirmed' ? { deliveryUnconfirmed: true } : {}),
       acknowledged: undefined,
       ...(input.error ? { lastError: input.error } : {}),
       updatedAt: nowIso
@@ -304,7 +305,7 @@ export class OutboxStore {
 
   resume(key: string): void {
     const queue = this.doc.queues.find((candidate) => candidate.key === key)
-    if (!queue || !queue.paused) return
+    if (!queue || !queue.paused || queue.items[0]?.deliveryUnconfirmed) return
     queue.paused = undefined
     const head = queue.items[0]
     if (head && (head.status === 'paused' || head.status === 'error')) {

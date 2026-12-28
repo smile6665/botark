@@ -207,6 +207,7 @@ function applyMemoryRequest(request: OutboxRequest): OutboxStateView {
           found.queue.items[found.index] = {
             ...found.item,
             status: request.outcome === 'stopped' ? 'paused' : 'error',
+            ...(reason === 'delivery-unconfirmed' ? { deliveryUnconfirmed: true } : {}),
             acknowledged: undefined,
             ...(request.error ? { lastError: request.error } : {}),
             updatedAt: nowIso
@@ -234,7 +235,7 @@ function applyMemoryRequest(request: OutboxRequest): OutboxStateView {
     }
     case 'resume': {
       const queue = queues.find((candidate) => candidate.key === request.key)
-      if (queue) {
+      if (queue && !queue.items[0]?.deliveryUnconfirmed) {
         queue.paused = undefined
         const head = queue.items[0]
         if (head && (head.status === 'paused' || head.status === 'error')) {

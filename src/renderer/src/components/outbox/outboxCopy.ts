@@ -73,6 +73,7 @@ export function outboxPauseReasonLabel(reason: OutboxPauseReason, tr: TFn): stri
       return tr('Paused: stopped by user')
     case 'auth':
       return tr('Paused: sign-in required')
+    case 'delivery-unconfirmed':
     case 'adapter-error':
       return tr('Paused after send error')
     case 'interrupted':
