@@ -27,6 +27,7 @@ interface TurnOutcome {
 interface PendingTurn {
   id: string
   conversationId: string
+  isNewSession: boolean
   acceptedAt?: number
   acceptedSessionId?: string
   resolvedSessionId?: string
@@ -104,6 +105,20 @@ export class GeminiWebAdapter implements PlatformAdapter {
     const turn = this.pendingTurns.get(event.accountId)
     if (event.type === 'activity') {
       if (event.messageId && (!turn || event.messageId !== turn.id)) return
+      // Keep the waiting-confirmation cue visible while a new session has not yet bound its c_* ID.
+      if (
+        turn &&
+        turn.isNewSession &&
+        !turn.resolvedSessionId &&
+        event.busy &&
+        event.activityCode === 'thinking' &&
+        !event.activityText
+      ) {
+        if (this.getStatus(event.accountId) !== 'busy') {
+          this.setStatus(event.accountId, 'busy')
+        }
+        return
+      }
       this.emit({
         type: 'activity',
         accountId: event.accountId,
@@ -461,6 +476,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
     const turn: PendingTurn = {
       id,
       conversationId: message.conversationId,
+      isNewSession: !message.sessionId,
       hasReply: false,
       onAccepted: message.onAccepted,
       onSessionResolved: message.onSessionResolved,

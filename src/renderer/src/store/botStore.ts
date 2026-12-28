@@ -1126,12 +1126,20 @@ export const useBotStore = create<BotHubState>()(
           }
           case 'gemini-web': {
             if (!bot.activeSessionId || !bridge.geminiWeb?.rpc) return
+            const targetSessionId = bot.activeSessionId
             const res = await bridge.geminiWeb.rpc({
               accountId,
               action: 'getConversation',
-              conversationId: bot.activeSessionId
+              conversationId: targetSessionId
             })
-            if (res?.ok) applyHydrated(geminiWebHistory(res.data, bot.id, accountId))
+            if (res?.ok) {
+              applyHydrated(geminiWebHistory(res.data, bot.id, accountId))
+              const currentBot = get().bots.find((b) => b.id === bot.id)
+              if (currentBot?.activeAccountId === accountId && currentBot.activeSessionId === targetSessionId) {
+                const partial = Boolean(res.data && typeof res.data === 'object' && (res.data as { partialHistory?: unknown }).partialHistory)
+                setChatActionError(bot.id, partial ? '仅显示部分历史，可重试' : undefined)
+              }
+            }
             return
           }
         }

@@ -235,6 +235,7 @@ export interface GeminiWebConversationTranscript {
   title?: string
   messages: GeminiWebTranscriptMessage[]
   lastTurn?: GeminiWebTurnCursor
+  lastTurnTimestampMs?: number
   historySource?: 'rpc' | 'bootstrap' | 'bootstrap-fallback'
   partialHistory?: boolean
   bootstrapMessageCount?: number
@@ -1109,6 +1110,9 @@ export class GeminiWebBatchexecuteParser {
         } else if (inner === null && typeof envelope[5] === 'number') {
           const code = envelope[5]
           events.push({ kind: 'error', code, rpcId, message: `Gemini Web RPC ${rpcId || 'unknown'} returned no payload (HTTP ${code})` })
+        } else if (inner === null && Array.isArray(envelope[5]) && envelope[5].length > 0) {
+          // Unrecognized non-empty error slot: surface as unknown RPC error without guessing HTTP status mapping.
+          events.push({ kind: 'error', code: -1, rpcId, message: `Gemini Web RPC ${rpcId || 'unknown'} returned an error slot` })
         }
       } else if (envelope[0] === 'e' && typeof envelope[1] === 'number') {
         // Batchexecute end-of-stream summary frame: ["e", <frameCount>, null, null, <bytes>]
@@ -1143,7 +1147,7 @@ export class GeminiWebBatchexecuteParser {
     return this.buffer.length
   }
 
-  getDiagnostics(): BatchexecuteParserDiagnostics {
+  getDiagnostics(includePendingBytes = false): BatchexecuteParserDiagnostics {
     const trimmed = this.buffer.replace(/^\s+/, '')
     const pendingHeader = trimmed ? LENGTH_LINE_RE.exec(trimmed) : null
     if (pendingHeader) {
@@ -1152,7 +1156,7 @@ export class GeminiWebBatchexecuteParser {
       return {
         declaredLen: Number(pendingHeader[1]),
         availableUnits: availUnits,
-        availableBytes: countUtf8Bytes(trimmed, bodyStart),
+        ...(includePendingBytes ? { availableBytes: countUtf8Bytes(trimmed, bodyStart) } : {}),
         trailingLF: trimmed.endsWith('\n'),
         ...(this.lastEnvelopeKind ? { envelopeKind: this.lastEnvelopeKind } : {}),
         ...(this.lastLengthUnit ? { lengthUnit: this.lastLengthUnit } : {}),
@@ -1637,13 +1641,25 @@ function isListConversationTurnTuple(arr: unknown[]): boolean {
 }
 
 export function parseGeminiWebConversation(raw: unknown, conversationId: string): GeminiWebConversationTranscript {
+  const normalizedTarget = conversationId.trim()
+    ? (conversationId.trim().startsWith('c_') ? conversationId.trim() : `c_${conversationId.trim()}`)
+    : ''
+  const isForeignConversationId = (rawCid: string | undefined): boolean => {
+    if (!rawCid || !normalizedTarget) return false
+    const trimmed = rawCid.trim()
+    if (!trimmed.startsWith('c_')) return false
+    return trimmed !== normalizedTarget
+  }
   const messages: GeminiWebTranscriptMessage[] = []
   const rpcTurns: Array<{
     user?: GeminiWebTranscriptMessage
     assistant?: GeminiWebTranscriptMessage
     cursor: GeminiWebTurnCursor
+    order: number
+    timestampMs: number
   }> = []
   let lastTurn: GeminiWebTurnCursor | undefined
+  let lastTurnTimestampMs: number | undefined
   let pendingUser: { id: string; text: string; createdAt: number; media: MuseMediaPartView[] } | null = null
   let pendingAssistant: {
     responseId: string
@@ -1705,6 +1721,9 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
 
     if (isListConversationTurnTuple(arr)) {
       const meta = arr[0] as unknown[]
+      const tupleCid = asStr(meta[0])
+      // Strictly reject any structured turn explicitly belonging to a different conversation (no recursion).
+      if (isForeignConversationId(tupleCid)) return
       const rid = asStr(meta[1]) || asStr(meta[0]) || ''
       const ts = parseTimestampMs(arr[1]) || meta.slice(2).map(parseTimestampMs).find((n) => n > 0) || 0
       const userParts = asArr((arr[2] as unknown[])[0])
@@ -1714,7 +1733,7 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       collectMediaFromTree(arr[2], mediaMap)
       if (userText || mediaMap.size > 0) {
         userMsg = {
-          id: rid || `geminiweb_${conversationId}_u_rpc_${rpcTurns.length}`,
+          id: rid || `geminiweb_${normalizedTarget || conversationId}_u_rpc_${rpcTurns.length}`,
           role: 'user',
           text: userText,
           createdAt: ts || Date.now(),
@@ -1724,16 +1743,17 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       const candidates = asArr((arr[3] as unknown[])[0]) ?? []
       const candRaw = candidates.find((c) => Boolean(extractCandidateFromNode(c)))
       const candidate = candRaw ? extractCandidateFromNode(candRaw) : null
+      if (candidate && isForeignConversationId(candidate.conversationId)) return
       let assistantMsg: GeminiWebTranscriptMessage | undefined
       if (candidate && candRaw) {
         const candId = candidate.candidateId
         const text = candidate.text.trim()
-        const tools = collectToolsFromCandidate(candidate.raw, conversationId, candId, true)
+        const tools = collectToolsFromCandidate(candidate.raw, normalizedTarget || conversationId, candId, true)
         const media = new Map<string, MuseMediaPartView>()
         collectMediaFromTree(candidate.raw, media)
         if (text || tools.length > 0 || media.size > 0) {
           assistantMsg = {
-            id: candId || `geminiweb_${conversationId}_a_rpc_${rpcTurns.length}`,
+            id: candId || `geminiweb_${normalizedTarget || conversationId}_a_rpc_${rpcTurns.length}`,
             role: 'assistant',
             text,
             createdAt: candidate.createdAt || ts || Date.now(),
@@ -1746,8 +1766,10 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       rpcTurns.push({
         user: userMsg,
         assistant: assistantMsg,
+        order: rpcTurns.length,
+        timestampMs: ts || candidate?.createdAt || 0,
         cursor: {
-          conversationId: asStr(meta[0]) || conversationId,
+          conversationId: normalizedTarget || conversationId,
           responseId: rid,
           candidateId: candidate?.candidateId || ''
         }
@@ -1767,6 +1789,7 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
 
     const candidate = extractCandidateFromNode(arr)
     if (candidate) {
+      if (isForeignConversationId(candidate.conversationId)) return
       const key = candidate.candidateId || `turn_${turnSeq}`
       const sameTurn = pendingAssistant && pendingAssistant.candidateId === key
       if (!pendingAssistant || (!sameTurn && pendingAssistant.candidateId && candidate.candidateId !== pendingAssistant.candidateId)) {
@@ -1804,26 +1827,66 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
   flushAssistant()
   flushUser()
   if (rpcTurns.length > 0) {
-    // ListConversationTurns returns turns newest-first; structured RPC turns always win over stray preview nodes.
+    // Deduplicate turns across multiple hNvQHb frames by real responseId/candidateId.
+    const deduped: typeof rpcTurns = []
+    const seenKeys = new Map<string, number>()
+    for (const turn of rpcTurns) {
+      const key = turn.cursor.responseId || turn.cursor.candidateId
+      if (key && seenKeys.has(key)) {
+        const idx = seenKeys.get(key)!
+        const existing = deduped[idx]!
+        deduped[idx] = {
+          user: existing.user ?? turn.user,
+          assistant: existing.assistant ?? turn.assistant,
+          order: existing.order,
+          timestampMs: Math.max(existing.timestampMs, turn.timestampMs),
+          cursor: {
+            ...existing.cursor,
+            candidateId: existing.cursor.candidateId || turn.cursor.candidateId
+          }
+        }
+      } else {
+        if (key) seenKeys.set(key, deduped.length)
+        deduped.push(turn)
+      }
+    }
+    const allHaveTimestamps = deduped.every((t) => t.timestampMs > 0)
+    // ListConversationTurns returns turns newest-first; sort chronologically when timestamps exist.
+    const chronological = allHaveTimestamps
+      ? [...deduped].sort((a, b) => a.timestampMs - b.timestampMs || b.order - a.order)
+      : [...deduped].reverse()
     const ordered: GeminiWebTranscriptMessage[] = []
-    for (const turn of [...rpcTurns].reverse()) {
+    for (const turn of chronological) {
       if (turn.user) ordered.push(turn.user)
       if (turn.assistant) ordered.push(turn.assistant)
     }
     if (ordered.length > 0) {
       messages.length = 0
       messages.push(...ordered)
-      lastTurn = rpcTurns[0]!.cursor
+      const latestTurn = chronological[chronological.length - 1]!
+      lastTurn = latestTurn.cursor
+      if (latestTurn.timestampMs > 0) lastTurnTimestampMs = latestTurn.timestampMs
     }
   }
 
   // Deduplicate trailing assistant if the final user prompt has no reply yet.
   if (!lastTurn && messages.length > 0) {
     const lastUser = [...messages].reverse().find((m) => m.role === 'user')
-    lastTurn = { conversationId, responseId: lastUser?.id ?? '', candidateId: '' }
+    lastTurn = {
+      conversationId: normalizedTarget || conversationId,
+      responseId: lastUser?.id ?? '',
+      candidateId: ''
+    }
+    if (lastUser?.createdAt) lastTurnTimestampMs = lastUser.createdAt
   }
 
   const title = messages.find((m) => m.role === 'user' && m.text.trim())?.text.split('\n')[0]?.slice(0, 80) ||
     messages.find((m) => m.role === 'user' && m.media?.length)?.media?.[0]?.name
-  return { conversationId, title, messages, lastTurn }
+  return {
+    conversationId: normalizedTarget || conversationId,
+    title,
+    messages,
+    lastTurn,
+    ...(lastTurnTimestampMs ? { lastTurnTimestampMs } : {})
+  }
 }

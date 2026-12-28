@@ -974,5 +974,49 @@ describe('GeminiWebBatchexecuteParser UTF-8 byte & UTF-16 char framing', () => {
     ])
     expect(transcript.lastTurn).toEqual({ conversationId: 'c_mix', responseId: 'r_3', candidateId: 'rc_3' })
   })
+
+  it('filters out foreign conversation tuples and stray foreign candidates without recursing', () => {
+    const foreignTurn = [['c_other', 'r_9', 'rc_9'], [1700000099, 0], [['Foreign Q']], [[['rc_9', ['Foreign A']]]]]
+    const ownTurns = [
+      [['c_target', 'r_2', 'rc_2'], [1700000004, 0], [['Q2']], [[['rc_2', ['A2']]]]],
+      [['c_target', 'r_1', 'rc_1'], [1700000002, 0], [['Q1']], [[['rc_1', ['A1']]]]]
+    ]
+    const mixed = parseGeminiWebConversation([foreignTurn, ...ownTurns], 'c_target')
+    expect(mixed.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Q1'], ['assistant', 'A1'],
+      ['user', 'Q2'], ['assistant', 'A2']
+    ])
+    expect(mixed.lastTurn?.conversationId).toBe('c_target')
+    expect(mixed.lastTurn?.responseId).toBe('r_2')
+
+    const pureForeign = parseGeminiWebConversation([foreignTurn], 'c_target')
+    expect(pureForeign.messages).toEqual([])
+    expect(pureForeign.lastTurn).toBeUndefined()
+  })
+
+  it('surfaces non-empty wrb.fr array error slots, deduplicates multi-frame turns, and computes pending bytes lazily', () => {
+    const errSlotParser = new GeminiWebBatchexecuteParser()
+    const errSlotJson = JSON.stringify([['wrb.fr', 'hNvQHb', null, null, null, [8]]])
+    const errEvents = errSlotParser.push(`)]}'\n\n${errSlotJson.length + 2}\n${errSlotJson}\n`)
+    expect(errEvents).toEqual([
+      { kind: 'error', code: -1, rpcId: 'hNvQHb', message: expect.stringContaining('error slot') }
+    ])
+
+    const frame1 = [[['c_mf', 'r_2', 'rc_2'], [1700000004, 0], [['Q2']], [[['rc_2', ['A2']]]]]]
+    const frame2 = [
+      [['c_mf', 'r_2', 'rc_2'], [1700000004, 0], [['Q2']], [[['rc_2', ['A2']]]]],
+      [['c_mf', 'r_1', 'rc_1'], [1700000002, 0], [['Q1']], [[['rc_1', ['A1']]]]]
+    ]
+    const merged = parseGeminiWebConversation([{ data: frame1 }, { data: frame2 }], 'c_mf')
+    expect(merged.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Q1'], ['assistant', 'A1'],
+      ['user', 'Q2'], ['assistant', 'A2']
+    ])
+
+    const partialParser = new GeminiWebBatchexecuteParser()
+    partialParser.push(`)]}'\n\n180\n中文测试`)
+    expect(partialParser.getDiagnostics().availableBytes).toBeUndefined()
+    expect(partialParser.getDiagnostics(true).availableBytes).toBe(12)
+  })
 })
 

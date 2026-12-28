@@ -710,6 +710,7 @@ describe('Gemini Web StreamGenerate turns', () => {
         <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_prev", ["继续"], null, [1700000000, 0]], [["rc_prev", ["旧回复"], null, [1700000001, 0]]]]]]});</script></html>`
 
       fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/stall12345678`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_prev', ['继续'], null, [1700000000, 0]], [['rc_prev', ['旧回复'], null, [1700000001, 0]]]]]]))
       await fetchGeminiWebConversation('acct', 'c_stall12345678')
       fetchRpc.mockClear()
 
@@ -770,6 +771,10 @@ describe('Gemini Web StreamGenerate turns', () => {
           [["r_other", ["Other"], null, [1700000005, 0]], [["rc_other", ["other answer"], null, [1700000006, 0]]]]
         ]]});</script></html>`
       fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/olddup1234567`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [
+        [['r_old', ['Hi'], null, [1700000000, 0]], [['rc_old', ['old answer'], null, [1700000001, 0]]]],
+        [['r_other', ['Other'], null, [1700000005, 0]], [['rc_other', ['other answer'], null, [1700000006, 0]]]]
+      ]]))
       await fetchGeminiWebConversation('acct', 'c_olddup1234567')
       fetchRpc.mockClear()
 
@@ -818,6 +823,7 @@ describe('Gemini Web StreamGenerate turns', () => {
           [["r_hb1", ["ping"], null, [1700000010, 0]], [["rc_hb1", ["心跳中补齐的正文"], null, [1700000012, 0]]]]
         ]]});</script></html>`
       fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/hb1234567890`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_hb0', ['earlier'], null, [1700000000, 0]], [['rc_hb0', ['earlier reply'], null, [1700000001, 0]]]]]]))
       await fetchGeminiWebConversation('acct', 'c_hb1234567890')
       fetchRpc.mockClear()
 
@@ -828,6 +834,12 @@ describe('Gemini Web StreamGenerate turns', () => {
       fetchRpc.mockImplementation((url) => {
         if (url.endsWith('/app')) return Promise.resolve(htmlResponse(APP_HTML))
         if (url.includes('/StreamGenerate')) return Promise.resolve(new Response(body, { status: 200 }))
+        if (String(url).includes('rpcids=hNvQHb')) {
+          return Promise.resolve(rpcConvResponse([null, [
+            [['r_hb0', ['earlier'], null, [1700000000, 0]], [['rc_hb0', ['earlier reply'], null, [1700000001, 0]]]],
+            [['r_hb1', ['ping'], null, [1700000010, 0]], [['rc_hb1', ['心跳中补齐的正文'], null, [1700000012, 0]]]]
+          ]]))
+        }
         return Promise.resolve(htmlResponse(updatedConvHtml, `${GEMINI_WEB_ORIGIN}/app/hb1234567890`))
       })
 
@@ -848,7 +860,7 @@ describe('Gemini Web StreamGenerate turns', () => {
       controllerRef.enqueue(new TextEncoder().encode(encodeChunk([])))
       await vi.advanceTimersByTimeAsync(2_100)
       await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.text === '心跳中补齐的正文' && !e.done)).toBe(true))
-      expect(fetchRpc.mock.calls.filter(([u]) => u.includes('/app/hb1234567890')).length).toBeGreaterThanOrEqual(1)
+      expect(fetchRpc.mock.calls.filter(([u]) => String(u).includes('rpcids=hNvQHb')).length).toBeGreaterThanOrEqual(1)
 
       controllerRef.close()
       await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
@@ -864,6 +876,7 @@ describe('Gemini Web StreamGenerate turns', () => {
       const staleConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
         <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_1", ["one"], null, [1700000000, 0]], [["rc_1", ["ans1"], null, [1700000001, 0]]]]]]});</script></html>`
       fetchRpc.mockResolvedValueOnce(htmlResponse(staleConvHtml, `${GEMINI_WEB_ORIGIN}/app/race123456789`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_1', ['one'], null, [1700000000, 0]], [['rc_1', ['ans1'], null, [1700000001, 0]]]]]]))
       await fetchGeminiWebConversation('acct', 'c_race123456789')
       fetchRpc.mockClear()
 
@@ -983,6 +996,7 @@ describe('Gemini Web StreamGenerate turns', () => {
       const preConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
         <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_prev", ["ok"], null, [1700000000, 0]], [["rc_prev", ["stale reply"], null, [1700000001, 0]]]]]]});</script></html>`
       fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/dup1234567890`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_prev', ['ok'], null, [1700000000, 0]], [['rc_prev', ['stale reply'], null, [1700000001, 0]]]]]]))
       await fetchGeminiWebConversation('acct', 'c_dup1234567890')
       fetchRpc.mockClear()
 
@@ -1054,6 +1068,7 @@ describe('PR #146 review regressions (client & IPC)', () => {
     const emptyConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
       <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_u1", ["Earlier"], null, [1700000000, 0]], [["rc_a1", ["Earlier reply"], null, [1700000001, 0]]]]]]});</script></html>`
     fetchRpc.mockResolvedValueOnce(htmlResponse(emptyConvHtml, `${GEMINI_WEB_ORIGIN}/app/empty123456789`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_u1', ['Earlier'], null, [1700000000, 0]], [['rc_a1', ['Earlier reply'], null, [1700000001, 0]]]]]]))
     await fetchGeminiWebConversation('acct', 'c_empty123456789')
     fetchRpc.mockClear()
 
@@ -1098,6 +1113,7 @@ describe('PR #146 review regressions (client & IPC)', () => {
     const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
       <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_u1", ["Hi"], null, [1700000000, 0]], [["rc_a1", ["Hello!"], null, [1700000001, 0]]]]]]});</script></html>`
     fetchRpc.mockResolvedValueOnce(htmlResponse(convHtml))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_u1', ['Hi'], null, [1700000000, 0]], [['rc_a1', ['Hello!'], null, [1700000001, 0]]]]]]))
     await fetchGeminiWebConversation('acct', 'bare1234567890')
 
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
@@ -1118,9 +1134,8 @@ describe('PR #146 review regressions (client & IPC)', () => {
       ['GzXR5e', ['c_bare1234567890']]
     ])
 
-    // Cursor was cleared: next send must re-read /app/bare1234567890 before posting.
-    fetchRpc.mockResolvedValueOnce(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/bare1234567890`))
-    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    // Cursor was cleared: next send must re-read hNvQHb before posting.
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_u1', ['Hi'], null, [1700000000, 0]], [['rc_a1', ['Hello!'], null, [1700000001, 0]]]]]]))
     fetchRpc.mockResolvedValueOnce(streamResponse([
       ")]}'\n\n" + wrb('hNvQHb', [[[['c_bare1234567890', 'r_2', 'rc_2']], ['Next']]])
     ]))
@@ -1129,7 +1144,7 @@ describe('PR #146 review regressions (client & IPC)', () => {
       accountId: 'acct', conversationId: 'bot-1', sessionId: 'bare1234567890', text: 'Again', onEvent: (e) => events.push(e)
     })
     await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
-    expect(fetchRpc.mock.calls.some(([u]) => u.includes('/app/bare1234567890'))).toBe(true)
+    expect(fetchRpc.mock.calls.filter(([u]) => String(u).includes('rpcids=hNvQHb')).length).toBeGreaterThanOrEqual(2)
   })
 
   it('fetches allowlisted Google media through the partition and follows same-allowlist redirects', async () => {
@@ -1452,6 +1467,7 @@ describe('Gemini Web attachment uploads', () => {
     const initialConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
       <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_prev", ["Earlier"], null, [1700000000, 0]], [["rc_prev", ["Earlier reply"], null, [1700000001, 0]]]]]]});</script></html>`
     fetchRpc.mockResolvedValueOnce(htmlResponse(initialConvHtml, `${GEMINI_WEB_ORIGIN}/app/imgrec12345678`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_prev', ['Earlier'], null, [1700000000, 0]], [['rc_prev', ['Earlier reply'], null, [1700000001, 0]]]]]]))
     await fetchGeminiWebConversation('acct', 'c_imgrec12345678')
     fetchRpc.mockClear()
 
@@ -1508,6 +1524,7 @@ describe('Gemini Web attachment uploads', () => {
           [["r_1", ["Q1"], null, [1700000010, 0]], [["rc_1", ["Answer"], null, [1700000012, 0]]]]
         ]]});</script></html>`
       fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/eof1234567890`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_0', ['Q0'], null, [1700000000, 0]], [['rc_0', ['A0'], null, [1700000001, 0]]]]]]))
       await fetchGeminiWebConversation('acct', 'c_eof1234567890')
       fetchRpc.mockClear()
 
@@ -1518,6 +1535,12 @@ describe('Gemini Web attachment uploads', () => {
       fetchRpc.mockImplementation((url) => {
         if (url.endsWith('/app')) return Promise.resolve(htmlResponse(APP_HTML))
         if (url.includes('/StreamGenerate')) return Promise.resolve(new Response(body, { status: 200 }))
+        if (String(url).includes('rpcids=hNvQHb')) {
+          return Promise.resolve(rpcConvResponse([null, [
+            [['r_0', ['Q0'], null, [1700000000, 0]], [['rc_0', ['A0'], null, [1700000001, 0]]]],
+            [['r_1', ['Q1'], null, [1700000010, 0]], [['rc_1', ['Answer'], null, [1700000012, 0]]]]
+          ]]))
+        }
         return Promise.resolve(htmlResponse(updatedConvHtml, `${GEMINI_WEB_ORIGIN}/app/eof1234567890`))
       })
 
@@ -1585,6 +1608,7 @@ describe('Gemini Web attachment uploads', () => {
       <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_1", ["Q1"], null, [1700000000, 0]], [["rc_1", ["A1"], null, [1700000001, 0]]]]]]});</script></html>`
 
     fetchRpc.mockResolvedValueOnce(htmlResponse(turn1Html, `${GEMINI_WEB_ORIGIN}/app/currec12345678`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_1', ['Q1'], null, [1700000000, 0]], [['rc_1', ['A1'], null, [1700000001, 0]]]]]]))
     await fetchGeminiWebConversation('acct', 'c_currec12345678')
     fetchRpc.mockClear()
 
@@ -1632,6 +1656,7 @@ describe('Gemini Web attachment uploads', () => {
           [["r_1", ["Q1"], null, [1700000010, 0]], [["rc_1", ["First text from history"], null, [1700000012, 0]]]]
         ]]});</script></html>`
       fetchRpc.mockResolvedValueOnce(htmlResponse(preHtml, `${GEMINI_WEB_ORIGIN}/app/hdr1234567890`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_0', ['Q0'], null, [1700000000, 0]], [['rc_0', ['A0'], null, [1700000001, 0]]]]]]))
       await fetchGeminiWebConversation('acct', 'c_hdr1234567890')
       fetchRpc.mockClear()
 
@@ -1642,6 +1667,12 @@ describe('Gemini Web attachment uploads', () => {
       fetchRpc.mockImplementation((url) => {
         if (url.endsWith('/app')) return Promise.resolve(htmlResponse(APP_HTML))
         if (url.includes('/StreamGenerate')) return Promise.resolve(new Response(body, { status: 200 }))
+        if (String(url).includes('rpcids=hNvQHb')) {
+          return Promise.resolve(rpcConvResponse([null, [
+            [['r_0', ['Q0'], null, [1700000000, 0]], [['rc_0', ['A0'], null, [1700000001, 0]]]],
+            [['r_1', ['Q1'], null, [1700000010, 0]], [['rc_1', ['First text from history'], null, [1700000012, 0]]]]
+          ]]))
+        }
         return Promise.resolve(htmlResponse(updatedHtml, `${GEMINI_WEB_ORIGIN}/app/hdr1234567890`))
       })
 
@@ -1675,6 +1706,7 @@ describe('Gemini Web attachment uploads', () => {
           [["r_mine", ["Q1"], null, [1700000010, 0]], [["rc_mine", ["Maybe"], null, [1700000012, 0]]]]
         ]]});</script></html>`
       fetchRpc.mockResolvedValueOnce(htmlResponse(preHtml, `${GEMINI_WEB_ORIGIN}/app/amb1234567890`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_mine', ['Q1'], null, [1700000010, 0]], [['rc_mine', ['Maybe'], null, [1700000012, 0]]]]]]))
       await fetchGeminiWebConversation('acct', 'c_amb1234567890')
       fetchRpc.mockClear()
 
@@ -1929,5 +1961,139 @@ describe('Gemini Web attachment uploads', () => {
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
     fetchRpc.mockResolvedValueOnce(new Response('Error', { status: 500 }))
     expect(await fetchGeminiWebModels('acct')).toEqual([])
+  })
+
+  it('isolates foreign conversation turns, rejects mismatched RPC IDs, and prevents stale history from downgrading cursors', async () => {
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockClear()
+
+    // Seed confirmed turn r_3/rc_3 via a live new-chat stream for c_iso_a.
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_iso_a', 'r_3', 'rc_3']], ['Live A3']]])
+    ]))
+    const events1: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1',
+      clientMessageId: 'msg-iso-1', text: 'Q3', onEvent: (e) => events1.push(e)
+    })
+    await vi.waitFor(() => expect(events1.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    // Mixed RPC response containing foreign c_iso_b before own c_iso_a + older [r_2, r_1] turns.
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([
+      [['c_iso_b', 'r_9', 'rc_9'], [1700000099, 0], [['Foreign']], [[['rc_9', ['Bad']]]]],
+      [['c_iso_a', 'r_2', 'rc_2'], [1700000004, 0], [['Q2']], [[['rc_2', ['A2']]]]],
+      [['c_iso_a', 'r_1', 'rc_1'], [1700000002, 0], [['Q1']], [[['rc_1', ['A1']]]]]
+    ]))
+    const mixed = await fetchGeminiWebConversation('acct', 'c_iso_a')
+    expect(mixed.messages.map((m) => m.text)).toEqual(['Q1', 'A1', 'Q2', 'A2'])
+
+    // RPC failure falling back to older page snapshot must not downgrade r_3/rc_3 either.
+    const oldPageHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_1", ["Q1"], null, [1700000000, 0]], [["rc_1", ["A1"], null, [1700000001, 0]]]]]]});</script></html>`
+    fetchRpc.mockResolvedValueOnce(new Response('Error', { status: 500 }))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(oldPageHtml, `${GEMINI_WEB_ORIGIN}/app/iso_a`))
+    const fallback = await fetchGeminiWebConversation('acct', 'c_iso_a')
+    expect(fallback.partialHistory).toBe(true)
+
+    // Next follow-up POST must STILL target c_iso_a with r_3/rc_3!
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_iso_a', 'r_4', 'rc_4']], ['Live A4']]])
+    ]))
+    const events2: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_iso_a',
+      clientMessageId: 'msg-iso-2', text: 'Q4', onEvent: (e) => events2.push(e)
+    })
+    await vi.waitFor(() => expect(events2.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const [, req2] = fetchRpc.mock.lastCall!
+    const inner2 = JSON.parse(JSON.parse(new URLSearchParams(String(req2.body)).get('f.req')!)[1])
+    expect(inner2[2].slice(0, 3)).toEqual(['c_iso_a', 'r_3', 'rc_3'])
+
+    // Wrong rpcId response (MaZiqc instead of hNvQHb) must NOT be accepted for conversation history.
+    fetchRpc.mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('MaZiqc', [[['c_iso_b', 'Wrong', [1700000000, 0]]]])}`, { status: 200 }))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(`<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script></html>`))
+    const ignored = await fetchGeminiWebConversation('acct', 'c_iso_a')
+    expect(ignored.messages).toEqual([])
+  })
+
+  it('refreshes bootstrap token on 401/e-16 retry, marks empty-RPC snapshot partial, throws on empty failure, and merges multi-frame hNvQHb', async () => {
+    const staleHtml = APP_HTML.replace('at-fixture-token', 'stale-tok')
+    const freshHtml = APP_HTML.replace('at-fixture-token', 'fresh-tok')
+    const rpcFull = [null, [
+      [['r_1', ['Q1'], null, [1700000000, 0]], [['rc_1', ['A1'], null, [1700000001, 0]]]],
+      [['r_2', ['Q2'], null, [1700000002, 0]], [['rc_2', ['A2'], null, [1700000003, 0]]]]
+    ]]
+
+    // HTTP 401 on cached token must clear bootstrapResult and retry with fresh-tok.
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockResolvedValueOnce(htmlResponse(staleHtml))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockClear()
+    fetchRpc.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(freshHtml))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse(rpcFull))
+    const retried = await fetchGeminiWebConversation('acct', 'c_auth_retry_1')
+    expect(retried.messages).toHaveLength(4)
+    const rpcCalls = fetchRpc.mock.calls.filter(([u]) => String(u).includes('rpcids=hNvQHb'))
+    expect(new URLSearchParams(String(rpcCalls[0]![1].body)).get('at')).toBe('stale-tok')
+    expect(new URLSearchParams(String(rpcCalls[1]![1].body)).get('at')).toBe('fresh-tok')
+
+    // Empty RPC + 1-message snapshot must set partialHistory=true.
+    const oneMsgHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"fresh-tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["rc_1", ["Only one"], null, [1700000001, 0]]]]]});</script></html>`
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, []]))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(oneMsgHtml))
+    const partial = await fetchGeminiWebConversation('acct', 'c_empty_rpc_1')
+    expect(partial.messages).toHaveLength(1)
+    expect(partial.partialHistory).toBe(true)
+
+    // RPC 500 + empty snapshot must reject instead of returning 0-message success.
+    fetchRpc.mockResolvedValueOnce(new Response('Error', { status: 500 }))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(`<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"fresh-tok"};</script></html>`))
+    await expect(fetchGeminiWebConversation('acct', 'c_empty_fail_1')).rejects.toThrow()
+
+    // Multi-frame hNvQHb merges turns from both frames cleanly.
+    const f1 = wrb('hNvQHb', [[[['c_mf_1', 'r_2', 'rc_2'], [1700000004, 0], [['Q2']], [[['rc_2', ['A2']]]]]]])
+    const f2 = wrb('hNvQHb', [[[['c_mf_1', 'r_1', 'rc_1'], [1700000002, 0], [['Q1']], [[['rc_1', ['A1']]]]]]])
+    fetchRpc.mockResolvedValueOnce(new Response(`)]}'\n\n${f1}${f2}`, { status: 200 }))
+    const mf = await fetchGeminiWebConversation('acct', 'c_mf_1')
+    expect(mf.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Q1'], ['assistant', 'A1'],
+      ['user', 'Q2'], ['assistant', 'A2']
+    ])
+
+    // Unrecognized wrb.fr array error slot [8] triggers fallback instead of being skipped as control frame.
+    const slotJson = JSON.stringify([['wrb.fr', 'hNvQHb', null, null, null, [8]]])
+    fetchRpc.mockResolvedValueOnce(new Response(`)]}'\n\n${slotJson.length}\n${slotJson}\n`, { status: 200 }))
+    fetchRpc.mockResolvedValueOnce(htmlResponse(oneMsgHtml))
+    const slotFallback = await fetchGeminiWebConversation('acct', 'c_slot_err_1')
+    expect(slotFallback.historySource).toBe('bootstrap-fallback')
+    expect(slotFallback.partialHistory).toBe(true)
+  })
+
+  it('does not abort a second shared fetchGeminiWebConversation caller when the first cancels', async () => {
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockClear()
+
+    let resolveRpc!: (res: Response) => void
+    fetchRpc.mockImplementationOnce(() => new Promise((r) => { resolveRpc = r }))
+    const c1 = new AbortController()
+    const p1 = fetchGeminiWebConversation('acct', 'c_shared_abort', { signal: c1.signal })
+    const p2 = fetchGeminiWebConversation('acct', 'c_shared_abort')
+    await vi.waitFor(() => expect(resolveRpc).toBeDefined())
+
+    c1.abort()
+    await expect(p1).rejects.toThrow()
+    resolveRpc(rpcConvResponse([null, [
+      [['r_1', ['Q1'], null, [1700000000, 0]], [['rc_1', ['A1'], null, [1700000001, 0]]]],
+      [['r_2', ['Q2'], null, [1700000002, 0]], [['rc_2', ['A2'], null, [1700000003, 0]]]],
+      [['r_3', ['Q3'], null, [1700000004, 0]], [['rc_3', ['A3'], null, [1700000005, 0]]]]
+    ]]))
+    const res2 = await p2
+    expect(res2.messages).toHaveLength(6)
   })
 })

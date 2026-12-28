@@ -117,10 +117,16 @@ const bootstrapEpochs = new Map<string, number>()
 const bootstrapKeyEpochs = new Map<string, number>()
 const bootstrapCache = new Map<string, { bootstrap: GeminiWebBootstrap; fetchedAt: number }>()
 const sessionCursors = new Map<string, GeminiWebTurnCursor>()
+const sessionCursorTimestamps = new Map<string, number>()
 const cursorEpochs = new Map<string, number>()
 const inFlightPrepare = new Map<string, Promise<PreparedGeminiWebSession | null>>()
 const inFlightBootstrap = new Map<string, Promise<{ bootstrap: GeminiWebBootstrap; authUser: string }>>()
-const inFlightConversation = new Map<string, Promise<GeminiWebConversationTranscript>>()
+type SharedConversationEntry = {
+  promise: Promise<GeminiWebConversationTranscript>
+  controller: AbortController
+  subscribers: number
+}
+const inFlightConversation = new Map<string, SharedConversationEntry>()
 let reqIdCounter = Math.floor(100000 + Math.random() * 800000)
 
 function getAccountGeneration(accountId: string): number {
@@ -153,24 +159,70 @@ function setSessionCursor(
   accountId: string,
   conversationId: string,
   cursor: GeminiWebTurnCursor,
-  opts: { expectedGeneration: number; expectedEpoch?: number }
+  opts: {
+    expectedGeneration: number
+    expectedEpoch?: number
+    fromHistory?: boolean
+    transcriptResponseIds?: string[]
+    incomingTimestampMs?: number
+  }
 ): boolean {
   if (getAccountGeneration(accountId) !== opts.expectedGeneration) return false
-  const key = cursorKey(accountId, conversationId)
+  const normalizedTarget = normalizeGeminiWebConversationId(conversationId)
+  const normalizedCursorCid = cursor.conversationId ? normalizeGeminiWebConversationId(cursor.conversationId) : ''
+  if (!normalizedCursorCid || normalizedCursorCid !== normalizedTarget) {
+    // Never store a cursor belonging to a different conversation under this session's key.
+    return false
+  }
+  const normalizedCursor: GeminiWebTurnCursor = {
+    conversationId: normalizedTarget,
+    responseId: cursor.responseId,
+    candidateId: cursor.candidateId
+  }
+  const key = cursorKey(accountId, normalizedTarget)
   if (opts.expectedEpoch !== undefined && (cursorEpochs.get(key) ?? 0) !== opts.expectedEpoch) {
     return false
   }
   const existing = sessionCursors.get(key)
   if (
     existing &&
-    existing.conversationId === cursor.conversationId &&
-    existing.responseId === cursor.responseId &&
-    existing.candidateId === cursor.candidateId
+    existing.conversationId === normalizedCursor.conversationId &&
+    existing.responseId === normalizedCursor.responseId &&
+    existing.candidateId === normalizedCursor.candidateId
   ) {
+    if (opts.incomingTimestampMs && opts.incomingTimestampMs > (sessionCursorTimestamps.get(key) ?? 0)) {
+      sessionCursorTimestamps.set(key, opts.incomingTimestampMs)
+    }
     // Idempotent same-value write: never bump epoch or invalidate an active turn.
     return true
   }
-  sessionCursors.set(key, cursor)
+  if (opts.fromHistory && existing && existing.responseId) {
+    if (normalizedCursor.responseId === existing.responseId) {
+      const canUpgradeCandidate =
+        normalizedCursor.candidateId.startsWith('rc_') &&
+        (!existing.candidateId || !existing.candidateId.startsWith('rc_'))
+      if (!canUpgradeCandidate) return false
+    } else {
+      const order = opts.transcriptResponseIds ?? []
+      const existingIdx = order.indexOf(existing.responseId)
+      const incomingIdx = order.indexOf(normalizedCursor.responseId)
+      const existingTs = sessionCursorTimestamps.get(key)
+      if (existingIdx >= 0) {
+        if (incomingIdx <= existingIdx) return false
+      } else if (existingTs && opts.incomingTimestampMs) {
+        if (opts.incomingTimestampMs <= existingTs) return false
+      } else {
+        // Cannot prove incoming history snapshot is newer than the confirmed cursor.
+        return false
+      }
+    }
+  }
+  sessionCursors.set(key, normalizedCursor)
+  if (opts.incomingTimestampMs && opts.incomingTimestampMs > 0) {
+    sessionCursorTimestamps.set(key, opts.incomingTimestampMs)
+  } else {
+    sessionCursorTimestamps.delete(key)
+  }
   bumpCursorEpoch(key)
   return true
 }
@@ -185,6 +237,7 @@ function invalidateSessionCursorIfCurrent(
   const key = cursorKey(accountId, conversationId)
   if ((cursorEpochs.get(key) ?? 0) !== expectedEpoch) return false
   sessionCursors.delete(key)
+  sessionCursorTimestamps.delete(key)
   bumpCursorEpoch(key)
   return true
 }
@@ -296,6 +349,9 @@ export function clearGeminiWebAccountState(accountId: string): void {
   }
   for (const key of [...sessionCursors.keys()]) {
     if (key.startsWith(`${accountId}:`)) sessionCursors.delete(key)
+  }
+  for (const key of [...sessionCursorTimestamps.keys()]) {
+    if (key.startsWith(`${accountId}:`)) sessionCursorTimestamps.delete(key)
   }
   for (const key of [...cursorEpochs.keys()]) {
     if (key.startsWith(`${accountId}:`)) cursorEpochs.delete(key)
@@ -707,7 +763,7 @@ async function logBootstrapFailureDiagnostic(
   }
 }
 
-async function callGeminiWebRpc(
+async function callGeminiWebRpcPayloads(
   accountId: string,
   opts: {
     rpcId: string
@@ -719,7 +775,7 @@ async function callGeminiWebRpc(
     signal?: AbortSignal
     retryOnAuth?: boolean
   }
-): Promise<unknown> {
+): Promise<unknown[]> {
   opts.signal?.throwIfAborted()
   const prepared = opts.prepared ?? await withDeadline(
     prepareGeminiWebSession(accountId),
@@ -764,7 +820,7 @@ async function callGeminiWebRpc(
   if (!res.ok) {
     if ((res.status === 401 || res.status === 403) && opts.retryOnAuth !== false) {
       invalidateGeminiWebBootstrap(accountId)
-      return callGeminiWebRpc(accountId, { ...opts, retryOnAuth: false })
+      return callGeminiWebRpcPayloads(accountId, { ...opts, bootstrapResult: undefined, retryOnAuth: false })
     }
     if (res.status === 429) throw new GeminiWebRpcError(429, 'Gemini Web rate limit reached (HTTP 429)', 'RATE_LIMITED')
     throw new GeminiWebRpcError(res.status, `Gemini Web RPC HTTP ${res.status}`)
@@ -772,20 +828,41 @@ async function callGeminiWebRpc(
 
   const parser = new GeminiWebBatchexecuteParser()
   const events = [...parser.push(text), ...parser.finish()]
+  const matched: unknown[] = []
   for (const event of events) {
     if (event.kind === 'error') {
       if ((event.code === 16 || event.code === 401 || event.code === 403) && opts.retryOnAuth !== false) {
         invalidateGeminiWebBootstrap(accountId)
-        return callGeminiWebRpc(accountId, { ...opts, retryOnAuth: false })
+        return callGeminiWebRpcPayloads(accountId, { ...opts, bootstrapResult: undefined, retryOnAuth: false })
+      }
+      if (event.code < 0) {
+        throw new GeminiWebRpcError(502, event.message, 'RPC_ERROR_SLOT')
       }
       const status = event.code === 16 || event.code === 401 ? 401 : event.code === 403 || event.code === 7 ? 403 : 502
       throw new GeminiWebRpcError(status, event.message)
     }
-    if (event.kind === 'rpc' && event.rpcId === opts.rpcId) return event.payload
+    if (event.kind === 'rpc' && event.rpcId === opts.rpcId) {
+      matched.push(event.payload)
+    }
   }
-  const firstRpc = events.find((e) => e.kind === 'rpc')
-  if (firstRpc && firstRpc.kind === 'rpc') return firstRpc.payload
-  return null
+  return matched
+}
+
+async function callGeminiWebRpc(
+  accountId: string,
+  opts: {
+    rpcId: string
+    payload: unknown
+    sourcePath?: string
+    gemId?: string
+    prepared?: PreparedGeminiWebSession
+    bootstrapResult?: { bootstrap: GeminiWebBootstrap; authUser: string }
+    signal?: AbortSignal
+    retryOnAuth?: boolean
+  }
+): Promise<unknown> {
+  const matched = await callGeminiWebRpcPayloads(accountId, opts)
+  return matched.length > 0 ? matched[0] : null
 }
 
 export type GeminiWebSessionProbe =
@@ -1028,16 +1105,33 @@ export async function fetchGeminiWebConversation(
   const normalizedId = normalizeGeminiWebConversationId(conversationId)
   const key = cursorKey(accountId, normalizedId)
   const readOnly = Boolean(opts?.readOnly)
+  const attachSharedCaller = (entry: SharedConversationEntry, callerSignal?: AbortSignal): Promise<GeminiWebConversationTranscript> => {
+    entry.subscribers += 1
+    let detached = false
+    const detach = () => {
+      if (detached) return
+      detached = true
+      entry.subscribers = Math.max(0, entry.subscribers - 1)
+      if (entry.subscribers === 0 && inFlightConversation.get(key) === entry) {
+        entry.controller.abort()
+      }
+    }
+    const onAbort = () => detach()
+    callerSignal?.addEventListener('abort', onAbort, { once: true })
+    const awaited = callerSignal ? withDeadline(entry.promise, callerSignal) : entry.promise
+    return awaited.finally(() => {
+      callerSignal?.removeEventListener('abort', onAbort)
+      detach()
+    })
+  }
   if (!readOnly) {
     const existing = inFlightConversation.get(key)
-    if (existing) {
-      return opts?.signal ? withDeadline(existing, opts.signal) : existing
-    }
+    if (existing) return attachSharedCaller(existing, opts?.signal)
   }
   const startGen = getAccountGeneration(accountId)
   const startEpoch = cursorEpochs.get(key) ?? 0
   const startedAtMs = Date.now()
-  const run = async (): Promise<GeminiWebConversationTranscript> => {
+  const run = async (innerSignal?: AbortSignal): Promise<GeminiWebConversationTranscript> => {
     const prepared = opts?.prepared ?? await prepareGeminiWebSession(accountId)
     if (!prepared) {
       throw new GeminiWebRpcError(401, 'Not signed in to Gemini Web (missing SAPISID cookies)', 'CREDENTIALS_MISSING')
@@ -1051,23 +1145,29 @@ export async function fetchGeminiWebConversation(
     let partialHistory = false
     let rpcError: unknown
 
+    const parseRpcPayloads = (payloads: unknown[]): GeminiWebConversationTranscript | undefined => {
+      if (payloads.length === 0) return undefined
+      const input = payloads.length === 1 ? payloads[0] : payloads.map((data) => ({ data }))
+      return parseGeminiWebConversation(input, normalizedId)
+    }
+
     if (readOnly || cachedBoot) {
       // Prefer hNvQHb directly when /app bootstrap is already warm (or during read-only stall recovery).
       let rpcTranscript: GeminiWebConversationTranscript | undefined
       try {
-        const raw = await callGeminiWebRpc(accountId, {
+        const payloads = await callGeminiWebRpcPayloads(accountId, {
           rpcId: GEMINI_WEB_RPC_IDS.GET_CONVERSATION,
           payload: buildGetConversationPayload(normalizedId),
           sourcePath,
           prepared,
           bootstrapResult: cachedBoot,
-          signal: opts?.signal
+          signal: innerSignal
         })
-        rpcTranscript = parseGeminiWebConversation(raw, normalizedId)
-        rpcMessageCount = rpcTranscript.messages.length
+        rpcTranscript = parseRpcPayloads(payloads)
+        rpcMessageCount = rpcTranscript?.messages.length ?? 0
       } catch (error) {
         if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403)) throw error
-        if (opts?.signal?.aborted) throw error
+        if (innerSignal?.aborted) throw error
         rpcError = error
       }
 
@@ -1079,12 +1179,15 @@ export async function fetchGeminiWebConversation(
           conversationId: normalizedId,
           forceRefresh: true,
           prepared,
-          signal: opts?.signal
+          signal: innerSignal
         })
         const bootTranscript = parseGeminiWebConversation(bootstrap.initData, normalizedId)
         bootstrapMessageCount = bootTranscript.messages.length
+        if (rpcError && bootTranscript.messages.length === 0) {
+          throw rpcError
+        }
         transcript = bootTranscript
-        if (rpcError) {
+        if (rpcError || bootTranscript.messages.length > 0) {
           historySource = 'bootstrap-fallback'
           partialHistory = bootTranscript.messages.length > 0
         } else {
@@ -1098,25 +1201,25 @@ export async function fetchGeminiWebConversation(
         conversationId: normalizedId,
         forceRefresh: true,
         prepared,
-        signal: opts?.signal
+        signal: innerSignal
       })
       const bootTranscript = parseGeminiWebConversation(bootRes.bootstrap.initData, normalizedId)
       bootstrapMessageCount = bootTranscript.messages.length
       let rpcTranscript: GeminiWebConversationTranscript | undefined
       try {
-        const raw = await callGeminiWebRpc(accountId, {
+        const payloads = await callGeminiWebRpcPayloads(accountId, {
           rpcId: GEMINI_WEB_RPC_IDS.GET_CONVERSATION,
           payload: buildGetConversationPayload(normalizedId),
           sourcePath,
           prepared,
           bootstrapResult: bootRes,
-          signal: opts?.signal
+          signal: innerSignal
         })
-        rpcTranscript = parseGeminiWebConversation(raw, normalizedId)
-        rpcMessageCount = rpcTranscript.messages.length
+        rpcTranscript = parseRpcPayloads(payloads)
+        rpcMessageCount = rpcTranscript?.messages.length ?? 0
       } catch (error) {
         if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403)) throw error
-        if (opts?.signal?.aborted) throw error
+        if (innerSignal?.aborted) throw error
         rpcError = error
       }
 
@@ -1127,8 +1230,11 @@ export async function fetchGeminiWebConversation(
         }
         historySource = 'rpc'
       } else {
+        if (rpcError && bootTranscript.messages.length === 0) {
+          throw rpcError
+        }
         transcript = bootTranscript
-        if (rpcError) {
+        if (rpcError || bootTranscript.messages.length > 0) {
           historySource = 'bootstrap-fallback'
           partialHistory = bootTranscript.messages.length > 0
         } else {
@@ -1153,23 +1259,42 @@ export async function fetchGeminiWebConversation(
       elapsedMs: Date.now() - startedAtMs,
       ...(rpcError instanceof GeminiWebRpcError ? { httpStatus: rpcError.status, errorCode: rpcError.code } : {})
     })
-    if (!readOnly && enriched.lastTurn?.responseId) {
+    // Only authoritative non-partial RPC history (or initial clean bootstrap when no cursor exists)
+    // may update the confirmed send cursor, and never downgrade a newer confirmed turn.
+    if (
+      !readOnly &&
+      !enriched.partialHistory &&
+      enriched.lastTurn?.responseId &&
+      enriched.historySource === 'rpc'
+    ) {
+      const transcriptResponseIds = enriched.messages
+        .filter((m) => m.role === 'user' && m.id)
+        .map((m) => m.id)
       setSessionCursor(accountId, normalizedId, enriched.lastTurn, {
         expectedGeneration: startGen,
-        expectedEpoch: startEpoch
+        expectedEpoch: startEpoch,
+        fromHistory: true,
+        transcriptResponseIds,
+        incomingTimestampMs: enriched.lastTurnTimestampMs
       })
     }
     return enriched
   }
   if (readOnly) {
-    const promise = run()
+    const promise = run(opts?.signal)
     return opts?.signal ? withDeadline(promise, opts.signal) : promise
   }
-  const promise = run().finally(() => {
-    if (inFlightConversation.get(key) === promise) inFlightConversation.delete(key)
+  const controller = new AbortController()
+  const entry: SharedConversationEntry = {
+    promise: undefined as unknown as Promise<GeminiWebConversationTranscript>,
+    controller,
+    subscribers: 0
+  }
+  entry.promise = run(controller.signal).finally(() => {
+    if (inFlightConversation.get(key) === entry) inFlightConversation.delete(key)
   })
-  inFlightConversation.set(key, promise)
-  return opts?.signal ? withDeadline(promise, opts.signal) : promise
+  inFlightConversation.set(key, entry)
+  return attachSharedCaller(entry, opts?.signal)
 }
 
 export async function preloadGeminiWebSession(
@@ -1223,6 +1348,7 @@ export async function deleteGeminiWebConversation(
   })
   const delKey = cursorKey(accountId, normalizedId)
   sessionCursors.delete(delKey)
+  sessionCursorTimestamps.delete(delKey)
   bumpCursorEpoch(delKey)
 }
 
@@ -1614,7 +1740,13 @@ export async function sendAndStreamGeminiWebMessage(
         return res
       })
       const [history, boot] = await Promise.all([cursorPromise, bootPromise])
-      cursor = sessionCursors.get(cursorKey(accountId, sessionId)) ?? history.lastTurn
+      const cachedAfterFetch = sessionCursors.get(cursorKey(accountId, sessionId))
+      const candidateCursor = cachedAfterFetch ?? (history.partialHistory ? undefined : history.lastTurn)
+      const normalizedTarget = normalizeGeminiWebConversationId(sessionId)
+      cursor = candidateCursor &&
+        normalizeGeminiWebConversationId(candidateCursor.conversationId) === normalizedTarget
+        ? candidateCursor
+        : undefined
       bootstrapResult = boot
     } else {
       timings.cursorMs = 0
@@ -1666,12 +1798,16 @@ export async function sendAndStreamGeminiWebMessage(
       authUser,
       requestId: (reqIdCounter += 1000)
     })
+    const safeCursor = cursor && sessionId &&
+      normalizeGeminiWebConversationId(cursor.conversationId) === normalizeGeminiWebConversationId(sessionId)
+      ? cursor
+      : undefined
     const payload = buildStreamGeneratePayload({
       text,
       attachments: uploadedAttachments,
-      conversationId: cursor?.conversationId || sessionId || undefined,
-      responseId: cursor?.responseId || undefined,
-      candidateId: cursor?.candidateId || undefined,
+      conversationId: sessionId || undefined,
+      responseId: safeCursor?.responseId || undefined,
+      candidateId: safeCursor?.candidateId || undefined,
       gemId,
       language: bootstrap.language,
       clientTurnId
@@ -2462,8 +2598,8 @@ async function consumeGeminiWebStream(opts: {
     return new GeminiWebRpcError(status, event.message)
   }
 
-  const syncParserDiagnostics = () => {
-    const diag = parser.getDiagnostics()
+  const syncParserDiagnostics = (includePendingBytes = false) => {
+    const diag = parser.getDiagnostics(includePendingBytes)
     streamState.bufferTailLen = diag.pendingTailLen
     if (diag.lengthUnit) streamState.frameLengthUnit = diag.lengthUnit
     if (diag.declaredLen !== undefined) streamState.declaredLen = diag.declaredLen
@@ -2477,8 +2613,8 @@ async function consumeGeminiWebStream(opts: {
     const parsedEvents = parser.push(chunk)
     if (parser.hasFrames && timings.firstDecodedFrameMs === undefined) {
       timings.firstDecodedFrameMs = Date.now() - startedAtMs
+      if (parser.detectedLengthUnit) streamState.frameLengthUnit = parser.detectedLengthUnit
     }
-    syncParserDiagnostics()
     for (const event of parsedEvents) {
       overallSignal.throwIfAborted()
       if (event.kind === 'error') {
@@ -2529,7 +2665,7 @@ async function consumeGeminiWebStream(opts: {
         if (parser.hasFrames && timings.firstDecodedFrameMs === undefined) {
           timings.firstDecodedFrameMs = Date.now() - startedAtMs
         }
-        syncParserDiagnostics()
+        syncParserDiagnostics(true)
         for (const event of finishEvents) {
           if (event.kind === 'error') throw toStreamRpcError(event)
           if (timings.firstRpcMs === undefined) {
@@ -2550,7 +2686,7 @@ async function consumeGeminiWebStream(opts: {
     }
     streamFinished = true
     streamState.eofReason = 'CLEAN_EOF'
-    syncParserDiagnostics()
+    syncParserDiagnostics(true)
     clearStallCheck()
     const finalSnap = accumulator.snapshot(true)
     const streamHasFinal = hasDisplayContent(finalSnap)
@@ -2634,7 +2770,7 @@ async function consumeGeminiWebStream(opts: {
     streamFinished = true
     streamState.streamErrorKind = classifyGeminiWebStreamError(error)
     streamState.eofReason = streamState.eofReason || (signal.aborted ? 'USER_CANCELLED' : 'ERROR')
-    syncParserDiagnostics()
+    syncParserDiagnostics(true)
     clearStallCheck()
     if (signal.aborted) {
       const saved = getLastDisplay()
