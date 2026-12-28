@@ -368,12 +368,23 @@ export function registerMuseIpc(): void {
     return assignProxyPoolToAccounts(
       ids,
       async (accId) => {
-        await releaseMihomoBinding(accId)
         rebindNonMuseAccountStreams(accId)
       },
       // Logins still in flight are not in the renderer list yet; keep their proxy.
       (accId) => kept.has(accId) || [...managers.values()].some((m) => m.isLoginInFlight(accId)),
-      pauseMuseAccountProxy
+      pauseMuseAccountProxy,
+      async (accId, cfg) => {
+        const ownership = inspectManualProxyAgainstMihomo(accId, cfg)
+        if (ownership === 'external') {
+          await releaseMihomoBinding(accId)
+        }
+      },
+      (accId, cfg) => {
+        const ownership = inspectManualProxyAgainstMihomo(accId, cfg)
+        if (ownership === 'conflict') {
+          throw new Error('代理池条目与 Mihomo 托管端口冲突，已跳过分配以避免多账号共端口')
+        }
+      }
     )
   })
 

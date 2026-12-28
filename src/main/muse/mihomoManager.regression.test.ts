@@ -206,12 +206,32 @@ describe.skipIf(!HAS_MIHOMO)('mihomoManager real-core isolation regressions', ()
       expect(partitions.get('B')!.closeAllConnections.mock.calls.length).toBeGreaterThan(prevCloseCount)
       expect(await requestThroughAccount('B')).toEqual([200, 'NEW1'])
 
-      // P0 #1 (re-review): Manual save of A's own managed port MUST keep A's binding and reject conflicts on B.
+      // P0 #1 (re-review): Manual save of A's own managed port MUST keep A's binding and reject conflicts on B (including full URL in host).
       await mm.selectMihomoNodeForAccount('A', 'NEW0', save)
       expect(mm.inspectManualProxyAgainstMihomo('A', { mode: 'socks5', host: '127.0.0.1', port: base })).toBe('own')
       expect(mm.inspectManualProxyAgainstMihomo('B', { mode: 'socks5', host: '127.0.0.1', port: base })).toBe('conflict')
+      expect(mm.inspectManualProxyAgainstMihomo('B', { mode: 'http', host: `socks5://127.0.0.1:${base}` })).toBe('conflict')
       expect(mm.inspectManualProxyAgainstMihomo('A', { mode: 'socks5', host: '127.0.0.1', port: 7890 })).toBe('external')
       expect(mm.inspectManualProxyAgainstMihomo('A', { mode: 'direct' })).toBe('external')
+
+      // P0 #1 (re-review 2): Proxy pool assignment must skip items colliding with managed Mihomo ports.
+      await ap.clearProxyPool()
+      await ap.importProxyPool(`socks5://127.0.0.1:${base}\nsocks5://127.0.0.1:49999`)
+      await ap.assignProxyPoolToAccounts(
+        ['C'],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        (accId, cfg) => {
+          if (mm.inspectManualProxyAgainstMihomo(accId, cfg) === 'conflict') {
+            throw new Error('conflict')
+          }
+        }
+      )
+      expect((await ap.loadProxyConfig('C')).port).toBe(49999)
+      await ap.clearProxyConfig('C')
+      await ap.clearProxyPool()
 
       // P0 #2 (re-review): When Electron setProxy throws AFTER writeStore, accountProxy rolls back disk file.
       // Test with a different port change (simulating a direct setProxy failure after file write).
@@ -232,14 +252,46 @@ describe.skipIf(!HAS_MIHOMO)('mihomoManager real-core isolation regressions', ()
       expect((await mm.getMihomoStatus()).bindings.find((b) => b.accountId === 'B')?.nodeName).toBe('NEW1')
       expect(await requestThroughAccount('B')).toEqual([200, 'NEW1'])
 
-      // Release bindings, test P0 #4b: occupied basePort rejects WITHOUT stopping running instance or persisting port.
+      // Release bindings and clear account proxies, then test P0 #1 (re-review 2): moving basePort onto a port owned by manual account proxy M must reject.
       await mm.releaseMihomoBinding('A')
       await mm.releaseMihomoBinding('B')
+      await ap.clearProxyConfig('A')
+      await ap.clearProxyConfig('B')
       const busyPort = await listenLoopback(occupied)
+      await ap.saveProxyConfig('M', { mode: 'socks5', host: '127.0.0.1', port: busyPort + 1 })
+      await expect(mm.saveMihomoConfig({ basePort: busyPort + 1 })).rejects.toThrow(/已被账号/)
+      await ap.clearProxyConfig('M')
+
+      // Test P0 #4b: occupied basePort rejects WITHOUT stopping running instance or persisting port.
       await expect(mm.saveMihomoConfig({ basePort: busyPort })).rejects.toThrow(/已被占用/)
       const afterBusy = await mm.getMihomoStatus()
       expect(afterBusy.running).toBe(true)
       expect(afterBusy.basePort).toBe(base)
+
+      // P1 (re-review 2): Leftover config.check.<hex>.yaml must be deleted on cleanup/status/stop.
+      const { writeFileSync } = await import('node:fs')
+      const staleCheckFile = join(userDataDir, 'mihomo', 'config.check.123456abcdef.yaml')
+      writeFileSync(staleCheckFile, 'secret: leftover', 'utf8')
+      expect(existsSync(staleCheckFile)).toBe(true)
+      await mm.getMihomoStatus()
+      expect(existsSync(staleCheckFile)).toBe(false)
+
+      // P1 (re-review 2): Legacy plaintext providerProxy echoed back as redacted `***` must migrate to encrypted, NOT become DIRECT.
+      const settingsFile = join(userDataDir, 'mihomo-settings.json')
+      const curSettings = JSON.parse(readFileSync(settingsFile, 'utf8')) as Record<string, unknown>
+      delete curSettings['providerProxyEnc']
+      curSettings['providerProxy'] = 'http://legacyuser:legacypass@127.0.0.1:7890'
+      writeFileSync(settingsFile, JSON.stringify(curSettings), 'utf8')
+      await mm.saveMihomoConfig({ enabled: false, providerProxy: 'http://***@127.0.0.1:7890' })
+      const migratedRaw = readFileSync(settingsFile, 'utf8')
+      const migratedObj = JSON.parse(migratedRaw) as Record<string, unknown>
+      expect(migratedObj['providerProxy']).toBeUndefined()
+      expect(typeof migratedObj['providerProxyEnc']).toBe('string')
+      expect(migratedRaw).not.toContain('legacypass')
+      expect((await mm.getMihomoStatus()).providerProxy).toBe('http://***@127.0.0.1:7890')
+
+      // Reset pull proxy back to DIRECT before the stopped-subscription-swap check.
+      await mm.saveMihomoConfig({ enabled: false, providerProxy: 'DIRECT' })
 
       // P0 #3 (re-review): Changing subscription while stopped MUST invalidate cache and fetch new source on restart.
       let stopSwapHits = 0

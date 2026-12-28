@@ -145,6 +145,26 @@ function splitHostAndPort(
   }
 }
 
+/** Normalize and validate a proxy config input (exposed for unified port-ownership checks). */
+export function normalizeProxyConfig(cfg: MuseProxyConfig | null | undefined): MuseProxyConfig {
+  return normalize(cfg)
+}
+
+/** List all readable stored account proxy configs for cross-module port-ownership checks. */
+export async function listStoredAccountProxies(): Promise<Array<{ accountId: string; config: MuseProxyConfig }>> {
+  const ids = Object.keys(readStore())
+  const out: Array<{ accountId: string; config: MuseProxyConfig }> = []
+  for (const accountId of ids) {
+    try {
+      const config = await loadProxyConfig(accountId)
+      if (config.mode !== "direct") out.push({ accountId, config })
+    } catch {
+      // Skip unreadable entries (fail-closed guard already blocks them).
+    }
+  }
+  return out
+}
+
 function normalize(cfg: MuseProxyConfig | null | undefined): MuseProxyConfig {
   if (!cfg || cfg.mode === "direct") return { mode: "direct" }
   const rawHost = (cfg.host || "").trim()
@@ -659,7 +679,9 @@ export async function assignProxyPoolToAccounts(
   accountIds: string[],
   onAssigned?: (accountId: string) => Promise<void>,
   keep?: (accountId: string) => boolean,
-  pauseAccount?: (accountId: string) => () => void
+  pauseAccount?: (accountId: string) => () => void,
+  onAfterAssign?: (accountId: string, cfg: MuseProxyConfig) => Promise<void>,
+  validateConfig?: (accountId: string, cfg: MuseProxyConfig) => void
 ): Promise<{ assignedCount: number; items: MuseProxyPoolItemView[] }> {
   const configured = await withProxyStoreLock(async () => {
     const pool = readPoolStore()
@@ -684,12 +706,39 @@ export async function assignProxyPoolToAccounts(
       }
     }
     for (const { accountId, slot } of plan.assigned) {
-      const cfg = await decryptPoolItem(slot)
+      let chosenSlot = slot
+      let cfg = await decryptPoolItem(chosenSlot)
+      if (validateConfig) {
+        let valid = false
+        const candidates = [
+          slot,
+          ...plan.pool.filter((candidate) => !candidate.assignedAccountId && candidate.id !== slot.id)
+        ]
+        for (const candidate of candidates) {
+          const candidateCfg = candidate.id === slot.id ? cfg : await decryptPoolItem(candidate)
+          if (!candidateCfg || candidateCfg.mode === "direct") continue
+          try {
+            validateConfig(accountId, candidateCfg)
+            chosenSlot = candidate
+            cfg = candidateCfg
+            valid = true
+            break
+          } catch {
+            // Skip pool entries colliding with managed Mihomo ports and try the next free slot.
+          }
+        }
+        if (!valid) continue
+        if (chosenSlot.id !== slot.id) {
+          slot.assignedAccountId = undefined
+          chosenSlot.assignedAccountId = accountId
+        }
+      }
       if (cfg && cfg.mode !== "direct") {
         const resume = pauseAccount?.(accountId)
         try {
-          await saveProxyConfigUnlocked(accountId, cfg, slot.id)
-          persistedSlots.get(slot.id)!.assignedAccountId = accountId
+          await saveProxyConfigUnlocked(accountId, cfg, chosenSlot.id)
+          if (onAfterAssign) await onAfterAssign(accountId, cfg)
+          persistedSlots.get(chosenSlot.id)!.assignedAccountId = accountId
           writePoolStore(pool)
           changed.add(accountId)
           assignedCount++
