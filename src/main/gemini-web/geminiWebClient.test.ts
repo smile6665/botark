@@ -76,6 +76,10 @@ function htmlResponse(html: string, url?: string): Response {
   return url ? withUrl(res, url) : res
 }
 
+function rpcConvResponse(data: unknown): Response {
+  return new Response(`)]}'\n\n${wrb('hNvQHb', data)}`, { status: 200 })
+}
+
 function streamResponse(chunks: string[], hooks?: { onCancel?: () => void; onRelease?: () => void; failAfterFirst?: boolean }): Response {
   const queue = [...chunks]
   let sentFirst = false
@@ -283,6 +287,7 @@ describe('Gemini Web conversation RPCs', () => {
     const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
       <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_u1", ["Hi"], null, [1700000000, 0]], [["rc_a1", ["Hello!"], null, [1700000001, 0]]]]]]});</script></html>`
     fetchRpc.mockResolvedValueOnce(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/conv1234567890`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_u1', ['Hi'], null, [1700000000, 0]], [['rc_a1', ['Hello!'], null, [1700000001, 0]]]]]]))
     const transcript = await fetchGeminiWebConversation('acct', 'conv1234567890')
     expect(transcript.messages.map((m) => [m.role, m.text])).toEqual([['user', 'Hi'], ['assistant', 'Hello!']])
     expect(transcript.lastTurn).toEqual({ conversationId: 'c_conv1234567890', responseId: 'r_u1', candidateId: 'rc_a1' })
@@ -296,7 +301,60 @@ describe('Gemini Web conversation RPCs', () => {
     const rpcIds = fetchRpc.mock.calls
       .filter(([, req]) => req.method === 'POST')
       .map(([, req]) => JSON.parse(new URLSearchParams(String(req.body)).get('f.req')!)[0][0][0])
-    expect(rpcIds).toEqual(['MUAZcd', 'GzXR5e'])
+    expect(rpcIds).toEqual(['hNvQHb', 'MUAZcd', 'GzXR5e'])
+  })
+
+  it('prefers full hNvQHb history over short /app/<id> snapshots (1 or 2 messages -> 6 messages)', async () => {
+    const rpcFull = [null, [
+      [['r_1', ['Q1'], null, [1700000000, 0]], [['rc_1', ['A1'], null, [1700000001, 0]]]],
+      [['r_2', ['Q2'], null, [1700000002, 0]], [['rc_2', ['A2'], null, [1700000003, 0]]]],
+      [['r_3', ['Q3'], null, [1700000004, 0]], [['rc_3', ['A3'], null, [1700000005, 0]]]]
+    ]]
+    const singleReplyHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["rc_3", ["A3"], null, [1700000005, 0]]]]]});</script></html>`
+    const lastTurnHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
+      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_3", ["Q3"], null, [1700000004, 0]], [["rc_3", ["A3"], null, [1700000005, 0]]]]]]});</script></html>`
+
+    // Cold open with 1-message snapshot still fetches hNvQHb and returns all 6 messages.
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockResolvedValueOnce(htmlResponse(singleReplyHtml, `${GEMINI_WEB_ORIGIN}/app/short123456789`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse(rpcFull))
+    const t1 = await fetchGeminiWebConversation('acct', 'c_short123456789')
+    expect(t1.messages).toHaveLength(6)
+    expect(t1.historySource).toBe('rpc')
+    expect(t1.partialHistory).toBe(false)
+    expect(t1.rpcMessageCount).toBe(6)
+
+    // Cold open with 2-message snapshot still fetches hNvQHb and returns all 6 messages.
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockResolvedValueOnce(htmlResponse(lastTurnHtml, `${GEMINI_WEB_ORIGIN}/app/short223456789`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse(rpcFull))
+    const t2 = await fetchGeminiWebConversation('acct', 'c_short223456789')
+    expect(t2.messages).toHaveLength(6)
+    expect(t2.historySource).toBe('rpc')
+    expect(t2.bootstrapMessageCount).toBe(2)
+    expect(t2.rpcMessageCount).toBe(6)
+
+    // Warm /app cache skips /app/<id> HTML GET completely and queries hNvQHb directly.
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockClear()
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse(rpcFull))
+    const t3 = await fetchGeminiWebConversation('acct', 'c_warm1234567890')
+    expect(t3.messages).toHaveLength(6)
+    expect(t3.historySource).toBe('rpc')
+    expect(fetchRpc).toHaveBeenCalledTimes(1)
+    expect(String(fetchRpc.mock.calls[0]![0])).toContain('rpcids=hNvQHb')
+
+    // RPC 500 failure falls back to snapshot with partialHistory=true.
+    clearGeminiWebAccountState('acct')
+    fetchRpc.mockResolvedValueOnce(htmlResponse(lastTurnHtml, `${GEMINI_WEB_ORIGIN}/app/fail1234567890`))
+    fetchRpc.mockResolvedValueOnce(new Response('Server error', { status: 500 }))
+    const t4 = await fetchGeminiWebConversation('acct', 'c_fail1234567890')
+    expect(t4.messages).toHaveLength(2)
+    expect(t4.historySource).toBe('bootstrap-fallback')
+    expect(t4.partialHistory).toBe(true)
   })
 })
 
@@ -375,13 +433,11 @@ describe('Gemini Web StreamGenerate turns', () => {
   })
 
   it('recovers the assistant reply from conversation history when the stream drops after acceptance', async () => {
-    const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
-      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_u1", ["Recover me"], null, [1700000000, 0]], [["rc_recovered", ["Recovered reply"], null, [1700000001, 0]]]]]]});</script></html>`
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
     fetchRpc.mockResolvedValueOnce(streamResponse([
       ")]}'\n\n" + wrb('hNvQHb', [[[['c_rec1234567890', 'r_u1', 'rc_recovered']], ['Recov']]])
     ], { failAfterFirst: true }))
-    fetchRpc.mockResolvedValueOnce(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/rec1234567890`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_u1', ['Recover me'], null, [1700000000, 0]], [['rc_recovered', ['Recovered reply'], null, [1700000001, 0]]]]]]))
 
     const events: GeminiWebTurnEvent[] = []
     await sendAndStreamGeminiWebMessage({
@@ -401,13 +457,11 @@ describe('Gemini Web StreamGenerate turns', () => {
   })
 
   it('reuses the streamed rc_ replyId when history recovery finishes an interrupted rc_ chunk', async () => {
-    const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
-      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_u1", ["Recover rc"], null, [1700000000, 0]], [["rc_streamed", ["Full recovered reply"], null, [1700000001, 0]]]]]]});</script></html>`
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
     fetchRpc.mockResolvedValueOnce(streamResponse([
       ")]}'\n\n" + wrb('hNvQHb', [[[['c_rcrec12345678', 'r_u1', 'rc_streamed']], ['Full rec']]])
     ], { failAfterFirst: true }))
-    fetchRpc.mockResolvedValueOnce(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/rcrec12345678`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_u1', ['Recover rc'], null, [1700000000, 0]], [['rc_streamed', ['Full recovered reply'], null, [1700000001, 0]]]]]]))
 
     const events: GeminiWebTurnEvent[] = []
     await sendAndStreamGeminiWebMessage({
@@ -426,13 +480,11 @@ describe('Gemini Web StreamGenerate turns', () => {
   })
 
   it('reuses the fallback replyId when history recovery finishes an interrupted anonymous chunk', async () => {
-    const convHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
-      <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_u1", ["Recover anon"], null, [1700000000, 0]], [["rc_recovered", ["First full recovered reply"], null, [1700000001, 0]]]]]]});</script></html>`
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
     fetchRpc.mockResolvedValueOnce(streamResponse([
       ")]}'\n\n" + wrb('hNvQHb', [[[['c_anonrec123456', 'r_u1', null], ['First ']]]])
     ], { failAfterFirst: true }))
-    fetchRpc.mockResolvedValueOnce(htmlResponse(convHtml, `${GEMINI_WEB_ORIGIN}/app/anonrec123456`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_u1', ['Recover anon'], null, [1700000000, 0]], [['rc_recovered', ['First full recovered reply'], null, [1700000001, 0]]]]]]))
 
     const events: GeminiWebTurnEvent[] = []
     await sendAndStreamGeminiWebMessage({
@@ -656,11 +708,6 @@ describe('Gemini Web StreamGenerate turns', () => {
     try {
       const preConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
         <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_prev", ["继续"], null, [1700000000, 0]], [["rc_prev", ["旧回复"], null, [1700000001, 0]]]]]]});</script></html>`
-      const midConvHtml = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
-        <script>AF_initDataCallback({key: 'ds:1', data:[null, [
-          [["r_prev", ["继续"], null, [1700000000, 0]], [["rc_prev", ["旧回复"], null, [1700000001, 0]]]],
-          [["r_curr", ["继续"], null, [1700000010, 0]], [["rc_curr", ["你好，正在补齐"], null, [1700000012, 0]]]]
-        ]]});</script></html>`
 
       fetchRpc.mockResolvedValueOnce(htmlResponse(preConvHtml, `${GEMINI_WEB_ORIGIN}/app/stall12345678`))
       await fetchGeminiWebConversation('acct', 'c_stall12345678')
@@ -672,7 +719,10 @@ describe('Gemini Web StreamGenerate turns', () => {
       })
       fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
       fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
-      fetchRpc.mockResolvedValueOnce(htmlResponse(midConvHtml, `${GEMINI_WEB_ORIGIN}/app/stall12345678`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [
+        [['r_prev', ['继续'], null, [1700000000, 0]], [['rc_prev', ['旧回复'], null, [1700000001, 0]]]],
+        [['r_curr', ['继续'], null, [1700000010, 0]], [['rc_curr', ['你好，正在补齐'], null, [1700000012, 0]]]]
+      ]]))
 
       const events: GeminiWebTurnEvent[] = []
       await sendAndStreamGeminiWebMessage({
@@ -887,6 +937,7 @@ describe('Gemini Web StreamGenerate turns', () => {
 
     fetchRpc.mockImplementation((url) => {
       if (url.includes('/app/gen1234567890')) return new Promise((r) => { resolveOldConv = r })
+      if (url.includes('rpcids=hNvQHb')) return Promise.resolve(rpcConvResponse([null, []]))
       return new Promise((r) => { resolveOldBoot = r })
     })
 
@@ -1011,7 +1062,7 @@ describe('PR #146 review regressions (client & IPC)', () => {
       ")]}'\n\n" + wrb('hNvQHb', [])
     ]))
     for (let i = 0; i < 3; i++) {
-      fetchRpc.mockResolvedValueOnce(htmlResponse(emptyConvHtml, `${GEMINI_WEB_ORIGIN}/app/empty123456789`))
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [[['r_u1', ['Earlier'], null, [1700000000, 0]], [['rc_a1', ['Earlier reply'], null, [1700000001, 0]]]]]]))
     }
     const events: GeminiWebTurnEvent[] = []
     await sendAndStreamGeminiWebMessage({
@@ -1023,7 +1074,7 @@ describe('PR #146 review regressions (client & IPC)', () => {
       done: true, error: { status: 502, message: expect.stringContaining('no StreamGenerate payload') }
     })
     // Exactly 3 recovery fetches (no duplicate loop in catch).
-    expect(fetchRpc.mock.calls.filter(([u]) => u.includes('/app/empty123456789'))).toHaveLength(3)
+    expect(fetchRpc.mock.calls.filter(([u]) => String(u).includes('rpcids=hNvQHb'))).toHaveLength(3)
   })
 
   it('surfaces first-frame null-payload 401 before acceptance with HTTP status and neutral activity text', async () => {
@@ -1062,6 +1113,7 @@ describe('PR #146 review regressions (client & IPC)', () => {
         return [outer[0][0][0], JSON.parse(outer[0][0][1])]
       })
     expect(payloads).toEqual([
+      ['hNvQHb', ['c_bare1234567890', 50, null, 1, [1], [4], null, 1]],
       ['MUAZcd', [null, [['title']], ['c_bare1234567890', 'Renamed']]],
       ['GzXR5e', ['c_bare1234567890']]
     ])
@@ -1531,11 +1583,6 @@ describe('Gemini Web attachment uploads', () => {
   it('commits the matched turn cursor (r_2/rc_2) from history recovery so the follow-up POST threads onto it', async () => {
     const turn1Html = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
       <script>AF_initDataCallback({key: 'ds:1', data:[null, [[["r_1", ["Q1"], null, [1700000000, 0]], [["rc_1", ["A1"], null, [1700000001, 0]]]]]]});</script></html>`
-    const turn2Html = `<!doctype html><html><script>WIZ_global_data = {"SNlM0e":"tok"};</script>
-      <script>AF_initDataCallback({key: 'ds:1', data:[null, [
-        [["r_1", ["Q1"], null, [1700000000, 0]], [["rc_1", ["A1"], null, [1700000001, 0]]]],
-        [["r_2", ["Q2"], null, [1700000010, 0]], [["rc_2", ["Recovered A2"], null, [1700000012, 0]]]]
-      ]]});</script></html>`
 
     fetchRpc.mockResolvedValueOnce(htmlResponse(turn1Html, `${GEMINI_WEB_ORIGIN}/app/currec12345678`))
     await fetchGeminiWebConversation('acct', 'c_currec12345678')
@@ -1544,7 +1591,10 @@ describe('Gemini Web attachment uploads', () => {
     // Turn 2: stream drops with only inner wrb.fr [] -> recovered via history -> commits r_2/rc_2.
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
     fetchRpc.mockResolvedValueOnce(streamResponse([")]}'\n\n" + wrb('hNvQHb', [])]))
-    fetchRpc.mockResolvedValueOnce(htmlResponse(turn2Html, `${GEMINI_WEB_ORIGIN}/app/currec12345678`))
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([null, [
+      [['r_1', ['Q1'], null, [1700000000, 0]], [['rc_1', ['A1'], null, [1700000001, 0]]]],
+      [['r_2', ['Q2'], null, [1700000010, 0]], [['rc_2', ['Recovered A2'], null, [1700000012, 0]]]]
+    ]]))
     const events2: GeminiWebTurnEvent[] = []
     await sendAndStreamGeminiWebMessage({
       accountId: 'acct', conversationId: 'bot-1', sessionId: 'c_currec12345678',

@@ -1,4 +1,4 @@
-import { desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
+import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { HarkBrowserCard } from '../hark/HarkBrowserCard'
 import { MuseBrowserCard } from '../muse/MuseBrowserCard'
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react'
@@ -94,6 +94,11 @@ function ConversationIntro({
           size="lg"
         />
         <h2 className="text-[17px] leading-6 font-medium tracking-tight text-ink">{bot.name}</h2>
+        {bot.platformId === 'gemini-web' && !bot.activeSessionId && !needsPlatformLogin && (
+          <p className="text-[12.5px] text-ink-muted">
+            {desktopCopy('新对话，发送后同步', 'New conversation, syncs after sending')}
+          </p>
+        )}
       </div>
       {needsPlatformLogin && onPlatformLogin ? (
         <div className="flex flex-wrap items-center justify-center gap-2">
@@ -359,6 +364,15 @@ export function ChatArea() {
             </p>
             {museNewSessionError && bot.platformId === 'meta-muse' && (
               <Button size="sm" variant="secondary" disabled={retryingNewSession} onClick={onRetryNewSession}>
+                {t('Retry')}
+              </Button>
+            )}
+            {bot.platformId === 'gemini-web' && bot.activeSessionId && chatActionError === '仅显示部分历史，可重试' && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void useBotStore.getState().switchGeminiWebSession(bot.id, bot.activeSessionId!)}
+              >
                 {t('Retry')}
               </Button>
             )}

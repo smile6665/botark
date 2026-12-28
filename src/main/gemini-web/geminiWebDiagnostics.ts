@@ -245,6 +245,9 @@ export interface GeminiWebStreamDiagnostic {
   bootstrapMs?: number
   uploadMs?: number
   headersMs?: number
+  firstByteMs?: number
+  firstDecodedFrameMs?: number
+  firstRpcMs?: number
   firstFrameMs?: number
   firstTextMs?: number
   streamEmitMs?: number
@@ -252,7 +255,12 @@ export interface GeminiWebStreamDiagnostic {
   bootstrapCacheHit?: boolean
   cursorCacheHit?: boolean
   stallChecks?: number
-  frameLengthUnit?: 'utf16-chars' | 'utf8-bytes'
+  frameLengthUnit?: 'utf16-chars' | 'utf8-bytes' | 'utf16-lf-inclusive' | 'line-fallback'
+  declaredLen?: number
+  availableUnits?: number
+  availableBytes?: number
+  trailingLF?: boolean
+  envelopeKind?: string
   streamErrorKind?: string
   isNewChat?: boolean
   hadSessionOnAccept?: boolean
@@ -261,6 +269,12 @@ export interface GeminiWebStreamDiagnostic {
   recoveryOutcome?: string
   bufferTailLen?: number
 }
+
+const VALID_FRAME_LENGTH_UNITS = new Set(['utf16-chars', 'utf8-bytes', 'utf16-lf-inclusive', 'line-fallback'])
+const VALID_ENVELOPE_KINDS = new Set([
+  'wrb.fr', 'wrb.fr-empty', 'wrb.fr-error', 'wrb.fr-control',
+  'e-trailer', 'e-error', 'di', 'af.httprm', 'mixed', 'empty', 'other'
+])
 
 export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): void {
   const entry: Record<string, unknown> = {
@@ -281,7 +295,8 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
   if (event.redirectKind && REDIRECT_KINDS.has(event.redirectKind)) entry.redirectKind = event.redirectKind
   const timingFields = [
     'prepareMs', 'cursorMs', 'bootstrapMs', 'uploadMs',
-    'headersMs', 'firstFrameMs', 'firstTextMs', 'streamEmitMs', 'totalMs'
+    'headersMs', 'firstByteMs', 'firstDecodedFrameMs', 'firstRpcMs',
+    'firstFrameMs', 'firstTextMs', 'streamEmitMs', 'totalMs'
   ] as const
   for (const field of timingFields) {
     const val = event[field]
@@ -292,8 +307,21 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
   if (typeof event.stallChecks === 'number' && Number.isFinite(event.stallChecks) && event.stallChecks > 0) {
     entry.stallChecks = Math.round(event.stallChecks)
   }
-  if (event.frameLengthUnit === 'utf16-chars' || event.frameLengthUnit === 'utf8-bytes') {
+  if (event.frameLengthUnit && VALID_FRAME_LENGTH_UNITS.has(event.frameLengthUnit)) {
     entry.frameLengthUnit = event.frameLengthUnit
+  }
+  if (typeof event.declaredLen === 'number' && Number.isFinite(event.declaredLen) && event.declaredLen >= 0) {
+    entry.declaredLen = Math.round(event.declaredLen)
+  }
+  if (typeof event.availableUnits === 'number' && Number.isFinite(event.availableUnits) && event.availableUnits >= 0) {
+    entry.availableUnits = Math.round(event.availableUnits)
+  }
+  if (typeof event.availableBytes === 'number' && Number.isFinite(event.availableBytes) && event.availableBytes >= 0) {
+    entry.availableBytes = Math.round(event.availableBytes)
+  }
+  if (typeof event.trailingLF === 'boolean') entry.trailingLF = event.trailingLF
+  if (event.envelopeKind && VALID_ENVELOPE_KINDS.has(event.envelopeKind)) {
+    entry.envelopeKind = event.envelopeKind
   }
   const streamErrorKind = sanitizeReason(event.streamErrorKind)
   if (streamErrorKind) entry.streamErrorKind = streamErrorKind
@@ -315,6 +343,40 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
     console.warn('[gemini-web-stream]', signature)
   }
   appendDiagnosticLogFile(`${new Date(now).toISOString()} [gemini-web-stream] ${signature}`)
+}
+
+export interface GeminiWebHistoryDiagnostic {
+  historySource: 'rpc' | 'bootstrap' | 'bootstrap-fallback'
+  bootstrapMessageCount: number
+  rpcMessageCount: number
+  finalMessageCount: number
+  partialHistory: boolean
+  elapsedMs: number
+  httpStatus?: number
+  errorCode?: string
+}
+
+export function logGeminiWebHistoryDiagnostic(event: GeminiWebHistoryDiagnostic): void {
+  const entry: Record<string, unknown> = {
+    stage: 'history',
+    historySource: event.historySource,
+    bootstrapMessageCount: Math.max(0, Math.round(event.bootstrapMessageCount)),
+    rpcMessageCount: Math.max(0, Math.round(event.rpcMessageCount)),
+    finalMessageCount: Math.max(0, Math.round(event.finalMessageCount)),
+    partialHistory: Boolean(event.partialHistory),
+    elapsedMs: Math.max(0, Math.round(event.elapsedMs))
+  }
+  if (typeof event.httpStatus === 'number' && Number.isFinite(event.httpStatus)) entry.httpStatus = event.httpStatus
+  const code = sanitizeReason(event.errorCode)
+  if (code) entry.errorCode = code
+  const signature = JSON.stringify(entry)
+  const now = Date.now()
+  if (event.partialHistory) {
+    console.warn('[gemini-web-history]', signature)
+  } else {
+    console.info('[gemini-web-history]', signature)
+  }
+  appendDiagnosticLogFile(`${new Date(now).toISOString()} [gemini-web-history] ${signature}`)
 }
 
 export function logGeminiWebAuthDiagnostic(event: GeminiWebAuthDiagnostic): void {

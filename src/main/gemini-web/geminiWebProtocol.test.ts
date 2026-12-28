@@ -855,5 +855,124 @@ describe('GeminiWebBatchexecuteParser UTF-8 byte & UTF-16 char framing', () => {
     expect(parser.detectedLengthUnit).toBe('utf16-chars')
     expect(elapsedMs).toBeLessThan(150)
   })
+
+  it('decodes LF-inclusive frames immediately when delivered one frame per chunk', () => {
+    const p1 = [[[['c_lf1', 'r_lf1', 'rc_lf1']], ['Instant first frame']]]
+    const p2 = [[[['c_lf1', 'r_lf1', 'rc_lf1']], ['Instant first frame, second']]]
+    const j1 = JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify(p1), null]])
+    const j2 = JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify(p2), null]])
+    const f1 = `${j1.length + 2}\n${j1}\n`
+    const f2 = `${j2.length + 2}\n${j2}\n`
+
+    const parser = new GeminiWebBatchexecuteParser()
+    const e1 = parser.push(`)]}'\n\n${f1}`)
+    expect(e1).toEqual([{ kind: 'rpc', rpcId: 'hNvQHb', payload: p1 }])
+    expect(parser.detectedLengthUnit).toBe('utf16-lf-inclusive')
+    expect(parser.pendingTailLength).toBe(0)
+
+    const e2 = parser.push(f2)
+    expect(e2).toEqual([{ kind: 'rpc', rpcId: 'hNvQHb', payload: p2 }])
+    expect(parser.pendingTailLength).toBe(0)
+    expect(parser.finish()).toEqual([])
+
+    // Also classifies back-to-back LF-inclusive frames as utf16-lf-inclusive (not line-fallback).
+    const parserCombined = new GeminiWebBatchexecuteParser()
+    const combined = parserCombined.push(`)]}'\n\n${f1}${f2}`)
+    expect(combined).toEqual([
+      { kind: 'rpc', rpcId: 'hNvQHb', payload: p1 },
+      { kind: 'rpc', rpcId: 'hNvQHb', payload: p2 }
+    ])
+    expect(parserCombined.detectedLengthUnit).toBe('utf16-lf-inclusive')
+    expect(parserCombined.finish()).toEqual([])
+  })
+
+  it('decodes 180-char complete LF-inclusive frames immediately and holds incomplete 180-char frames', () => {
+    const baseText = 'a'.repeat(40)
+    const makeExact180 = (targetJsonLen: number, kind: 'meta' | 'text') => {
+      const make = (pad: string) => {
+        const inner = kind === 'meta'
+          ? [[[['c_180meta000000', `r_${pad}`, null]]]]
+          : [[[['c_180text000000', 'r_180', 'rc_180']], [baseText + pad]]]
+        return JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify(inner), null]])
+      }
+      const base = make('')
+      const diff = targetJsonLen - base.length
+      expect(diff).toBeGreaterThanOrEqual(0)
+      const json = make('x'.repeat(diff))
+      expect(json.length).toBe(targetJsonLen)
+      return { json, wire: `)]}'\n\n180\n${json}\n` }
+    }
+
+    const meta = makeExact180(178, 'meta')
+    const metaParser = new GeminiWebBatchexecuteParser()
+    const metaEvents = metaParser.push(meta.wire)
+    expect(metaEvents).toHaveLength(1)
+    expect(metaParser.detectedLengthUnit).toBe('utf16-lf-inclusive')
+    expect(metaParser.pendingTailLength).toBe(0)
+
+    const text = makeExact180(178, 'text')
+    const textParser = new GeminiWebBatchexecuteParser()
+    const textEvents = textParser.push(text.wire)
+    expect(textEvents).toHaveLength(1)
+    expect(textParser.detectedLengthUnit).toBe('utf16-lf-inclusive')
+    expect(textParser.pendingTailLength).toBe(0)
+
+    // Missing trailing LF on a 178-char body declared as 180 must NOT prematurely consume.
+    const partialParser = new GeminiWebBatchexecuteParser()
+    expect(partialParser.push(`)]}'\n\n180\n${text.json}`)).toEqual([])
+    expect(partialParser.getDiagnostics()).toMatchObject({
+      declaredLen: 180,
+      availableUnits: 178,
+      trailingLF: false,
+      pendingTailLen: 182
+    })
+    expect(partialParser.push('\n')).toHaveLength(1)
+    expect(partialParser.finish()).toEqual([])
+  })
+
+  it('handles CRLF LF-inclusive frames, control-only frames, line-fallback labeling, and rpc errors', () => {
+    const payload = [[[['c_crlf', 'r_1', 'rc_1']], ['CRLF ok']]]
+    const json = JSON.stringify([['wrb.fr', 'hNvQHb', JSON.stringify(payload), null]])
+    const crlfParser = new GeminiWebBatchexecuteParser()
+    expect(crlfParser.push(`)]}'\r\n\r\n${json.length + 4}\r\n${json}\r\n`)).toEqual([
+      { kind: 'rpc', rpcId: 'hNvQHb', payload }
+    ])
+    expect(crlfParser.detectedLengthUnit).toBe('utf16-lf-inclusive')
+
+    // Control-only frames emit zero RPC events and record envelopeKind.
+    const ctrlJson = JSON.stringify([['di', 42], ['af.httprm', 1, 'ok']])
+    const ctrlParser = new GeminiWebBatchexecuteParser()
+    expect(ctrlParser.push(`)]}'\n\n${ctrlJson.length + 2}\n${ctrlJson}\n`)).toEqual([])
+    expect(ctrlParser.hasFrames).toBe(true)
+    expect(ctrlParser.getDiagnostics().envelopeKind).toBe('mixed')
+
+    // Non-envelope JSON falling through line recovery is labeled line-fallback, not utf8-bytes.
+    const lineFallbackParser = new GeminiWebBatchexecuteParser()
+    expect(lineFallbackParser.push(`)]}'\n\n9\n[1,2]\n99\n`)).toEqual([])
+    expect(lineFallbackParser.detectedLengthUnit).toBe('line-fallback')
+
+    // Array-style batchexecute error envelope still emits error under LF-inclusive framing.
+    const errJson = JSON.stringify([['e', 16, 'Unauthenticated']])
+    const errParser = new GeminiWebBatchexecuteParser()
+    expect(errParser.push(`)]}'\n\n${errJson.length + 2}\n${errJson}\n`)).toEqual([
+      { kind: 'error', code: 16, message: 'Gemini Web batchexecute error 16' }
+    ])
+  })
+
+  it('prefers structured rpcTurns even when stray preview nodes also appear in the payload', () => {
+    const rpcTurns = [
+      [['c_mix', 'r_3', 'rc_3'], [1700000006, 0], [['Q3']], [[['rc_3', ['A3']]]]],
+      [['c_mix', 'r_2', 'rc_2'], [1700000004, 0], [['Q2']], [[['rc_2', ['A2']]]]],
+      [['c_mix', 'r_1', 'rc_1'], [1700000002, 0], [['Q1']], [[['rc_1', ['A1']]]]]
+    ]
+    const strayPreview = ['rc_3', ['A3 preview'], null, [1700000006, 0]]
+    const transcript = parseGeminiWebConversation([strayPreview, rpcTurns], 'c_mix')
+    expect(transcript.messages.map((m) => [m.role, m.text])).toEqual([
+      ['user', 'Q1'], ['assistant', 'A1'],
+      ['user', 'Q2'], ['assistant', 'A2'],
+      ['user', 'Q3'], ['assistant', 'A3']
+    ])
+    expect(transcript.lastTurn).toEqual({ conversationId: 'c_mix', responseId: 'r_3', candidateId: 'rc_3' })
+  })
 })
 

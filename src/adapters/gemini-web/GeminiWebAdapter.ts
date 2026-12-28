@@ -243,11 +243,52 @@ export class GeminiWebAdapter implements PlatformAdapter {
     }
   }
 
+  private emitWaitingConfirmation(accountId: string, text: string): void {
+    this.emit({
+      type: 'activity',
+      accountId,
+      activity: { code: 'waiting-confirmation', text, emoji: null, agentId: null, subagents: 0, busy: true }
+    })
+  }
+
   private acceptTurn(turn: PendingTurn, sessionId?: string): void {
+    const hadSession = Boolean(turn.resolvedSessionId)
     this.resolveTurnSession(turn, sessionId)
-    if (turn.acceptedAt !== undefined) return
+    if (turn.acceptedAt !== undefined) {
+      if (!hadSession && turn.resolvedSessionId) {
+        const accountId = this.findTurnAccountId(turn)
+        if (accountId) {
+          this.emit({
+            type: 'activity',
+            accountId,
+            activity: { code: 'generating', text: null, emoji: null, agentId: null, subagents: 0, busy: true }
+          })
+        }
+      }
+      return
+    }
     turn.acceptedAt = Date.now()
+    if (!turn.acceptedSessionId) {
+      const accountId = this.findTurnAccountId(turn)
+      if (accountId) this.emitWaitingConfirmation(accountId, '等待云端确认会话…')
+    } else if (!hadSession) {
+      const accountId = this.findTurnAccountId(turn)
+      if (accountId) {
+        this.emit({
+          type: 'activity',
+          accountId,
+          activity: { code: 'generating', text: null, emoji: null, agentId: null, subagents: 0, busy: true }
+        })
+      }
+    }
     turn.onAccepted?.(turn.acceptedSessionId)
+  }
+
+  private findTurnAccountId(turn: PendingTurn): string | undefined {
+    for (const [accountId, active] of this.pendingTurns) {
+      if (active === turn) return accountId
+    }
+    return undefined
   }
 
   private sendError(status: number, message: string, accepted: boolean, code?: string): AdapterError {
@@ -449,6 +490,9 @@ export class GeminiWebAdapter implements PlatformAdapter {
     try {
       this.setStatus(accountId, 'busy')
       this.emit({ type: 'typing', accountId, conversationId: message.conversationId, sessionId: message.sessionId, isTyping: true })
+      if (!message.sessionId) {
+        this.emitWaitingConfirmation(accountId, '等待云端确认…')
+      }
       if (signal?.aborted) throw new AdapterError('network', 'Aborted')
       const response = await Promise.race([
         bridge.sendMessage({

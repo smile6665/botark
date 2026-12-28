@@ -2690,6 +2690,8 @@ export const useBotStore = create<BotHubState>()(
       }
       const hydrated = geminiWebHistory(res.data, botId, bot.activeAccountId)
       if (hydrated) commitHistory(target, selection, before, hydrated)
+      const partial = Boolean(res.data && typeof res.data === 'object' && (res.data as { partialHistory?: unknown }).partialHistory)
+      setChatActionError(target.id, partial ? '仅显示部分历史，可重试' : undefined)
     },
 
     startNewGeminiWebSession: (botId) => {

@@ -31,6 +31,7 @@ import {
   classifyGeminiWebRedirectUrl,
   getGeminiWebProxyModeForDiagnostics,
   logGeminiWebAuthDiagnostic,
+  logGeminiWebHistoryDiagnostic,
   logGeminiWebStreamDiagnostic,
   summarizeGeminiWebCookies,
   type GeminiWebAuthOutcome,
@@ -714,6 +715,7 @@ async function callGeminiWebRpc(
     sourcePath?: string
     gemId?: string
     prepared?: PreparedGeminiWebSession
+    bootstrapResult?: { bootstrap: GeminiWebBootstrap; authUser: string }
     signal?: AbortSignal
     retryOnAuth?: boolean
   }
@@ -724,7 +726,7 @@ async function callGeminiWebRpc(
     opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(RPC_TIMEOUT_MS)]) : AbortSignal.timeout(RPC_TIMEOUT_MS)
   )
   if (!prepared) throw new GeminiWebRpcError(401, 'Not signed in to Gemini Web', 'CREDENTIALS_MISSING')
-  const { bootstrap, authUser } = await fetchGeminiWebBootstrap(accountId, {
+  const { bootstrap, authUser } = opts.bootstrapResult ?? await fetchGeminiWebBootstrap(accountId, {
     gemId: opts.gemId,
     prepared,
     signal: opts.signal
@@ -1005,6 +1007,18 @@ export function normalizeGeminiWebConversationId(conversationId: string): string
   return trimmed.startsWith('c_') ? trimmed : `c_${trimmed}`
 }
 
+function getCachedAppBootstrap(
+  accountId: string,
+  authUser: string
+): { bootstrap: GeminiWebBootstrap; authUser: string } | undefined {
+  const key = cacheKey(accountId, authUser, 'app')
+  const cached = bootstrapCache.get(key)
+  if (!cached || Date.now() - cached.fetchedAt >= BOOTSTRAP_TTL_MS || !cached.bootstrap.atToken) {
+    return undefined
+  }
+  return { bootstrap: cached.bootstrap, authUser }
+}
+
 export async function fetchGeminiWebConversation(
   accountId: string,
   conversationId: string,
@@ -1022,38 +1036,130 @@ export async function fetchGeminiWebConversation(
   }
   const startGen = getAccountGeneration(accountId)
   const startEpoch = cursorEpochs.get(key) ?? 0
+  const startedAtMs = Date.now()
   const run = async (): Promise<GeminiWebConversationTranscript> => {
     const prepared = opts?.prepared ?? await prepareGeminiWebSession(accountId)
     if (!prepared) {
       throw new GeminiWebRpcError(401, 'Not signed in to Gemini Web (missing SAPISID cookies)', 'CREDENTIALS_MISSING')
     }
-    const { bootstrap } = await fetchGeminiWebBootstrap(accountId, {
-      conversationId: normalizedId,
-      forceRefresh: true,
-      prepared
-    })
-    let transcript = parseGeminiWebConversation(bootstrap.initData, normalizedId)
-    if (transcript.messages.length === 0) {
+    const sourcePath = `${'/app'}/${normalizedId.replace(/^c_/, '')}`
+    const cachedBoot = getCachedAppBootstrap(accountId, prepared.authUser)
+    let bootstrapMessageCount = 0
+    let rpcMessageCount = 0
+    let transcript: GeminiWebConversationTranscript
+    let historySource: 'rpc' | 'bootstrap' | 'bootstrap-fallback' = 'rpc'
+    let partialHistory = false
+    let rpcError: unknown
+
+    if (readOnly || cachedBoot) {
+      // Prefer hNvQHb directly when /app bootstrap is already warm (or during read-only stall recovery).
+      let rpcTranscript: GeminiWebConversationTranscript | undefined
       try {
         const raw = await callGeminiWebRpc(accountId, {
           rpcId: GEMINI_WEB_RPC_IDS.GET_CONVERSATION,
           payload: buildGetConversationPayload(normalizedId),
-          sourcePath: `${'/app'}/${normalizedId.replace(/^c_/, '')}`,
-          prepared
+          sourcePath,
+          prepared,
+          bootstrapResult: cachedBoot,
+          signal: opts?.signal
         })
-        const fromRpc = parseGeminiWebConversation(raw, normalizedId)
-        if (fromRpc.messages.length > 0) transcript = fromRpc
+        rpcTranscript = parseGeminiWebConversation(raw, normalizedId)
+        rpcMessageCount = rpcTranscript.messages.length
       } catch (error) {
         if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403)) throw error
+        if (opts?.signal?.aborted) throw error
+        rpcError = error
+      }
+
+      if (rpcTranscript && rpcTranscript.messages.length > 0) {
+        transcript = rpcTranscript
+        historySource = 'rpc'
+      } else {
+        const { bootstrap } = await fetchGeminiWebBootstrap(accountId, {
+          conversationId: normalizedId,
+          forceRefresh: true,
+          prepared,
+          signal: opts?.signal
+        })
+        const bootTranscript = parseGeminiWebConversation(bootstrap.initData, normalizedId)
+        bootstrapMessageCount = bootTranscript.messages.length
+        transcript = bootTranscript
+        if (rpcError) {
+          historySource = 'bootstrap-fallback'
+          partialHistory = bootTranscript.messages.length > 0
+        } else {
+          historySource = 'bootstrap'
+        }
+      }
+    } else {
+      // Cold open: fetch /app/<id> once for both auth bootstrap and fallback snapshot,
+      // then always fetch authoritative hNvQHb full history reusing that bootstrap.
+      const bootRes = await fetchGeminiWebBootstrap(accountId, {
+        conversationId: normalizedId,
+        forceRefresh: true,
+        prepared,
+        signal: opts?.signal
+      })
+      const bootTranscript = parseGeminiWebConversation(bootRes.bootstrap.initData, normalizedId)
+      bootstrapMessageCount = bootTranscript.messages.length
+      let rpcTranscript: GeminiWebConversationTranscript | undefined
+      try {
+        const raw = await callGeminiWebRpc(accountId, {
+          rpcId: GEMINI_WEB_RPC_IDS.GET_CONVERSATION,
+          payload: buildGetConversationPayload(normalizedId),
+          sourcePath,
+          prepared,
+          bootstrapResult: bootRes,
+          signal: opts?.signal
+        })
+        rpcTranscript = parseGeminiWebConversation(raw, normalizedId)
+        rpcMessageCount = rpcTranscript.messages.length
+      } catch (error) {
+        if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403)) throw error
+        if (opts?.signal?.aborted) throw error
+        rpcError = error
+      }
+
+      if (rpcTranscript && rpcTranscript.messages.length > 0) {
+        transcript = {
+          ...rpcTranscript,
+          lastTurn: rpcTranscript.lastTurn ?? bootTranscript.lastTurn
+        }
+        historySource = 'rpc'
+      } else {
+        transcript = bootTranscript
+        if (rpcError) {
+          historySource = 'bootstrap-fallback'
+          partialHistory = bootTranscript.messages.length > 0
+        } else {
+          historySource = 'bootstrap'
+        }
       }
     }
-    if (!readOnly && transcript.lastTurn?.responseId) {
-      setSessionCursor(accountId, normalizedId, transcript.lastTurn, {
+
+    const enriched: GeminiWebConversationTranscript = {
+      ...transcript,
+      historySource,
+      partialHistory,
+      bootstrapMessageCount,
+      rpcMessageCount
+    }
+    logGeminiWebHistoryDiagnostic({
+      historySource,
+      bootstrapMessageCount,
+      rpcMessageCount,
+      finalMessageCount: enriched.messages.length,
+      partialHistory,
+      elapsedMs: Date.now() - startedAtMs,
+      ...(rpcError instanceof GeminiWebRpcError ? { httpStatus: rpcError.status, errorCode: rpcError.code } : {})
+    })
+    if (!readOnly && enriched.lastTurn?.responseId) {
+      setSessionCursor(accountId, normalizedId, enriched.lastTurn, {
         expectedGeneration: startGen,
         expectedEpoch: startEpoch
       })
     }
-    return transcript
+    return enriched
   }
   if (readOnly) {
     const promise = run()
@@ -1759,6 +1865,11 @@ export async function sendAndStreamGeminiWebMessage(
         userCancelled: controller.signal.aborted,
         stallChecks: streamState.stallChecks,
         frameLengthUnit: streamState.frameLengthUnit,
+        declaredLen: streamState.declaredLen,
+        availableUnits: streamState.availableUnits,
+        availableBytes: streamState.availableBytes,
+        trailingLF: streamState.trailingLF,
+        envelopeKind: streamState.envelopeKind,
         streamErrorKind: streamState.streamErrorKind,
         isNewChat: streamState.isNewChat,
         hadSessionOnAccept: streamState.hadSessionOnAccept,
@@ -1790,6 +1901,9 @@ interface GeminiWebStreamTimings {
   bootstrapMs?: number
   uploadMs?: number
   headersMs?: number
+  firstByteMs?: number
+  firstDecodedFrameMs?: number
+  firstRpcMs?: number
   firstFrameMs?: number
   firstTextMs?: number
   streamEmitMs?: number
@@ -1802,7 +1916,12 @@ interface GeminiWebStreamState {
   firstFrameReceived: boolean
   accepted: boolean
   stallChecks: number
-  frameLengthUnit?: 'utf16-chars' | 'utf8-bytes'
+  frameLengthUnit?: import('./geminiWebProtocol').BatchexecuteLengthUnit
+  declaredLen?: number
+  availableUnits?: number
+  availableBytes?: number
+  trailingLF?: boolean
+  envelopeKind?: string
   isNewChat?: boolean
   hadSessionOnAccept?: boolean
   sessionLateBound?: boolean
@@ -2001,6 +2120,11 @@ async function consumeGeminiWebStream(opts: {
         userCancelled: Boolean(diag.userCancelled),
         stallChecks: streamState.stallChecks,
         frameLengthUnit: streamState.frameLengthUnit,
+        declaredLen: streamState.declaredLen,
+        availableUnits: streamState.availableUnits,
+        availableBytes: streamState.availableBytes,
+        trailingLF: streamState.trailingLF,
+        envelopeKind: streamState.envelopeKind,
         streamErrorKind: streamState.streamErrorKind,
         isNewChat: streamState.isNewChat,
         hadSessionOnAccept: streamState.hadSessionOnAccept,
@@ -2338,17 +2462,35 @@ async function consumeGeminiWebStream(opts: {
     return new GeminiWebRpcError(status, event.message)
   }
 
+  const syncParserDiagnostics = () => {
+    const diag = parser.getDiagnostics()
+    streamState.bufferTailLen = diag.pendingTailLen
+    if (diag.lengthUnit) streamState.frameLengthUnit = diag.lengthUnit
+    if (diag.declaredLen !== undefined) streamState.declaredLen = diag.declaredLen
+    if (diag.availableUnits !== undefined) streamState.availableUnits = diag.availableUnits
+    if (diag.availableBytes !== undefined) streamState.availableBytes = diag.availableBytes
+    if (diag.trailingLF !== undefined) streamState.trailingLF = diag.trailingLF
+    if (diag.envelopeKind) streamState.envelopeKind = diag.envelopeKind
+  }
+
   const handleChunk = (chunk: string) => {
-    for (const event of parser.push(chunk)) {
+    const parsedEvents = parser.push(chunk)
+    if (parser.hasFrames && timings.firstDecodedFrameMs === undefined) {
+      timings.firstDecodedFrameMs = Date.now() - startedAtMs
+    }
+    syncParserDiagnostics()
+    for (const event of parsedEvents) {
       overallSignal.throwIfAborted()
       if (event.kind === 'error') {
         throw toStreamRpcError(event)
+      }
+      if (timings.firstRpcMs === undefined) {
+        timings.firstRpcMs = Date.now() - startedAtMs
       }
       if (!streamState.firstFrameReceived) {
         streamState.firstFrameReceived = true
         timings.firstFrameMs = Date.now() - startedAtMs
       }
-      if (parser.detectedLengthUnit) streamState.frameLengthUnit = parser.detectedLengthUnit
       accumulator.push(event.payload)
       const currentSnap = accumulator.snapshot(false)
       const hasNewResponseId = Boolean(
@@ -2383,22 +2525,32 @@ async function consumeGeminiWebStream(opts: {
       if (done) {
         const tail = decoder.decode()
         if (tail) handleChunk(tail)
-        for (const event of parser.finish()) {
+        const finishEvents = parser.finish()
+        if (parser.hasFrames && timings.firstDecodedFrameMs === undefined) {
+          timings.firstDecodedFrameMs = Date.now() - startedAtMs
+        }
+        syncParserDiagnostics()
+        for (const event of finishEvents) {
           if (event.kind === 'error') throw toStreamRpcError(event)
+          if (timings.firstRpcMs === undefined) {
+            timings.firstRpcMs = Date.now() - startedAtMs
+          }
           if (!streamState.firstFrameReceived) {
             streamState.firstFrameReceived = true
             timings.firstFrameMs = Date.now() - startedAtMs
           }
-          if (parser.detectedLengthUnit) streamState.frameLengthUnit = parser.detectedLengthUnit
           accumulator.push(event.payload)
         }
         break
+      }
+      if (value && value.byteLength > 0 && timings.firstByteMs === undefined) {
+        timings.firstByteMs = Date.now() - startedAtMs
       }
       if (value) handleChunk(decoder.decode(value, { stream: true }))
     }
     streamFinished = true
     streamState.eofReason = 'CLEAN_EOF'
-    streamState.bufferTailLen = parser.pendingTailLength
+    syncParserDiagnostics()
     clearStallCheck()
     const finalSnap = accumulator.snapshot(true)
     const streamHasFinal = hasDisplayContent(finalSnap)
@@ -2482,7 +2634,7 @@ async function consumeGeminiWebStream(opts: {
     streamFinished = true
     streamState.streamErrorKind = classifyGeminiWebStreamError(error)
     streamState.eofReason = streamState.eofReason || (signal.aborted ? 'USER_CANCELLED' : 'ERROR')
-    streamState.bufferTailLen = parser.pendingTailLength
+    syncParserDiagnostics()
     clearStallCheck()
     if (signal.aborted) {
       const saved = getLastDisplay()

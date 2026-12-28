@@ -461,4 +461,31 @@ describe('GeminiWebAdapter', () => {
       }
     })
   })
+
+  it('emits waiting-confirmation activity for new sessions and clears it once sessionId binds', async () => {
+    const adapter = new GeminiWebAdapter()
+    const events: AdapterEvent[] = []
+    adapter.subscribe((e) => events.push(e))
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({
+          type: 'accepted', accountId: req.accountId, conversationId: req.conversationId,
+          sessionId: '', messageId: req.clientMessageId!
+        } as GeminiWebMainEvent)
+        emitMain({
+          type: 'stream', accountId: req.accountId, conversationId: req.conversationId,
+          sessionId: 'c_bound_1', messageId: req.clientMessageId!, replyId: 'r_b1',
+          text: 'Hello', done: true
+        } as GeminiWebMainEvent)
+      })
+      return { ok: true as const, sessionId: '', messageId: req.clientMessageId! }
+    })
+
+    await adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'New chat' })
+    const activities = events.filter((e) => e.type === 'activity').map((e) => ({ code: e.activity.code, text: e.activity.text }))
+    expect(activities[0]).toEqual({ code: 'waiting-confirmation', text: '等待云端确认…' })
+    expect(activities[1]).toEqual({ code: 'waiting-confirmation', text: '等待云端确认会话…' })
+    expect(activities[2]).toEqual({ code: 'generating', text: null })
+    expect(activities.at(-1)).toEqual({ code: 'idle', text: null })
+  })
 })

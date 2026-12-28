@@ -235,6 +235,10 @@ export interface GeminiWebConversationTranscript {
   title?: string
   messages: GeminiWebTranscriptMessage[]
   lastTurn?: GeminiWebTurnCursor
+  historySource?: 'rpc' | 'bootstrap' | 'bootstrap-fallback'
+  partialHistory?: boolean
+  bootstrapMessageCount?: number
+  rpcMessageCount?: number
 }
 
 export interface GeminiWebTurnSnapshot {
@@ -810,11 +814,95 @@ function tryParseJson(raw: string): { ok: true; value: unknown } | { ok: false }
   }
 }
 
+export type BatchexecuteLengthUnit = 'utf16-chars' | 'utf8-bytes' | 'utf16-lf-inclusive' | 'line-fallback'
+
+export interface BatchexecuteParserDiagnostics {
+  declaredLen?: number
+  availableUnits?: number
+  availableBytes?: number
+  trailingLF?: boolean
+  envelopeKind?: string
+  lengthUnit?: BatchexecuteLengthUnit
+  pendingTailLen: number
+}
+
+const KNOWN_BATCH_ENVELOPE_TAGS = new Set(['wrb.fr', 'e', 'di', 'af.httprm'])
+
+function isValidBatchexecuteEnvelopeArray(value: unknown): value is unknown[] {
+  if (!Array.isArray(value) || value.length === 0) return false
+  for (const row of value) {
+    if (!Array.isArray(row) || row.length < 2) return false
+    const tag = row[0]
+    if (typeof tag !== 'string' || !KNOWN_BATCH_ENVELOPE_TAGS.has(tag)) return false
+    if (tag === 'wrb.fr' && row.length < 3) return false
+    if (tag === 'e' && typeof row[1] !== 'number') return false
+  }
+  return true
+}
+
+function classifyBatchexecuteEnvelope(parsed: unknown): string {
+  const rows = asArr(parsed)
+  if (!rows || rows.length === 0) return 'empty'
+  const kinds = new Set<string>()
+  for (const row of rows) {
+    const env = asArr(row)
+    if (!env) continue
+    if (env[0] === 'wrb.fr') {
+      const inner = env[2]
+      if (typeof inner === 'string') {
+        kinds.add(inner.trim() === '[]' ? 'wrb.fr-empty' : 'wrb.fr')
+      } else if (inner === null && typeof env[5] === 'number') {
+        kinds.add('wrb.fr-error')
+      } else {
+        kinds.add('wrb.fr-control')
+      }
+    } else if (env[0] === 'e' && typeof env[1] === 'number') {
+      const isTrailer = env.length >= 5 && env[2] === null && env[3] === null && typeof env[4] === 'number'
+      kinds.add(isTrailer ? 'e-trailer' : 'e-error')
+    } else if (env[0] === 'di') {
+      kinds.add('di')
+    } else if (env[0] === 'af.httprm') {
+      kinds.add('af.httprm')
+    } else {
+      kinds.add('other')
+    }
+  }
+  if (kinds.size === 0) return 'other'
+  if (kinds.size === 1) return [...kinds][0]!
+  return 'mixed'
+}
+
+function countUtf8Bytes(str: string, start: number, end = str.length): number {
+  let bytes = 0
+  let i = start
+  while (i < end) {
+    const code = str.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+      const next = str.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i += 2
+        continue
+      }
+    }
+    if (code <= 0x7f) bytes += 1
+    else if (code <= 0x7ff) bytes += 2
+    else bytes += 3
+    i += 1
+  }
+  return bytes
+}
+
 export class GeminiWebBatchexecuteParser {
   private buffer = ''
   private strippedXssi = false
   private sawFrame = false
-  private lastLengthUnit?: 'utf16-chars' | 'utf8-bytes'
+  private lastLengthUnit?: BatchexecuteLengthUnit
+  private lastEnvelopeKind?: string
+  private lastDeclaredLen?: number
+  private lastAvailableUnits?: number
+  private lastAvailableBytes?: number
+  private lastTrailingLf?: boolean
   private scanLen = -1
   private scanOffset = 0
   private scanBytes = 0
@@ -827,6 +915,44 @@ export class GeminiWebBatchexecuteParser {
     this.scanOffset = 0
     this.scanBytes = 0
     this.scanByteFailed = false
+  }
+
+  private recordFrameStats(
+    unit: BatchexecuteLengthUnit,
+    declaredLen: number,
+    availableUnits: number,
+    trailingLf: boolean,
+    parsed: unknown
+  ): void {
+    this.sawFrame = true
+    this.lastLengthUnit = unit
+    this.lastDeclaredLen = declaredLen
+    this.lastAvailableUnits = availableUnits
+    this.lastTrailingLf = trailingLf
+    this.lastEnvelopeKind = classifyBatchexecuteEnvelope(parsed)
+  }
+
+  private tryConsumeLfInclusiveFrame(
+    bodyStart: number,
+    len: number,
+    expectedBreak: '\n' | '\r\n',
+    events: BatchexecuteEvent[]
+  ): boolean {
+    const breakLen = expectedBreak.length
+    const lfBodyLen = len - breakLen
+    if (lfBodyLen <= breakLen) return false
+    const availChars = this.buffer.length - bodyStart
+    if (availChars < lfBodyLen) return false
+    const candidateWithBreak = this.buffer.slice(bodyStart, bodyStart + lfBodyLen)
+    if (!candidateWithBreak.endsWith(expectedBreak)) return false
+    const jsonCandidate = candidateWithBreak.slice(0, -breakLen)
+    const parsed = tryParseJson(jsonCandidate)
+    if (!parsed.ok || !isValidBatchexecuteEnvelopeArray(parsed.value)) return false
+    this.buffer = this.buffer.slice(bodyStart + lfBodyLen)
+    this.resetScan()
+    this.recordFrameStats('utf16-lf-inclusive', len, availChars, true, parsed.value)
+    this.processParsedFrame(parsed.value, events)
+    return true
   }
 
   push(chunk: string): BatchexecuteEvent[] {
@@ -859,9 +985,17 @@ export class GeminiWebBatchexecuteParser {
       const len = Number(m[1])
       if (len > this.maxFrameChars) throw new Error('Gemini Web batchexecute frame exceeds its size limit')
       const bodyStart = m[0].length
+      const expectedBreak: '\n' | '\r\n' = m[0].endsWith('\r\n') ? '\r\n' : '\n'
       const availChars = this.buffer.length - bodyStart
 
       if (availChars < len) {
+        // Some Gemini Web responses count UTF-16 code units starting at the leading newline
+        // after the length digits (leading LF + JSON + trailing LF). Only consume when the
+        // actual trailing line break, complete JSON array, and known envelope all match.
+        if (this.tryConsumeLfInclusiveFrame(bodyStart, len, expectedBreak, events)) {
+          continue
+        }
+
         // UTF-8 byte-counted frames with multi-byte chars (e.g. CJK/emoji) can be complete
         // even when availChars < len. Scan incrementally in O(n) total across chunks.
         if (this.scanLen !== len) {
@@ -906,8 +1040,7 @@ export class GeminiWebBatchexecuteParser {
         }
         this.buffer = this.buffer.slice(i)
         this.resetScan()
-        this.sawFrame = true
-        this.lastLengthUnit = 'utf8-bytes'
+        this.recordFrameStats('utf8-bytes', len, availChars, utf8Candidate.endsWith('\n'), parsedUtf8.value)
         this.processParsedFrame(parsedUtf8.value, events)
         continue
       }
@@ -917,8 +1050,7 @@ export class GeminiWebBatchexecuteParser {
       const parsedChar = tryParseJson(rawFrame)
       if (parsedChar.ok) {
         this.buffer = this.buffer.slice(bodyStart + len)
-        this.sawFrame = true
-        this.lastLengthUnit = 'utf16-chars'
+        this.recordFrameStats('utf16-chars', len, availChars, rawFrame.endsWith('\n'), parsedChar.value)
         this.processParsedFrame(parsedChar.value, events)
         continue
       }
@@ -930,11 +1062,15 @@ export class GeminiWebBatchexecuteParser {
         const parsedUtf8 = tryParseJson(utf8Frame)
         if (parsedUtf8.ok) {
           this.buffer = this.buffer.slice(byteEnd)
-          this.sawFrame = true
-          this.lastLengthUnit = 'utf8-bytes'
+          this.recordFrameStats('utf8-bytes', len, availChars, utf8Frame.endsWith('\n'), parsedUtf8.value)
           this.processParsedFrame(parsedUtf8.value, events)
           continue
         }
+      }
+
+      // Check LF-inclusive framing before line fallback when the next frame already arrived.
+      if (this.tryConsumeLfInclusiveFrame(bodyStart, len, expectedBreak, events)) {
+        continue
       }
 
       // Fallback: recover up to the line end if length still misaligned.
@@ -944,8 +1080,7 @@ export class GeminiWebBatchexecuteParser {
         const parsedLine = tryParseJson(recovered)
         if (parsedLine.ok) {
           this.buffer = rawFrame.slice(lineEnd + 1) + this.buffer.slice(bodyStart + len)
-          this.sawFrame = true
-          this.lastLengthUnit = 'utf8-bytes'
+          this.recordFrameStats('line-fallback', len, availChars, true, parsedLine.value)
           this.processParsedFrame(parsedLine.value, events)
           continue
         }
@@ -1000,12 +1135,39 @@ export class GeminiWebBatchexecuteParser {
     return this.sawFrame
   }
 
-  get detectedLengthUnit(): 'utf16-chars' | 'utf8-bytes' | undefined {
+  get detectedLengthUnit(): BatchexecuteLengthUnit | undefined {
     return this.lastLengthUnit
   }
 
   get pendingTailLength(): number {
     return this.buffer.length
+  }
+
+  getDiagnostics(): BatchexecuteParserDiagnostics {
+    const trimmed = this.buffer.replace(/^\s+/, '')
+    const pendingHeader = trimmed ? LENGTH_LINE_RE.exec(trimmed) : null
+    if (pendingHeader) {
+      const bodyStart = pendingHeader[0].length
+      const availUnits = trimmed.length - bodyStart
+      return {
+        declaredLen: Number(pendingHeader[1]),
+        availableUnits: availUnits,
+        availableBytes: countUtf8Bytes(trimmed, bodyStart),
+        trailingLF: trimmed.endsWith('\n'),
+        ...(this.lastEnvelopeKind ? { envelopeKind: this.lastEnvelopeKind } : {}),
+        ...(this.lastLengthUnit ? { lengthUnit: this.lastLengthUnit } : {}),
+        pendingTailLen: this.buffer.length
+      }
+    }
+    return {
+      ...(this.lastDeclaredLen !== undefined ? { declaredLen: this.lastDeclaredLen } : {}),
+      ...(this.lastAvailableUnits !== undefined ? { availableUnits: this.lastAvailableUnits } : {}),
+      ...(this.lastAvailableBytes !== undefined ? { availableBytes: this.lastAvailableBytes } : {}),
+      ...(this.lastTrailingLf !== undefined ? { trailingLF: this.lastTrailingLf } : {}),
+      ...(this.lastEnvelopeKind ? { envelopeKind: this.lastEnvelopeKind } : {}),
+      ...(this.lastLengthUnit ? { lengthUnit: this.lastLengthUnit } : {}),
+      pendingTailLen: this.buffer.length
+    }
   }
 }
 
@@ -1641,13 +1803,18 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
   for (const source of sources) visit(source, 0)
   flushAssistant()
   flushUser()
-  if (rpcTurns.length > 0 && messages.length === 0) {
-    // ListConversationTurns returns turns newest-first.
+  if (rpcTurns.length > 0) {
+    // ListConversationTurns returns turns newest-first; structured RPC turns always win over stray preview nodes.
+    const ordered: GeminiWebTranscriptMessage[] = []
     for (const turn of [...rpcTurns].reverse()) {
-      if (turn.user) messages.push(turn.user)
-      if (turn.assistant) messages.push(turn.assistant)
+      if (turn.user) ordered.push(turn.user)
+      if (turn.assistant) ordered.push(turn.assistant)
     }
-    lastTurn = rpcTurns[0]!.cursor
+    if (ordered.length > 0) {
+      messages.length = 0
+      messages.push(...ordered)
+      lastTurn = rpcTurns[0]!.cursor
+    }
   }
 
   // Deduplicate trailing assistant if the final user prompt has no reply yet.

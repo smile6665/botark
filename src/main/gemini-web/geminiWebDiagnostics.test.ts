@@ -7,6 +7,7 @@ import {
   classifyGeminiWebRedirectUrl,
   getGeminiWebDiagnosticLogPath,
   logGeminiWebAuthDiagnostic,
+  logGeminiWebHistoryDiagnostic,
   summarizeGeminiWebCookies
 } from './geminiWebDiagnostics'
 
@@ -188,7 +189,15 @@ describe('geminiWebDiagnostics', () => {
       bootstrapCacheHit: true,
       cursorCacheHit: true,
       stallChecks: 1,
-      frameLengthUnit: 'utf8-bytes'
+      frameLengthUnit: 'utf8-bytes',
+      firstByteMs: 120,
+      firstDecodedFrameMs: 180,
+      firstRpcMs: 185,
+      declaredLen: 180,
+      availableUnits: 179,
+      availableBytes: 179,
+      trailingLF: true,
+      envelopeKind: 'wrb.fr'
     })
     const output = info.mock.calls.map((call) => call.map(String).join(' ')).join('\n')
     expect(output).toContain('[gemini-web-stream]')
@@ -196,6 +205,9 @@ describe('geminiWebDiagnostics', () => {
     expect(output).toContain('"outcome":"ok"')
     expect(output).toContain('"prepareMs":12')
     expect(output).toContain('"headersMs":320')
+    expect(output).toContain('"firstByteMs":120')
+    expect(output).toContain('"firstDecodedFrameMs":180')
+    expect(output).toContain('"firstRpcMs":185')
     expect(output).toContain('"firstFrameMs":410')
     expect(output).toContain('"firstTextMs":425')
     expect(output).toContain('"streamEmitMs":426')
@@ -203,6 +215,30 @@ describe('geminiWebDiagnostics', () => {
     expect(output).toContain('"bootstrapCacheHit":true')
     expect(output).toContain('"cursorCacheHit":true')
     expect(output).toContain('"frameLengthUnit":"utf8-bytes"')
+    expect(output).toContain('"declaredLen":180')
+    expect(output).toContain('"availableUnits":179')
+    expect(output).toContain('"availableBytes":179')
+    expect(output).toContain('"trailingLF":true')
+    expect(output).toContain('"envelopeKind":"wrb.fr"')
     expect(output).toContain('"stallChecks":1')
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    logGeminiWebHistoryDiagnostic({
+      historySource: 'bootstrap-fallback',
+      bootstrapMessageCount: 1,
+      rpcMessageCount: 0,
+      finalMessageCount: 1,
+      partialHistory: true,
+      elapsedMs: 42,
+      httpStatus: 500,
+      errorCode: 'NETWORK'
+    })
+    const histOut = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n')
+    expect(histOut).toContain('[gemini-web-history]')
+    expect(histOut).toContain('"historySource":"bootstrap-fallback"')
+    expect(histOut).toContain('"bootstrapMessageCount":1')
+    expect(histOut).toContain('"rpcMessageCount":0')
+    expect(histOut).toContain('"finalMessageCount":1')
+    expect(histOut).toContain('"partialHistory":true')
   })
 })
