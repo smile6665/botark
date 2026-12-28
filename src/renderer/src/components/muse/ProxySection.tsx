@@ -417,7 +417,7 @@ function AccountProxySection({ accountId }: { accountId: string }) {
         <span>{desktopCopy("钥匙串加密存储 · 不可读时自动阻断直连", "Encrypted in Keychain. Direct connections are blocked if credentials can’t be read.")}</span>
       </p>
       <div className="flex flex-col gap-2">
-        {mihomoStatus?.running && mihomoNodes.length > 0 && (
+        {mihomoStatus?.running && (mihomoNodes.length > 0 || activeBinding?.status === 'missing') && (
           <div className="flex flex-col gap-1 text-[12px]">
             <span className="font-medium text-ink">
               {desktopCopy('机场节点（Mihomo）', 'Airport node (Mihomo)')}
@@ -427,27 +427,36 @@ function AccountProxySection({ accountId }: { accountId: string }) {
                 </span>
               )}
             </span>
-            <Select
-              size="sm"
-              variant="field"
-              value={activeBinding?.nodeName || ''}
-              placeholder={desktopCopy('选择一个节点…', 'Select a node…')}
-              disabled={switchingNode || saving || testing}
-              onValueChange={(nextNode) => void selectNode(nextNode)}
-              options={mihomoNodes.map((n) => {
-                const others = (n.assignedAccountIds ?? []).filter((id) => id !== accountId)
-                return {
-                  value: n.name,
-                  label: n.name,
-                  description:
-                    others.length > 0
-                      ? desktopCopy('已被使用：{0}', 'In use by: {0}', [
-                          others.map((id) => accounts[id]?.displayName || id).join(', ')
-                        ])
-                      : undefined
-                }
-              })}
-            />
+            {mihomoNodes.length > 0 ? (
+              <Select
+                size="sm"
+                variant="field"
+                value={activeBinding?.nodeName || ''}
+                placeholder={desktopCopy('选择一个节点…', 'Select a node…')}
+                disabled={switchingNode || saving || testing}
+                onValueChange={(nextNode) => void selectNode(nextNode)}
+                options={mihomoNodes.map((n) => {
+                  const others = (n.assignedAccountIds ?? []).filter((id) => id !== accountId)
+                  return {
+                    value: n.name,
+                    label: n.name,
+                    description:
+                      others.length > 0
+                        ? desktopCopy('已被使用：{0}', 'In use by: {0}', [
+                            others.map((id) => accounts[id]?.displayName || id).join(', ')
+                          ])
+                        : undefined
+                  }
+                })}
+              />
+            ) : (
+              <p className="rounded-lg border border-status-error/30 bg-status-error/10 px-2.5 py-1.5 text-[11.5px] text-status-error">
+                {desktopCopy(
+                  '当前订阅没有可用节点，已保持阻断（REJECT）。请刷新订阅或更换订阅。',
+                  'No usable nodes in current subscription; traffic remains blocked (REJECT). Refresh or change subscription.'
+                )}
+              </p>
+            )}
           </div>
         )}
         <div className="flex flex-col gap-1 text-[12px]">

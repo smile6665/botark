@@ -206,6 +206,32 @@ describe.skipIf(!HAS_MIHOMO)('mihomoManager real-core isolation regressions', ()
       expect(partitions.get('B')!.closeAllConnections.mock.calls.length).toBeGreaterThan(prevCloseCount)
       expect(await requestThroughAccount('B')).toEqual([200, 'NEW1'])
 
+      // P0 #1 (re-review): Manual save of A's own managed port MUST keep A's binding and reject conflicts on B.
+      await mm.selectMihomoNodeForAccount('A', 'NEW0', save)
+      expect(mm.inspectManualProxyAgainstMihomo('A', { mode: 'socks5', host: '127.0.0.1', port: base })).toBe('own')
+      expect(mm.inspectManualProxyAgainstMihomo('B', { mode: 'socks5', host: '127.0.0.1', port: base })).toBe('conflict')
+      expect(mm.inspectManualProxyAgainstMihomo('A', { mode: 'socks5', host: '127.0.0.1', port: 7890 })).toBe('external')
+      expect(mm.inspectManualProxyAgainstMihomo('A', { mode: 'direct' })).toBe('external')
+
+      // P0 #2 (re-review): When Electron setProxy throws AFTER writeStore, accountProxy rolls back disk file.
+      // Test with a different port change (simulating a direct setProxy failure after file write).
+      const portBeforeFail = (await ap.loadProxyConfig('B')).port!
+      const partB = partitions.get('B')!
+      partB.setProxy.mockRejectedValueOnce(new Error('chromium setProxy boom'))
+      await expect(
+        ap.saveProxyConfig('B', { mode: 'socks5', host: '127.0.0.1', port: portBeforeFail + 99 })
+      ).rejects.toThrow('chromium setProxy boom')
+      expect((await ap.loadProxyConfig('B')).port).toBe(portBeforeFail)
+
+      // Controller rollback when selectMihomoNodeForAccount callback throws after in-memory reload.
+      await expect(
+        mm.selectMihomoNodeForAccount('B', 'NEW0', async () => {
+          throw new Error('post-reload apply boom')
+        })
+      ).rejects.toThrow('post-reload apply boom')
+      expect((await mm.getMihomoStatus()).bindings.find((b) => b.accountId === 'B')?.nodeName).toBe('NEW1')
+      expect(await requestThroughAccount('B')).toEqual([200, 'NEW1'])
+
       // Release bindings, test P0 #4b: occupied basePort rejects WITHOUT stopping running instance or persisting port.
       await mm.releaseMihomoBinding('A')
       await mm.releaseMihomoBinding('B')
@@ -215,14 +241,44 @@ describe.skipIf(!HAS_MIHOMO)('mihomoManager real-core isolation regressions', ()
       expect(afterBusy.running).toBe(true)
       expect(afterBusy.basePort).toBe(base)
 
+      // P0 #3 (re-review): Changing subscription while stopped MUST invalidate cache and fetch new source on restart.
+      let stopSwapHits = 0
+      const stopSwapServer = createServer((_req, res) => {
+        stopSwapHits += 1
+        res.end(`proxies:\n  - { name: STOPPED_NEW0, type: http, server: 127.0.0.1, port: ${sinkPorts[0]} }\n`)
+      })
+      const sub3 = `http://127.0.0.1:${await listenLoopback(stopSwapServer)}/sub3?token=SECRET_SUB_3`
+      try {
+        await mm.saveMihomoConfig({
+          enabled: false,
+          subscriptionUrl: sub3,
+          providerProxy: 'http://proxyuser:proxypass@127.0.0.1:7890'
+        })
+        // P1: providerProxy credentials must NEVER appear in plaintext in mihomo-settings.json or status view.
+        const settingsRaw = readFileSync(join(userDataDir, 'mihomo-settings.json'), 'utf8')
+        expect(settingsRaw).not.toContain('proxypass')
+        expect(settingsRaw).not.toContain('proxyuser')
+        expect((await mm.getMihomoStatus()).providerProxy).toBe('http://***@127.0.0.1:7890')
+
+        // Reset pull proxy to DIRECT before restarting so we can reach the local sub3 mock directly.
+        await mm.saveMihomoConfig({ enabled: true, providerProxy: 'DIRECT' })
+        expect(stopSwapHits).toBe(1)
+        expect((await mm.listMihomoNodes()).map((n) => n.name)).toEqual(['STOPPED_NEW0'])
+      } finally {
+        stopSwapServer.closeAllConnections()
+        stopSwapServer.close()
+      }
+
       // P0 #3b: Clearing subscription removes nodes store and leaves zero plaintext URL/secret on disk.
       const cleared = await mm.saveMihomoConfig({ enabled: false, clearSubscription: true })
       expect(cleared.hasSubscription).toBe(false)
       expect(cleared.running).toBe(false)
+      expect(existsSync(join(userDataDir, 'mihomo-nodes.json'))).toBe(false)
       for (const f of listAllFiles(userDataDir)) {
         const text = readFileSync(f, 'utf8')
         expect(text).not.toContain('SECRET_SUB_1')
         expect(text).not.toContain('SECRET_SUB_2')
+        expect(text).not.toContain('SECRET_SUB_3')
       }
       expect(listAllFiles(join(userDataDir, 'mihomo')).filter((f) => /config.*\.ya?ml$/i.test(f))).toEqual([])
     } finally {

@@ -267,10 +267,27 @@ export async function saveProxyConfig(accountId: string, input: MuseProxyConfig)
 async function saveProxyConfigUnlocked(accountId: string, input: MuseProxyConfig, poolItemId: string | null = null): Promise<MuseProxyView> {
   const next = normalize(input)
   const store = readStore()
+  const prevEntry = store[accountId]
+  const prevCached = decryptedConfigCache.get(accountId)
+
+  const restorePrev = (): void => {
+    const rollbackStore = readStore()
+    if (prevEntry) rollbackStore[accountId] = prevEntry
+    else delete rollbackStore[accountId]
+    writeStore(rollbackStore)
+    if (prevCached) decryptedConfigCache.set(accountId, prevCached)
+    else decryptedConfigCache.delete(accountId)
+  }
+
   if (next.mode === "direct") {
     delete store[accountId]
     writeStore(store)
-    await applyProxyToPartition(accountId, next)
+    try {
+      await applyProxyToPartition(accountId, next)
+    } catch (err) {
+      restorePrev()
+      throw err
+    }
     return { mode: "direct", hasPassword: false }
   }
   // A blank password in the editor can retain credentials for the same proxy identity.
@@ -286,7 +303,12 @@ async function saveProxyConfigUnlocked(accountId: string, input: MuseProxyConfig
   const enc = await safeStorage.encryptStringAsync(JSON.stringify(next))
   store[accountId] = { enc: enc.toString("base64"), poolItemId }
   writeStore(store)
-  await applyProxyToPartition(accountId, next)
+  try {
+    await applyProxyToPartition(accountId, next)
+  } catch (err) {
+    restorePrev()
+    throw err
+  }
   return {
     mode: next.mode,
     host: next.host,

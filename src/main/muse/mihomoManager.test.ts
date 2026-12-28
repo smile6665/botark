@@ -18,6 +18,7 @@ import {
   listPhysicalInterfaces,
   MAX_MIHOMO_SLOTS,
   parseSubscriptionProxiesYaml,
+  redactProviderProxyForView,
   redactSensitiveError,
   slotCountForBindings,
   validateBasePort,
@@ -151,5 +152,9 @@ proxies:
     )
     expect(scrubbed).not.toContain('supersecret123')
     expect(scrubbed).not.toContain('abc999')
+
+    expect(redactProviderProxyForView('DIRECT')).toBe('DIRECT')
+    expect(redactProviderProxyForView('http://alice:hunter2@127.0.0.1:7890')).toBe('http://***@127.0.0.1:7890')
+    expect(redactProviderProxyForView('socks5://127.0.0.1:1080')).toBe('socks5://127.0.0.1:1080')
   })
 })

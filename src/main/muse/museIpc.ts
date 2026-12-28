@@ -25,6 +25,7 @@ import {
 } from './accountProxy'
 import {
   getMihomoStatus,
+  inspectManualProxyAgainstMihomo,
   listMihomoNodes,
   probeMihomoBindings,
   refreshMihomoSubscription,
@@ -307,10 +308,16 @@ export function registerMuseIpc(): void {
     if (!config || typeof config !== 'object') throw new TypeError('Invalid proxy config')
     const c = config as MuseProxyConfig
     managerFor(event)
+    const ownership = inspectManualProxyAgainstMihomo(accountId, c)
+    if (ownership === 'conflict') {
+      throw new Error('该端口属于 Mihomo 托管端口，请直接通过「机场节点」下拉选择，避免多账号共用同一端口')
+    }
     const resume = pauseMuseAccountProxy(accountId)
     try {
       const view = await saveProxyConfig(accountId, c)
-      await releaseMihomoBinding(accountId)
+      if (ownership === 'external') {
+        await releaseMihomoBinding(accountId)
+      }
       rebindNonMuseAccountStreams(accountId)
       return view
     } finally {

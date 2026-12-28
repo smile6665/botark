@@ -60,9 +60,14 @@ interface StoredMihomoSettings {
   enabled: boolean
   corePath?: string
   subscriptionEnc?: string
+  /** True when subscription changed while stopped and cached nodes must be re-fetched on next start. */
+  nodesDirty?: boolean
   basePort: number
   interfaceName?: string
-  providerProxy: string
+  /** Encrypted provider pull proxy URL (never store user:pass in plaintext). */
+  providerProxyEnc?: string
+  /** Legacy plaintext field migrated on write; only used when `providerProxyEnc` is absent. */
+  providerProxy?: string
   bindings: Record<string, StoredBinding>
 }
 
@@ -83,6 +88,7 @@ interface RuntimeState {
   cachedNodesEnc?: string
   lastError?: string
   stderrTail: string[]
+  tempFiles: Set<string>
 }
 
 const withMihomoLock = createMutex()
@@ -90,7 +96,93 @@ const runtime: RuntimeState = {
   activeSlots: DEFAULT_MIN_MIHOMO_SLOTS,
   activeBasePort: DEFAULT_MIHOMO_BASE_PORT,
   nodeCount: 0,
-  stderrTail: []
+  stderrTail: [],
+  tempFiles: new Set()
+}
+
+process.once('exit', () => {
+  for (const file of runtime.tempFiles) {
+    try {
+      unlinkSync(file)
+    } catch {
+      // Ignore missing/locked file during exit.
+    }
+  }
+  runtime.tempFiles.clear()
+})
+
+function trackTempFile(filePath: string): void {
+  runtime.tempFiles.add(filePath)
+}
+
+function removeTempFile(filePath: string): void {
+  runtime.tempFiles.delete(filePath)
+  try {
+    unlinkSync(filePath)
+  } catch {
+    // Ignore missing file.
+  }
+}
+
+export function redactProviderProxyForView(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed || trimmed.toUpperCase() === 'DIRECT') return DEFAULT_MIHOMO_PROVIDER_PROXY
+  try {
+    const u = new URL(trimmed)
+    const auth = u.username || u.password ? '***@' : ''
+    return `${u.protocol}//${auth}${u.host}`
+  } catch {
+    return '***'
+  }
+}
+
+async function encryptProviderProxy(raw: string): Promise<string | undefined> {
+  const validated = validateProviderProxy(raw)
+  if (validated === 'DIRECT') return undefined
+  rejectLinuxBasicTextBackend(safeStorage)
+  const available = await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
+  if (!available) throw new Error('系统钥匙串不可用，拒绝明文保存订阅拉取代理')
+  const enc = await safeStorage.encryptStringAsync(validated)
+  return enc.toString('base64')
+}
+
+async function decryptProviderProxy(settings: StoredMihomoSettings): Promise<string> {
+  if (settings.providerProxyEnc) {
+    const available = await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
+    if (!available) throw new Error('系统钥匙串不可用，无法读取已加密的订阅拉取代理')
+    const dec = await safeStorage.decryptStringAsync(Buffer.from(settings.providerProxyEnc, 'base64'))
+    return validateProviderProxy(dec.result)
+  }
+  if (settings.providerProxy) {
+    return validateProviderProxy(settings.providerProxy)
+  }
+  return DEFAULT_MIHOMO_PROVIDER_PROXY
+}
+
+/** Check whether a manual proxy config collides with or matches an account's managed Mihomo port. */
+export function inspectManualProxyAgainstMihomo(
+  accountId: string,
+  cfg: MuseProxyConfig
+): 'own' | 'conflict' | 'external' {
+  if (cfg.mode === 'direct' || !cfg.host || !cfg.port) return 'external'
+  const host = cfg.host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1'
+  if (!isLoopback) return 'external'
+  const settings = readSettings()
+  const managedStart = settings.basePort
+  const managedEnd = settings.basePort + MAX_MIHOMO_SLOTS - 1
+  if (cfg.port < managedStart || cfg.port > managedEnd) return 'external'
+  const binding = settings.bindings[accountId]
+  const ownPort = binding ? settings.basePort + binding.slot - 1 : undefined
+  if (
+    ownPort === cfg.port &&
+    !cfg.username &&
+    !cfg.password &&
+    (cfg.mode === 'socks5' || cfg.mode === 'socks5h' || cfg.mode === 'http')
+  ) {
+    return 'own'
+  }
+  return 'conflict'
 }
 
 function settingsPath(): string {
@@ -186,14 +278,16 @@ function readSettings(): StoredMihomoSettings {
     enabled: Boolean(raw.enabled),
     ...(typeof raw.corePath === 'string' && raw.corePath.trim() ? { corePath: raw.corePath.trim() } : {}),
     ...(typeof raw.subscriptionEnc === 'string' && raw.subscriptionEnc ? { subscriptionEnc: raw.subscriptionEnc } : {}),
+    ...(raw.nodesDirty ? { nodesDirty: true } : {}),
     basePort,
     ...(typeof raw.interfaceName === 'string' && raw.interfaceName.trim()
       ? { interfaceName: raw.interfaceName.trim() }
       : {}),
-    providerProxy:
-      typeof raw.providerProxy === 'string' && raw.providerProxy.trim()
-        ? raw.providerProxy.trim()
-        : DEFAULT_MIHOMO_PROVIDER_PROXY,
+    ...(typeof raw.providerProxyEnc === 'string' && raw.providerProxyEnc
+      ? { providerProxyEnc: raw.providerProxyEnc }
+      : typeof raw.providerProxy === 'string' && raw.providerProxy.trim() && raw.providerProxy.trim().toUpperCase() !== 'DIRECT'
+        ? { providerProxy: raw.providerProxy.trim() }
+        : {}),
     bindings
   }
 }
@@ -771,17 +865,14 @@ async function verifyGroupSelectionsUnlocked(
 async function validateCandidateYaml(corePath: string, dir: string, yamlText: string, secret?: string): Promise<void> {
   mkdirSync(dir, { recursive: true })
   const checkPath = join(dir, `config.check.${randomBytes(6).toString('hex')}.yaml`)
+  trackTempFile(checkPath)
   writeFileSync(checkPath, yamlText, { encoding: 'utf8', mode: 0o600 })
   try {
     await execFileText(corePath, ['-t', '-d', dir, '-f', checkPath])
   } catch (err) {
     throw new Error(`Mihomo 配置校验失败：${redactSensitiveError(err, [secret])}`)
   } finally {
-    try {
-      unlinkSync(checkPath)
-    } catch {
-      // Ignore.
-    }
+    removeTempFile(checkPath)
   }
 }
 
@@ -871,6 +962,7 @@ async function startFreshProcessUnlocked(
   await stopProcessUnlocked()
 
   const cfgPath = join(dir, `config.${randomBytes(6).toString('hex')}.yaml`)
+  trackTempFile(cfgPath)
   writeFileSync(cfgPath, yamlText, { encoding: 'utf8', mode: 0o600 })
 
   try {
@@ -944,15 +1036,20 @@ async function startFreshProcessUnlocked(
     runtime.lastError = undefined
   } finally {
     // Always remove the temp startup config (Mihomo keeps config in memory).
-    try {
-      unlinkSync(cfgPath)
-    } catch {
-      // Ignore.
-    }
+    removeTempFile(cfgPath)
   }
 }
 
-function buildStatusView(settings: StoredMihomoSettings, nodes?: readonly MihomoProxyEntry[]): MihomoStatusView {
+async function buildStatusViewAsync(settings: StoredMihomoSettings, nodes?: readonly MihomoProxyEntry[]): Promise<MihomoStatusView> {
+  const rawPullProxy = await decryptProviderProxy(settings).catch(() => settings.providerProxyEnc ? '***' : DEFAULT_MIHOMO_PROVIDER_PROXY)
+  return buildStatusView(settings, nodes, rawPullProxy)
+}
+
+function buildStatusView(
+  settings: StoredMihomoSettings,
+  nodes?: readonly MihomoProxyEntry[],
+  rawProviderProxy?: string
+): MihomoStatusView {
   const corePath = detectMihomoBinary(settings.corePath)
   const availableInterfaces = listPhysicalInterfaces()
   const knownNodes = nodes ?? runtime.cachedNodes ?? []
@@ -991,7 +1088,7 @@ function buildStatusView(settings: StoredMihomoSettings, nodes?: readonly Mihomo
     ...(settings.interfaceName ? { interfaceName: settings.interfaceName } : {}),
     ...(availableInterfaces[0] ? { detectedInterfaceName: availableInterfaces[0] } : {}),
     availableInterfaces,
-    providerProxy: settings.providerProxy,
+    providerProxy: redactProviderProxyForView(rawProviderProxy ?? (settings.providerProxyEnc ? '***' : settings.providerProxy)),
     hasSubscription: Boolean(settings.subscriptionEnc),
     nodeCount: runtime.nodeCount || knownNodes.length,
     bindings,
@@ -1016,9 +1113,12 @@ function buildNodeItems(nodes: readonly MihomoProxyEntry[], settings: StoredMiho
 
 export async function getMihomoStatus(): Promise<MihomoStatusView> {
   return withMihomoLock(async () => {
+    if (runtime.tempFiles.size === 0) {
+      cleanupMihomoDiskArtifacts()
+    }
     const settings = readSettings()
     const nodes = await readNodesUnlocked().catch(() => [])
-    return buildStatusView(settings, nodes)
+    return buildStatusViewAsync(settings, nodes)
   })
 }
 
@@ -1029,11 +1129,15 @@ export async function startMihomoIfEnabled(): Promise<void> {
     const settings = readSettings()
     if (!settings.enabled || !settings.subscriptionEnc) return
     let nodes = await readNodesUnlocked().catch(() => [])
-    if (nodes.length === 0) {
+    if (settings.nodesDirty || nodes.length === 0) {
       const subUrl = await decryptSubscription(settings)
+      const pullProxy = await decryptProviderProxy(settings)
       if (subUrl) {
-        nodes = await fetchSubscriptionNodes(subUrl, settings.providerProxy)
+        nodes = await fetchSubscriptionNodes(subUrl, pullProxy)
         await writeNodesUnlocked(nodes)
+        const updated: StoredMihomoSettings = { ...settings }
+        delete updated.nodesDirty
+        writeSettings(updated)
       }
     }
     await startFreshProcessUnlocked(settings, nodes)
@@ -1051,10 +1155,6 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
     const prev = readSettings()
     const prevNodes = await readNodesUnlocked().catch(() => [])
     const nextBasePort = input.basePort !== undefined ? validateBasePort(input.basePort) : prev.basePort
-    const nextProviderProxy =
-      input.providerProxy !== undefined
-        ? validateProviderProxy(input.providerProxy)
-        : prev.providerProxy
     const nextCorePath = input.corePath !== undefined ? input.corePath.trim() || undefined : prev.corePath
     const nextInterfaceName =
       input.interfaceName !== undefined ? input.interfaceName.trim() || undefined : prev.interfaceName
@@ -1072,13 +1172,25 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
     const next: StoredMihomoSettings = {
       ...prev,
       enabled: nextEnabled,
-      basePort: nextBasePort,
-      providerProxy: nextProviderProxy,
-      ...(nextCorePath ? { corePath: nextCorePath } : {}),
-      ...(nextInterfaceName ? { interfaceName: nextInterfaceName } : {})
+      basePort: nextBasePort
     }
-    if (nextCorePath === undefined) delete next.corePath
-    if (nextInterfaceName === undefined) delete next.interfaceName
+    delete next.providerProxy
+    if (nextCorePath) next.corePath = nextCorePath
+    else delete next.corePath
+    if (nextInterfaceName) next.interfaceName = nextInterfaceName
+    else delete next.interfaceName
+
+    // Preserve encrypted pull proxy when UI sends back redacted placeholder or leaves unchanged.
+    if (input.providerProxy !== undefined) {
+      const rawPull = input.providerProxy.trim()
+      if (!rawPull || rawPull.toUpperCase() === 'DIRECT') {
+        delete next.providerProxyEnc
+      } else if (!rawPull.includes('***')) {
+        next.providerProxyEnc = await encryptProviderProxy(rawPull)
+      }
+    } else if (!prev.providerProxyEnc && prev.providerProxy) {
+      next.providerProxyEnc = await encryptProviderProxy(prev.providerProxy)
+    }
 
     const clearingSub = Boolean(input.clearSubscription)
     const changingSub = !clearingSub && typeof input.subscriptionUrl === 'string' && Boolean(input.subscriptionUrl.trim())
@@ -1086,18 +1198,20 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
 
     if (clearingSub) {
       delete next.subscriptionEnc
+      delete next.nodesDirty
     } else if (changingSub) {
       newSubUrl = validateSubscriptionUrl(input.subscriptionUrl!)
       next.subscriptionEnc = await encryptSubscription(newSubUrl)
+      next.nodesDirty = true
     }
 
     if (!next.enabled) {
       await stopProcessUnlocked()
-      cleanupMihomoDiskArtifacts({ removeProviders: true, removeCacheDb: clearingSub })
-      if (clearingSub) clearNodesUnlocked()
+      cleanupMihomoDiskArtifacts({ removeProviders: true, removeCacheDb: clearingSub || changingSub })
+      if (clearingSub || changingSub) clearNodesUnlocked()
       writeSettings(next)
       runtime.lastError = undefined
-      return buildStatusView(next, clearingSub ? [] : prevNodes)
+      return buildStatusViewAsync(next, clearingSub || changingSub ? [] : prevNodes)
     }
 
     // Validate core binary and fetch candidate subscription BEFORE stopping any running instance.
@@ -1110,11 +1224,12 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
     if (!effectiveSubUrl) {
       throw new Error('尚未设置机场订阅链接')
     }
+    const pullProxy = await decryptProviderProxy(next)
 
     let candidateNodes = prevNodes
-    const mustFetch = Boolean(newSubUrl) || prevNodes.length === 0
+    const mustFetch = Boolean(newSubUrl) || Boolean(prev.nodesDirty) || prevNodes.length === 0
     if (mustFetch) {
-      candidateNodes = await fetchSubscriptionNodes(effectiveSubUrl, next.providerProxy)
+      candidateNodes = await fetchSubscriptionNodes(effectiveSubUrl, pullProxy)
     }
 
     const canReuseProcess =
@@ -1124,12 +1239,21 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
       prev.interfaceName === next.interfaceName
 
     if (canReuseProcess) {
-      await applyInMemoryReloadUnlocked(next, candidateNodes, corePath)
+      try {
+        await applyInMemoryReloadUnlocked(next, candidateNodes, corePath)
+      } catch (err) {
+        // Attempt rollback to previous verified snapshot; stop core if rollback also fails.
+        await applyInMemoryReloadUnlocked(prev, prevNodes, corePath).catch(async () => {
+          await stopProcessUnlocked()
+        })
+        runtime.lastError = redactSensitiveError(err, [newSubUrl, effectiveSubUrl, pullProxy, runtime.secret])
+        throw new Error(runtime.lastError)
+      }
     } else {
       try {
         await startFreshProcessUnlocked(next, candidateNodes)
       } catch (err) {
-        runtime.lastError = redactSensitiveError(err, [newSubUrl, effectiveSubUrl, runtime.secret])
+        runtime.lastError = redactSensitiveError(err, [newSubUrl, effectiveSubUrl, pullProxy, runtime.secret])
         throw new Error(runtime.lastError)
       }
     }
@@ -1138,8 +1262,9 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
       await writeNodesUnlocked(candidateNodes)
       cleanupMihomoDiskArtifacts({ removeProviders: true, removeCacheDb: Boolean(newSubUrl) })
     }
+    delete next.nodesDirty
     writeSettings(next)
-    return buildStatusView(next, candidateNodes)
+    return buildStatusViewAsync(next, candidateNodes)
   })
 }
 
@@ -1157,19 +1282,34 @@ export async function refreshMihomoSubscription(): Promise<{ status: MihomoStatu
     if (!settings.enabled) throw new Error('Mihomo 托管尚未启用')
     const subUrl = await decryptSubscription(settings)
     if (!subUrl) throw new Error('尚未设置机场订阅链接')
+    const pullProxy = await decryptProviderProxy(settings)
+    const prevNodes = await readNodesUnlocked().catch(() => [])
 
-    const freshNodes = await fetchSubscriptionNodes(subUrl, settings.providerProxy)
+    const freshNodes = await fetchSubscriptionNodes(subUrl, pullProxy)
     const corePath = detectMihomoBinary(settings.corePath)
     if (!corePath) throw new Error('未找到有效的 mihomo 可执行文件')
 
     if (isRunning()) {
-      await applyInMemoryReloadUnlocked(settings, freshNodes, corePath)
+      try {
+        await applyInMemoryReloadUnlocked(settings, freshNodes, corePath)
+      } catch (err) {
+        await applyInMemoryReloadUnlocked(settings, prevNodes, corePath).catch(async () => {
+          await stopProcessUnlocked()
+        })
+        runtime.lastError = redactSensitiveError(err, [subUrl, pullProxy, runtime.secret])
+        throw new Error(runtime.lastError)
+      }
     } else {
       await startFreshProcessUnlocked(settings, freshNodes)
     }
     await writeNodesUnlocked(freshNodes)
+    if (settings.nodesDirty) {
+      const cleaned = { ...settings }
+      delete cleaned.nodesDirty
+      writeSettings(cleaned)
+    }
     return {
-      status: buildStatusView(settings, freshNodes),
+      status: await buildStatusViewAsync(settings, freshNodes),
       nodes: buildNodeItems(freshNodes, settings)
     }
   })
@@ -1200,8 +1340,9 @@ export async function selectMihomoNodeForAccount(
       ...settings,
       bindings: { ...settings.bindings }
     }
+    const wasRunning = isRunning()
     const slot = allocateSlotForAccount(settings.bindings, accountId)
-    const needRestart = !isRunning() || slot > runtime.activeSlots || settings.basePort !== runtime.activeBasePort
+    const needRestart = !wasRunning || slot > runtime.activeSlots || settings.basePort !== runtime.activeBasePort
     const nextSettings: StoredMihomoSettings = {
       ...settings,
       bindings: {
@@ -1210,28 +1351,34 @@ export async function selectMihomoNodeForAccount(
       }
     }
 
-    if (needRestart) {
-      await startFreshProcessUnlocked(nextSettings, nodes)
-    } else {
-      await applyInMemoryReloadUnlocked(nextSettings, nodes, corePath)
+    const rollbackController = async (): Promise<void> => {
+      if (wasRunning && isRunning()) {
+        await applyInMemoryReloadUnlocked(prevSettingsSnapshot, nodes, corePath).catch(async (rbErr) => {
+          runtime.lastError = `回滚节点失败：${redactSensitiveError(rbErr, [runtime.secret])}`
+          await stopProcessUnlocked()
+        })
+      } else if (!wasRunning && isRunning()) {
+        await stopProcessUnlocked()
+      }
+      writeSettings(prevSettingsSnapshot)
     }
 
     const port = nextSettings.basePort + slot - 1
     try {
+      if (needRestart) {
+        await startFreshProcessUnlocked(nextSettings, nodes)
+      } else {
+        await applyInMemoryReloadUnlocked(nextSettings, nodes, corePath)
+      }
       await applyAccountProxy(accountId, { mode: 'socks5', host: '127.0.0.1', port })
     } catch (err) {
-      // Roll back Mihomo selector and persisted binding so controller and disk stay consistent.
-      if (isRunning()) {
-        await applyInMemoryReloadUnlocked(prevSettingsSnapshot, nodes, corePath).catch((rbErr) => {
-          runtime.lastError = `回滚节点失败：${redactSensitiveError(rbErr, [runtime.secret])}`
-        })
-      }
-      writeSettings(prevSettingsSnapshot)
+      // Covers PUT /configs failures, post-reload /proxies 503 verification failures, AND applyAccountProxy errors.
+      await rollbackController()
       throw err
     }
 
     writeSettings(nextSettings)
-    return { status: buildStatusView(nextSettings, nodes), port }
+    return { status: await buildStatusViewAsync(nextSettings, nodes), port }
   })
 }
 
