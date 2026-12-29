@@ -46,8 +46,8 @@ describe('proxy URLs', () => {
       expect(isLoopbackHost(host), host).toBe(false)
     }
     expect(isCanonicalManagedLoopback('127.0.0.1')).toBe(true)
-    expect(isCanonicalManagedLoopback('localhost')).toBe(true)
-    expect(isCanonicalManagedLoopback('::1')).toBe(true)
+    expect(isCanonicalManagedLoopback('localhost')).toBe(false)
+    expect(isCanonicalManagedLoopback('::1')).toBe(false)
     expect(isCanonicalManagedLoopback('[::ffff:127.0.0.1]')).toBe(false)
     expect(isCanonicalManagedLoopback('0.0.0.0')).toBe(false)
   })

@@ -32,10 +32,17 @@ export interface MuseProxyConfig {
   password?: string
 }
 
+export interface ManagedMihomoMeta {
+  slot: number
+  port: number
+}
+
 interface StoredEntry {
   enc: string
   /** null means a manually saved configuration; undefined is the legacy format. */
   poolItemId?: string | null
+  /** Present when this account proxy was written by managed Mihomo so corrupt `mihomo-settings.json` fails closed. */
+  managedMihomo?: ManagedMihomoMeta
 }
 
 type StoreFile = Record<string, StoredEntry>
@@ -243,20 +250,29 @@ const decryptedConfigCache = new Map<string, { enc: string; config: MuseProxyCon
 export interface ManagedProxyGuard {
   hasBoundAccount(accountId: string): boolean
   getBoundAccountIds(): string[]
-  assertAccountProxyReady(accountId: string, cfg: MuseProxyConfig): void
+  assertAccountProxyReady(accountId: string, cfg: MuseProxyConfig, managedMeta?: ManagedMihomoMeta): void
 }
 
 let managedProxyGuard: ManagedProxyGuard | undefined
+const quarantinedPoolIds = new Set<string>()
 
 export function setManagedProxyGuard(guard: ManagedProxyGuard | undefined): void {
   managedProxyGuard = guard
 }
 
+export function getManagedMihomoMeta(accountId: string): ManagedMihomoMeta | undefined {
+  return readStore()[accountId]?.managedMihomo
+}
+
 export interface SaveProxyConfigOptions {
   /** Runs after persisting `muse-account-proxy.json` and BEFORE updating the Electron partition. May return an undo callback. */
   beforePartitionApply?: (accountId: string, cfg: MuseProxyConfig) => Promise<void | (() => Promise<void>)>
+  /** Runs after applying the Electron partition (e.g. persisting pool ownership). Failures roll back store, binding, and partition. */
+  afterPartitionApply?: (accountId: string, cfg: MuseProxyConfig) => Promise<void>
   /** Skip managed-Mihomo readiness check when the caller owns the binding transition. */
   skipManagedGuard?: boolean
+  /** Mark this entry as owned by a managed Mihomo slot (cleared on manual/direct/pool saves unless explicitly passed). */
+  managedMihomo?: ManagedMihomoMeta
 }
 
 export async function loadProxyConfig(accountId: string): Promise<MuseProxyConfig> {
@@ -321,8 +337,9 @@ async function saveProxyConfigUnlocked(
   const store = readStore()
   const prevEntry = store[accountId]
   const prevCached = decryptedConfigCache.get(accountId)
+  const prevCfg = prevEntry?.enc ? await loadProxyConfig(accountId).catch(() => null) : null
 
-  const restorePrev = (): void => {
+  const restorePrev = (): boolean => {
     try {
       const rollbackStore = readStore()
       if (prevEntry) rollbackStore[accountId] = prevEntry
@@ -330,29 +347,61 @@ async function saveProxyConfigUnlocked(
       writeStore(rollbackStore)
       if (prevCached) decryptedConfigCache.set(accountId, prevCached)
       else decryptedConfigCache.delete(accountId)
+      return true
     } catch {
       // Preserve the original failure when disk rollback also fails.
+      return false
     }
+  }
+
+  const rollbackApplied = async (
+    undoBeforeApply: void | (() => Promise<void>),
+    partitionModified: boolean
+  ): Promise<boolean> => {
+    let ok = true
+    if (typeof undoBeforeApply === "function") {
+      try {
+        await undoBeforeApply()
+      } catch {
+        ok = false
+      }
+    }
+    const storeRestored = restorePrev()
+    if (!storeRestored) ok = false
+    if (partitionModified) {
+      if (ok) {
+        await applyProxyToPartition(accountId, prevCfg ?? { mode: "direct" }, { skipManagedGuard: true }).catch(
+          async () => {
+            ok = false
+            await blockAccountPartition(accountId).catch(() => undefined)
+          }
+        )
+      } else {
+        await blockAccountPartition(accountId).catch(() => undefined)
+      }
+    }
+    return ok
   }
 
   let undoBeforeApply: void | (() => Promise<void>) = undefined
   if (next.mode === "direct") {
     delete store[accountId]
     writeStore(store)
+    let partitionApplied = false
     try {
       undoBeforeApply = await options?.beforePartitionApply?.(accountId, next)
       await applyProxyToPartition(accountId, next, { skipManagedGuard: options?.skipManagedGuard ?? true })
+      partitionApplied = true
+      await options?.afterPartitionApply?.(accountId, next)
     } catch (err) {
-      if (typeof undoBeforeApply === "function") await undoBeforeApply().catch(() => undefined)
-      restorePrev()
+      await rollbackApplied(undoBeforeApply, partitionApplied)
       throw err
     }
     return { mode: "direct", hasPassword: false }
   }
   // A blank password in the editor can retain credentials for the same proxy identity.
   if (!next.password && poolItemId === null) {
-    const prev = await loadProxyConfig(accountId).catch(() => null)
-    if (prev?.password && proxyIdentity(prev) === proxyIdentity(next)) next.password = prev.password
+    if (prevCfg?.password && proxyIdentity(prevCfg) === proxyIdentity(next)) next.password = prevCfg.password
   }
   rejectLinuxBasicTextBackend(safeStorage)
   const available = await safeStorage.isAsyncEncryptionAvailable()
@@ -360,14 +409,23 @@ async function saveProxyConfigUnlocked(
     throw new Error("safeStorage encryption unavailable; refusing to store proxy credentials in plaintext")
   }
   const enc = await safeStorage.encryptStringAsync(JSON.stringify(next))
-  store[accountId] = { enc: enc.toString("base64"), poolItemId }
+  store[accountId] = {
+    enc: enc.toString("base64"),
+    poolItemId,
+    ...(options?.managedMihomo ? { managedMihomo: options.managedMihomo } : {})
+  }
   writeStore(store)
+  let partitionApplied = false
   try {
     undoBeforeApply = await options?.beforePartitionApply?.(accountId, next)
     await applyProxyToPartition(accountId, next, { skipManagedGuard: options?.skipManagedGuard ?? true })
+    partitionApplied = true
+    await options?.afterPartitionApply?.(accountId, next)
   } catch (err) {
-    if (typeof undoBeforeApply === "function") await undoBeforeApply().catch(() => undefined)
-    restorePrev()
+    const rolledBack = await rollbackApplied(undoBeforeApply, partitionApplied)
+    if (!rolledBack && poolItemId) {
+      quarantinedPoolIds.add(poolItemId)
+    }
     throw err
   }
   return {
@@ -403,7 +461,8 @@ export function buildAccountProxyUrl(cfg: MuseProxyConfig): string | null {
  */
 export async function loadAccountProxyUrl(accountId: string): Promise<string | undefined> {
   const cfg = await loadProxyConfig(accountId)
-  managedProxyGuard?.assertAccountProxyReady(accountId, cfg)
+  const managedMeta = readStore()[accountId]?.managedMihomo
+  managedProxyGuard?.assertAccountProxyReady(accountId, cfg, managedMeta)
   return buildAccountProxyUrl(cfg) ?? undefined
 }
 
@@ -489,7 +548,8 @@ export async function applyProxyToPartition(
     try {
       const resolved = cfg ?? await loadProxyConfig(accountId)
       if (!options?.skipManagedGuard) {
-        managedProxyGuard?.assertAccountProxyReady(accountId, resolved)
+        const managedMeta = readStore()[accountId]?.managedMihomo
+        managedProxyGuard?.assertAccountProxyReady(accountId, resolved, managedMeta)
       }
       rules = await resolvePartitionProxyRules(resolved)
     } catch (error) {
@@ -504,7 +564,8 @@ export async function applyProxyToPartition(
 /** Node `ws` / HTTPS agent for Noise WSS (session.setProxy does not cover Node ws). */
 export async function createProxyAgent(accountId: string): Promise<Agent | undefined> {
   const cfg = await loadProxyConfig(accountId)
-  managedProxyGuard?.assertAccountProxyReady(accountId, cfg)
+  const managedMeta = readStore()[accountId]?.managedMihomo
+  managedProxyGuard?.assertAccountProxyReady(accountId, cfg, managedMeta)
   const url = buildAccountProxyUrl(cfg)
   if (!url) return undefined
   if (cfg.mode === "http" || cfg.mode === "https") return new HttpsProxyAgent(url) as unknown as Agent
@@ -792,21 +853,24 @@ export async function assignProxyPoolToAccounts(
         }
       }
       if (cfg && cfg.mode !== "direct") {
+        if (quarantinedPoolIds.has(chosenSlot.id)) continue
         const resume = pauseAccount?.(accountId)
         try {
-          await saveProxyConfigUnlocked(accountId, cfg, chosenSlot.id, {
-            beforePartitionApply: onAfterAssign,
-            skipManagedGuard: true
-          })
           const targetSlot = persistedSlots.get(chosenSlot.id)!
           const prevOwner = targetSlot.assignedAccountId
-          targetSlot.assignedAccountId = accountId
-          try {
-            writePoolStore(pool)
-          } catch (err) {
-            targetSlot.assignedAccountId = prevOwner
-            throw err
-          }
+          await saveProxyConfigUnlocked(accountId, cfg, chosenSlot.id, {
+            beforePartitionApply: onAfterAssign,
+            skipManagedGuard: true,
+            afterPartitionApply: async () => {
+              targetSlot.assignedAccountId = accountId
+              try {
+                writePoolStore(pool)
+              } catch (err) {
+                targetSlot.assignedAccountId = prevOwner
+                throw err
+              }
+            }
+          })
           changed.add(accountId)
           assignedCount++
         } finally {

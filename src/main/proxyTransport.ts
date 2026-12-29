@@ -140,6 +140,7 @@ async function destroyDispatcherEntry(entry: ProxyDispatcher): Promise<void> {
  */
 export async function closeProxyDispatchersForPort(port: number): Promise<void> {
   const matched: ProxyDispatcher[] = []
+  const retiredMatched: ProxyDispatcher[] = []
   const retiredPending: Promise<void>[] = []
   for (const [key, entry] of [...dispatchers.entries()]) {
     if (entry.isLoopback && entry.proxyPort === port) {
@@ -149,6 +150,8 @@ export async function closeProxyDispatchersForPort(port: number): Promise<void> 
   }
   for (const [entry, pending] of retiredDispatchers.entries()) {
     if (entry.isLoopback && entry.proxyPort === port) {
+      // Force-destroy retired entries targeting this port so an endless SSE stream never blocks node switch/status.
+      retiredMatched.push(entry)
       retiredPending.push(pending)
     }
   }
@@ -157,7 +160,8 @@ export async function closeProxyDispatchersForPort(port: number): Promise<void> 
     retiredDispatchers.set(entry, done)
     return done
   })
-  await Promise.allSettled([...retiredPending, ...destructions])
+  const retiredDestructions = retiredMatched.map((entry) => destroyDispatcherEntry(entry))
+  await Promise.allSettled([...retiredDestructions, ...retiredPending, ...destructions])
 }
 
 export async function closeProxyDispatchers(): Promise<void> {

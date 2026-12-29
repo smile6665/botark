@@ -122,9 +122,9 @@ export function isLoopbackHost(rawHost: string | undefined): boolean {
   return false
 }
 
-/** True only for the canonical loopback hosts written by managed Mihomo bindings. */
+/** True only for the canonical IPv4 loopback address bound by managed Mihomo listeners (`listen: 127.0.0.1`). */
 export function isCanonicalManagedLoopback(rawHost: string | undefined): boolean {
   if (!rawHost) return false
-  const clean = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
-  return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1'
+  const clean = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return clean === '127.0.0.1'
 }

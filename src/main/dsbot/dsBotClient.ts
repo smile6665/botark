@@ -451,7 +451,7 @@ function connectRelayClient(
 
   const isCurrent = () => activeRelayConnects.get(accountId) === promise
   const promise = (async () => {
-    const proxyUrl = await loadAccountProxyUrl(accountId).catch(() => undefined)
+    const proxyUrl = await loadAccountProxyUrl(accountId)
     if (!isCurrent()) {
       throw new DsBotApiError('DS Bot 加密连接已取消或已被替换', 400, 'connect_superseded')
     }
@@ -610,7 +610,7 @@ export function startDsBotChannelFeed(accountId: string): void {
 
   void (async () => {
     try {
-      const proxyUrl = await loadAccountProxyUrl(accountId).catch(() => undefined)
+      const proxyUrl = await loadAccountProxyUrl(accountId)
       const feedUrl = `${account.baseUrl!.replace(/\/+$/, '')}/api/bot/feed`
       const headers: Record<string, string> = { accept: 'text/event-stream' }
       if (account.secret) headers['cookie'] = account.secret
@@ -678,7 +678,7 @@ async function callNativeEndpoint<T = unknown>(
 ): Promise<T> {
   if (account.mode === 'channel') {
     if (!account.baseUrl) throw new DsBotApiError('DS Bot Web 地址未配置', 400, 'missing_url')
-    const proxyUrl = await loadAccountProxyUrl(account.accountId).catch(() => undefined)
+    const proxyUrl = await loadAccountProxyUrl(account.accountId)
     startDsBotChannelFeed(account.accountId)
     return channelPost<T>(account.baseUrl, account.secret, endpoint, payload, proxyUrl, signal)
   }
@@ -806,9 +806,8 @@ export async function probeDsBotConnection(args: {
     accessToken: string
   }
 }): Promise<DsBotProbeResult> {
-  const proxyUrl = await loadAccountProxyUrl(args.accountId).catch(() => undefined)
-
   try {
+    const proxyUrl = await loadAccountProxyUrl(args.accountId)
     if (args.mode === 'mcp') {
       const mcpUrl = normalizeDsBotMcpUrl(args.endpointUrl ?? '')
       const token = (args.secret ?? '').trim()
@@ -1002,7 +1001,7 @@ export async function getDsBotTeamState(accountId: string): Promise<Record<strin
 
 export async function listDsBotTargets(accountId: string): Promise<DsBotTargetInfo[]> {
   const account = requireAccount(accountId)
-  const proxyUrl = await loadAccountProxyUrl(accountId).catch(() => undefined)
+  const proxyUrl = await loadAccountProxyUrl(accountId)
 
   if (account.mode === 'mcp') {
     const [botsRaw, groupsRaw] = await Promise.all([
@@ -1139,7 +1138,7 @@ function normalizeNativeItems(
 export async function getDsBotHistory(accountId: string, agentId: string): Promise<DsBotHistoryMessage[]> {
   const account = requireAccount(accountId)
   const target = parseDsBotAgentId(agentId)
-  const proxyUrl = await loadAccountProxyUrl(accountId).catch(() => undefined)
+  const proxyUrl = await loadAccountProxyUrl(accountId)
 
   if (account.mode === 'mcp') {
     const res = await mcpCallTool<{
@@ -1208,7 +1207,7 @@ export async function sendDsBotMessage(args: {
   const requestId = args.requestId || randomUUID()
   const messageId = `ds_${target.rawId}_${Date.now()}_${randomUUID().slice(0, 6)}`
   const controller = new AbortController()
-  const proxyUrl = await loadAccountProxyUrl(args.accountId).catch(() => undefined)
+  const proxyUrl = await loadAccountProxyUrl(args.accountId)
 
   const tracker: ActiveTurnTracker = {
     accountId: args.accountId,
@@ -1463,7 +1462,7 @@ export async function listDsBotWaiting(accountId: string): Promise<{
   questions: DsBotQuestionView[]
 }> {
   const account = requireAccount(accountId)
-  const proxyUrl = await loadAccountProxyUrl(accountId).catch(() => undefined)
+  const proxyUrl = await loadAccountProxyUrl(accountId)
 
   if (account.mode === 'mcp') {
     const res = await mcpCallTool<{

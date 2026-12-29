@@ -39,6 +39,7 @@ import {
   normalizeProxyConfig,
   ProxyConfigUnreadableError,
   setManagedProxyGuard,
+  type ManagedMihomoMeta,
   type MuseProxyConfig
 } from './accountProxy'
 
@@ -109,6 +110,7 @@ export interface MihomoAccountHooks {
   pauseAccount: (accountId: string) => () => void
   closeAccountConnections: (accountId: string) => Promise<void>
   rebindAccountStreams: (accountId: string) => void
+  reapplyAccountProxy?: (accountId: string) => Promise<void>
 }
 
 interface RuntimeState {
@@ -121,6 +123,9 @@ interface RuntimeState {
   coreVersion?: string
   verified: boolean
   verifiedSlots: Set<number>
+  /** Exact node snapshot last verified inside the live Mihomo process (paired with `liveNodesVersion`). */
+  liveNodes?: MihomoProxyEntry[]
+  liveNodesVersion?: string
   nodeCount: number
   cachedNodes?: MihomoProxyEntry[]
   cachedNodesEnc?: string
@@ -241,6 +246,53 @@ export function inspectManualProxyAgainstMihomo(
   return 'conflict'
 }
 
+function assertAccountBindingAndCoreReady(
+  accountId: string,
+  cfg: MuseProxyConfig,
+  managedMeta?: ManagedMihomoMeta
+): void {
+  const settings = readSettings()
+  const binding = settings.bindings[accountId]
+  if (managedMeta) {
+    if (
+      !binding ||
+      binding.slot !== managedMeta.slot ||
+      settings.basePort + managedMeta.slot - 1 !== managedMeta.port
+    ) {
+      throw new ProxyConfigUnreadableError('托管设置记录缺失或与账号代理不一致，已阻断直连')
+    }
+  }
+  if (!binding) return
+  const expectedPort = settings.basePort + binding.slot - 1
+  if (
+    cfg.mode === 'direct' ||
+    !cfg.host ||
+    !cfg.port ||
+    !isCanonicalManagedLoopback(cfg.host) ||
+    cfg.port !== expectedPort ||
+    cfg.username ||
+    cfg.password ||
+    (cfg.mode !== 'socks5' && cfg.mode !== 'socks5h' && cfg.mode !== 'http')
+  ) {
+    throw new ProxyConfigUnreadableError('账号代理与 Mihomo 托管绑定不一致或缺失，已阻断直连')
+  }
+  if (
+    !settings.enabled ||
+    !isRunning() ||
+    !runtime.verified ||
+    runtime.activeBasePort !== settings.basePort ||
+    binding.slot > runtime.activeSlots ||
+    !runtime.verifiedSlots.has(binding.slot)
+  ) {
+    throw new ProxyConfigUnreadableError('Mihomo 托管未运行或未完成校验，已阻断账号请求')
+  }
+}
+
+/** Validate that re-saving an account's own managed port does not bypass a stopped/unverified core. */
+export function assertManagedOwnPortReady(accountId: string, cfg: MuseProxyConfig): void {
+  assertAccountBindingAndCoreReady(accountId, normalizeProxyConfig(cfg))
+}
+
 setManagedProxyGuard({
   hasBoundAccount(accountId: string): boolean {
     return Boolean(readSettings().bindings[accountId])
@@ -248,34 +300,7 @@ setManagedProxyGuard({
   getBoundAccountIds(): string[] {
     return Object.keys(readSettings().bindings)
   },
-  assertAccountProxyReady(accountId: string, cfg: MuseProxyConfig): void {
-    const settings = readSettings()
-    const binding = settings.bindings[accountId]
-    if (!binding) return
-    const expectedPort = settings.basePort + binding.slot - 1
-    if (
-      cfg.mode === 'direct' ||
-      !cfg.host ||
-      !cfg.port ||
-      !isCanonicalManagedLoopback(cfg.host) ||
-      cfg.port !== expectedPort ||
-      cfg.username ||
-      cfg.password ||
-      (cfg.mode !== 'socks5' && cfg.mode !== 'socks5h' && cfg.mode !== 'http')
-    ) {
-      throw new ProxyConfigUnreadableError('账号代理与 Mihomo 托管绑定不一致或缺失，已阻断直连')
-    }
-    if (
-      !settings.enabled ||
-      !isRunning() ||
-      !runtime.verified ||
-      runtime.activeBasePort !== settings.basePort ||
-      binding.slot > runtime.activeSlots ||
-      !runtime.verifiedSlots.has(binding.slot)
-    ) {
-      throw new ProxyConfigUnreadableError('Mihomo 托管未运行或未完成校验，已阻断账号请求')
-    }
-  }
+  assertAccountProxyReady: assertAccountBindingAndCoreReady
 })
 
 async function assertPortRangeUnclaimedByAccounts(
@@ -530,10 +555,6 @@ async function readNodesWithMetaUnlocked(): Promise<{ nodes: MihomoProxyEntry[];
   runtime.cachedNodesVersion = version
   runtime.nodeCount = nodes.length
   return { nodes, version }
-}
-
-async function readNodesUnlocked(): Promise<MihomoProxyEntry[]> {
-  return (await readNodesWithMetaUnlocked()).nodes
 }
 
 async function writeNodesUnlocked(nodes: MihomoProxyEntry[], version?: string): Promise<void> {
@@ -1036,11 +1057,36 @@ function portsForSlots(basePort: number, slots: Iterable<number>): number[] {
   return out
 }
 
-async function closeMihomoConnectionsForSlots(
+async function readVerifiedNodesForSettingsUnlocked(
+  settings: StoredMihomoSettings
+): Promise<MihomoProxyEntry[]> {
+  const cached = await readNodesWithMetaUnlocked().catch(() => ({ nodes: [] as MihomoProxyEntry[], version: undefined }))
+  const versionMatches =
+    !settings.nodesDirty &&
+    Boolean(settings.nodesVersion) &&
+    cached.version === settings.nodesVersion &&
+    cached.nodes.length > 0
+  if (versionMatches) return cached.nodes
+  if (
+    isRunning() &&
+    runtime.verified &&
+    runtime.liveNodes &&
+    runtime.liveNodes.length > 0 &&
+    runtime.liveNodesVersion === settings.nodesVersion
+  ) {
+    return runtime.liveNodes
+  }
+  // Legacy settings without `nodesVersion`: accept readable cache only if not dirty and no mismatch exists.
+  if (!settings.nodesDirty && !settings.nodesVersion && cached.nodes.length > 0 && !cached.version) {
+    return cached.nodes
+  }
+  throw new Error('节点缓存与已提交订阅版本不一致，请先刷新订阅')
+}
+
+async function listMatchingConnectionIds(
   slots: ReadonlySet<number>,
   basePort: number
-): Promise<void> {
-  if (!isRunning() || slots.size === 0) return
+): Promise<string[]> {
   const groupNames = new Set<string>()
   const inboundNames = new Set<string>()
   const inboundPorts = new Set<number>()
@@ -1049,37 +1095,54 @@ async function closeMihomoConnectionsForSlots(
     inboundNames.add(`muse-in-${slot}`)
     inboundPorts.add(basePort + slot - 1)
   }
-  try {
-    const data = await controllerRequest<{
-      connections?: Array<{
-        id?: string
-        chains?: string[]
-        metadata?: { inboundPort?: string | number; inboundName?: string }
-      }>
-    }>('GET', '/connections', undefined, 2_000)
-    const list = Array.isArray(data?.connections) ? data.connections : []
-    const idsToClose: string[] = []
-    for (const conn of list) {
-      if (!conn?.id) continue
-      const inPort = Number(conn.metadata?.inboundPort)
-      const inName = conn.metadata?.inboundName
-      const chains = Array.isArray(conn.chains) ? conn.chains : []
-      if (
-        (Number.isInteger(inPort) && inboundPorts.has(inPort)) ||
-        (inName && inboundNames.has(inName)) ||
-        chains.some((c) => groupNames.has(c))
-      ) {
-        idsToClose.push(conn.id)
-      }
+  const data = await controllerRequest<{
+    connections?: Array<{
+      id?: string
+      chains?: string[]
+      metadata?: { inboundPort?: string | number; inboundName?: string }
+    }>
+  }>('GET', '/connections', undefined, 2_000)
+  const list = Array.isArray(data?.connections) ? data.connections : []
+  const idsToClose: string[] = []
+  for (const conn of list) {
+    if (!conn?.id) continue
+    const inPort = Number(conn.metadata?.inboundPort)
+    const inName = conn.metadata?.inboundName
+    const chains = Array.isArray(conn.chains) ? conn.chains : []
+    if (
+      (Number.isInteger(inPort) && inboundPorts.has(inPort)) ||
+      (inName && inboundNames.has(inName)) ||
+      chains.some((c) => groupNames.has(c))
+    ) {
+      idsToClose.push(conn.id)
     }
-    await Promise.allSettled(
+  }
+  return idsToClose
+}
+
+async function closeMihomoConnectionsForSlots(
+  slots: ReadonlySet<number>,
+  basePort: number
+): Promise<void> {
+  if (!isRunning() || slots.size === 0) return
+  try {
+    const idsToClose = await listMatchingConnectionIds(slots, basePort)
+    if (idsToClose.length === 0) return
+    const results = await Promise.allSettled(
       idsToClose.map((id) =>
         controllerRequest<void>('DELETE', `/connections/${encodeURIComponent(id)}`, undefined, 2_000)
       )
     )
+    const failed = results.some((r) => r.status === 'rejected')
+    if (failed) {
+      throw new Error('部分旧连接单条关闭失败，改用全量断开')
+    }
   } catch {
-    // Best-effort fallback: avoid leaving stale tunnels on changed/removed slots.
-    await controllerRequest<void>('DELETE', '/connections', undefined, 2_000).catch(() => undefined)
+    await controllerRequest<void>('DELETE', '/connections', undefined, 2_000)
+  }
+  const remaining = await listMatchingConnectionIds(slots, basePort)
+  if (remaining.length > 0) {
+    throw new Error(`受影响槽位仍有 ${remaining.length} 条旧连接未关闭，已阻断`)
   }
 }
 
@@ -1140,6 +1203,11 @@ async function blockBoundAccountPartitions(bindings: Readonly<Record<string, Sto
   await Promise.allSettled(Object.keys(bindings).map((id) => blockAccountPartition(id)))
 }
 
+async function reapplyBoundAccountPartitions(accountIds: Iterable<string>): Promise<void> {
+  if (!accountHooks?.reapplyAccountProxy) return
+  await Promise.allSettled([...new Set(accountIds)].map((id) => accountHooks!.reapplyAccountProxy!(id)))
+}
+
 async function stopProcessUnlocked(): Promise<void> {
   const proc = runtime.proc
   const activeBasePort = runtime.activeBasePort
@@ -1149,7 +1217,10 @@ async function stopProcessUnlocked(): Promise<void> {
   runtime.secret = undefined
   runtime.verified = false
   runtime.verifiedSlots.clear()
+  runtime.liveNodes = undefined
+  runtime.liveNodesVersion = undefined
   runtime.stderrTail = []
+  await blockBoundAccountPartitions(readSettings().bindings)
   await closeDispatchersForPorts(Array.from({ length: activeSlots }, (_, i) => activeBasePort + i))
   if (proc && proc.exitCode === null) {
     await new Promise<void>((resolve) => {
@@ -1254,8 +1325,9 @@ async function applyInMemoryReloadUnlocked(
   settings: StoredMihomoSettings,
   nodes: readonly MihomoProxyEntry[],
   corePath: string,
-  prevContext?: { settings: StoredMihomoSettings; nodes: readonly MihomoProxyEntry[] }
-): Promise<void> {
+  prevContext?: { settings: StoredMihomoSettings; nodes: readonly MihomoProxyEntry[] },
+  options?: { nodesVersion?: string; deferVerified?: boolean }
+): Promise<() => Promise<void>> {
   const slotCount = runtime.activeSlots
   const safeNodes = filterValidProxyNodes(nodes)
   const { yamlText, expected } = buildYamlForState(
@@ -1275,22 +1347,42 @@ async function applyInMemoryReloadUnlocked(
     }
   }
   try {
+    // Fail closed BEFORE PUT /configs so no in-flight request can hit an unverified candidate route.
+    runtime.verified = false
+    runtime.verifiedSlots.clear()
+    await Promise.allSettled([...affected.accountIds].map((accId) => blockAccountPartition(accId)))
     await closeDispatchersForPorts(portsForSlots(runtime.activeBasePort, affected.slots))
     await controllerRequest('PUT', '/configs?force=true', { payload: yamlText })
     await verifyGroupSelectionsUnlocked(expected)
-    runtime.verified = true
-    runtime.verifiedSlots = new Set(expected.keys())
-    runtime.nodeCount = safeNodes.length
     await closeMihomoConnectionsForSlots(affected.slots, runtime.activeBasePort)
     await closeDispatchersForPorts(portsForSlots(runtime.activeBasePort, affected.slots))
     if (accountHooks) {
       await Promise.allSettled(
         [...affected.accountIds].map((accId) => accountHooks!.closeAccountConnections(accId))
       )
-      for (const accId of affected.accountIds) {
-        accountHooks.rebindAccountStreams(accId)
+    }
+
+    const markVerified = async (): Promise<void> => {
+      runtime.verified = true
+      runtime.verifiedSlots = new Set(expected.keys())
+      runtime.liveNodes = safeNodes
+      runtime.liveNodesVersion = options?.nodesVersion
+      runtime.nodeCount = safeNodes.length
+      await reapplyBoundAccountPartitions(Object.keys(settings.bindings))
+      if (accountHooks) {
+        for (const accId of affected.accountIds) {
+          accountHooks.rebindAccountStreams(accId)
+        }
       }
     }
+    if (!options?.deferVerified) {
+      await markVerified()
+    }
+    return markVerified
+  } catch (err) {
+    runtime.verified = false
+    runtime.verifiedSlots.clear()
+    throw err
   } finally {
     for (const resume of resumeFns) resume()
   }
@@ -1298,7 +1390,8 @@ async function applyInMemoryReloadUnlocked(
 
 async function startFreshProcessUnlocked(
   settings: StoredMihomoSettings,
-  nodes: readonly MihomoProxyEntry[]
+  nodes: readonly MihomoProxyEntry[],
+  nodesVersion?: string
 ): Promise<void> {
   const corePath = detectMihomoBinary(settings.corePath)
   if (!corePath) {
@@ -1366,6 +1459,8 @@ async function startFreshProcessUnlocked(
         runtime.secret = undefined
         runtime.verified = false
         runtime.verifiedSlots.clear()
+        runtime.liveNodes = undefined
+        runtime.liveNodesVersion = undefined
         void closeDispatchersForPorts(Array.from({ length: deadSlots }, (_, i) => deadBase + i))
         void blockBoundAccountPartitions(readSettings().bindings)
         if (code && code !== 0) {
@@ -1383,6 +1478,8 @@ async function startFreshProcessUnlocked(
         runtime.secret = undefined
         runtime.verified = false
         runtime.verifiedSlots.clear()
+        runtime.liveNodes = undefined
+        runtime.liveNodesVersion = undefined
         void closeDispatchersForPorts(Array.from({ length: deadSlots }, (_, i) => deadBase + i))
         void blockBoundAccountPartitions(readSettings().bindings)
       }
@@ -1410,6 +1507,8 @@ async function startFreshProcessUnlocked(
     await verifyGroupSelectionsUnlocked(expected)
     runtime.verified = true
     runtime.verifiedSlots = new Set(expected.keys())
+    runtime.liveNodes = filterValidProxyNodes(nodes)
+    runtime.liveNodesVersion = nodesVersion
     runtime.lastError = undefined
   } catch (err) {
     // Stop unverified spawned core immediately (e.g. /proxies HTTP 503 on cold start).
@@ -1532,7 +1631,7 @@ export async function getMihomoStatus(): Promise<MihomoStatusView> {
       cleanupMihomoDiskArtifacts()
     }
     const settings = readSettings()
-    const nodes = await readNodesUnlocked().catch(() => [])
+    const nodes = await readVerifiedNodesForSettingsUnlocked(settings).catch(() => [])
     return buildStatusViewAsync(settings, nodes)
   })
 }
@@ -1541,7 +1640,7 @@ export async function startMihomoIfEnabled(): Promise<void> {
   await withMihomoLock(async () => {
     cleanupMihomoDiskArtifacts({ removeProviders: true })
     await cleanupStalePid()
-    const settings = readSettings()
+    let settings = readSettings()
     if (!settings.enabled || !settings.subscriptionEnc) return
     const cached = await readNodesWithMetaUnlocked().catch(() => ({ nodes: [] as MihomoProxyEntry[], version: undefined }))
     let nodes = cached.nodes
@@ -1556,9 +1655,11 @@ export async function startMihomoIfEnabled(): Promise<void> {
         const updated: StoredMihomoSettings = { ...settings, nodesVersion: nextVersion }
         delete updated.nodesDirty
         writeSettings(updated)
+        settings = updated
       }
     }
-    await startFreshProcessUnlocked(settings, nodes)
+    await startFreshProcessUnlocked(settings, nodes, settings.nodesVersion)
+    await reapplyBoundAccountPartitions(Object.keys(settings.bindings))
   })
 }
 
@@ -1571,7 +1672,9 @@ export async function stopMihomo(): Promise<void> {
 export async function saveMihomoConfig(input: MihomoConfigInput): Promise<MihomoStatusView> {
   return withMihomoLock(async () => {
     const prev = readSettings()
-    const prevNodes = await readNodesUnlocked().catch(() => [])
+    const prevNodes = await readVerifiedNodesForSettingsUnlocked(prev).catch(() =>
+      runtime.liveNodes && runtime.liveNodesVersion === prev.nodesVersion ? runtime.liveNodes : []
+    )
     const nextBasePort = input.basePort !== undefined ? validateBasePort(input.basePort) : prev.basePort
     const nextCorePath = input.corePath !== undefined ? input.corePath.trim() || undefined : prev.corePath
     const nextInterfaceName =
@@ -1689,9 +1792,16 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
       // Restore live controller FIRST so a disk write failure never leaves swapped exits running.
       try {
         if (wasRunning && isRunning()) {
-          await applyInMemoryReloadUnlocked(prev, prevNodes, corePath, { settings: next, nodes: candidateNodes })
+          await applyInMemoryReloadUnlocked(
+            prev,
+            prevNodes,
+            corePath,
+            { settings: next, nodes: candidateNodes },
+            { nodesVersion: prev.nodesVersion }
+          )
         } else if (wasRunning && !isRunning()) {
-          await startFreshProcessUnlocked(prev, prevNodes)
+          await startFreshProcessUnlocked(prev, prevNodes, prev.nodesVersion)
+          await reapplyBoundAccountPartitions(Object.keys(prev.bindings))
         } else if (!wasRunning && isRunning()) {
           await stopProcessUnlocked()
         }
@@ -1720,10 +1830,17 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
       prev.interfaceName === next.interfaceName
 
     try {
+      let markVerified: (() => Promise<void>) | undefined
       if (canReuseProcess) {
-        await applyInMemoryReloadUnlocked(next, candidateNodes, corePath, { settings: prev, nodes: prevNodes })
+        markVerified = await applyInMemoryReloadUnlocked(
+          next,
+          candidateNodes,
+          corePath,
+          { settings: prev, nodes: prevNodes },
+          { nodesVersion: nextNodesVersion, deferVerified: true }
+        )
       } else {
-        await startFreshProcessUnlocked(next, candidateNodes)
+        await startFreshProcessUnlocked(next, candidateNodes, nextNodesVersion)
       }
       if (mustFetch) {
         await writeNodesUnlocked(candidateNodes, nextNodesVersion)
@@ -1732,6 +1849,12 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
       }
       delete next.nodesDirty
       writeSettings(next)
+      if (markVerified) {
+        await markVerified()
+      } else {
+        runtime.liveNodesVersion = next.nodesVersion
+        await reapplyBoundAccountPartitions(Object.keys(next.bindings))
+      }
     } catch (err) {
       await rollbackConfigAndNodes()
       runtime.lastError = redactSensitiveError(err, [newSubUrl, effectiveSubUrl, pullProxy, runtime.secret])
@@ -1744,7 +1867,7 @@ export async function saveMihomoConfig(input: MihomoConfigInput): Promise<Mihomo
 export async function listMihomoNodes(): Promise<MihomoNodeItem[]> {
   return withMihomoLock(async () => {
     const settings = readSettings()
-    const nodes = await readNodesUnlocked().catch(() => [])
+    const nodes = await readVerifiedNodesForSettingsUnlocked(settings).catch(() => [])
     return buildNodeItems(nodes, settings)
   })
 }
@@ -1756,7 +1879,9 @@ export async function refreshMihomoSubscription(): Promise<{ status: MihomoStatu
     const subUrl = await decryptSubscription(settings)
     if (!subUrl) throw new Error('尚未设置机场订阅链接')
     const pullProxy = await decryptProviderProxy(settings)
-    const prevNodes = await readNodesUnlocked().catch(() => [])
+    const prevNodes = await readVerifiedNodesForSettingsUnlocked(settings).catch(() =>
+      runtime.liveNodes && runtime.liveNodesVersion === settings.nodesVersion ? runtime.liveNodes : []
+    )
 
     const freshNodes = await fetchSubscriptionNodes(subUrl, pullProxy)
     const corePath = detectMihomoBinary(settings.corePath)
@@ -1766,21 +1891,40 @@ export async function refreshMihomoSubscription(): Promise<{ status: MihomoStatu
     const hadPrevNodes = existsSync(nodesStorePath())
     const nextNodesVersion = randomBytes(12).toString('hex')
     try {
+      let markVerified: (() => Promise<void>) | undefined
       if (wasRunning) {
-        await applyInMemoryReloadUnlocked(settings, freshNodes, corePath, { settings, nodes: prevNodes })
+        markVerified = await applyInMemoryReloadUnlocked(
+          settings,
+          freshNodes,
+          corePath,
+          { settings, nodes: prevNodes },
+          { nodesVersion: nextNodesVersion, deferVerified: true }
+        )
       } else {
-        await startFreshProcessUnlocked(settings, freshNodes)
+        await startFreshProcessUnlocked(settings, freshNodes, nextNodesVersion)
       }
       await writeNodesUnlocked(freshNodes, nextNodesVersion)
       const cleaned: StoredMihomoSettings = { ...settings, nodesVersion: nextNodesVersion }
       delete cleaned.nodesDirty
       writeSettings(cleaned)
+      if (markVerified) {
+        await markVerified()
+      } else {
+        await reapplyBoundAccountPartitions(Object.keys(cleaned.bindings))
+      }
     } catch (err) {
       try {
         if (wasRunning && isRunning()) {
-          await applyInMemoryReloadUnlocked(settings, prevNodes, corePath, { settings, nodes: freshNodes })
+          await applyInMemoryReloadUnlocked(
+            settings,
+            prevNodes,
+            corePath,
+            { settings, nodes: freshNodes },
+            { nodesVersion: settings.nodesVersion }
+          )
         } else if (wasRunning && !isRunning()) {
-          await startFreshProcessUnlocked(settings, prevNodes)
+          await startFreshProcessUnlocked(settings, prevNodes, settings.nodesVersion)
+          await reapplyBoundAccountPartitions(Object.keys(settings.bindings))
         } else if (!wasRunning && isRunning()) {
           await stopProcessUnlocked()
         }
@@ -1811,7 +1955,7 @@ export async function refreshMihomoSubscription(): Promise<{ status: MihomoStatu
 export async function selectMihomoNodeForAccount(
   accountId: string,
   nodeName: string,
-  applyAccountProxy: (accountId: string, config: MuseProxyConfig) => Promise<void>
+  applyAccountProxy: (accountId: string, config: MuseProxyConfig, managedMeta?: ManagedMihomoMeta) => Promise<void>
 ): Promise<{ status: MihomoStatusView; port: number }> {
   const cleanNode = nodeName.trim()
   if (!cleanNode) throw new Error('节点名不能为空')
@@ -1824,7 +1968,7 @@ export async function selectMihomoNodeForAccount(
     if (!corePath) {
       throw new Error('未找到有效的 mihomo 可执行文件')
     }
-    const nodes = await readNodesUnlocked()
+    const nodes = await readVerifiedNodesForSettingsUnlocked(settings)
     if (!nodes.some((n) => n.name === cleanNode)) {
       throw new Error(`未在当前订阅中找到节点：${cleanNode}`)
     }
@@ -1847,21 +1991,31 @@ export async function selectMihomoNodeForAccount(
     }
 
     const prevAccountProxy = (await listStoredAccountProxies()).find((x) => x.accountId === accountId)?.config
+    const prevManagedMeta = prevSettingsSnapshot.bindings[accountId]
+      ? {
+          slot: prevSettingsSnapshot.bindings[accountId]!.slot,
+          port: prevSettingsSnapshot.basePort + prevSettingsSnapshot.bindings[accountId]!.slot - 1
+        }
+      : undefined
     let accountProxyApplied = false
 
     const rollbackAll = async (): Promise<void> => {
       if (accountProxyApplied) {
-        await applyAccountProxy(accountId, prevAccountProxy ?? { mode: 'direct' }).catch(() => undefined)
+        await applyAccountProxy(accountId, prevAccountProxy ?? { mode: 'direct' }, prevManagedMeta).catch(() => undefined)
       }
       try {
         if (wasRunning && isRunning()) {
-          await applyInMemoryReloadUnlocked(prevSettingsSnapshot, nodes, corePath, {
-            settings: nextSettings,
-            nodes
-          })
+          await applyInMemoryReloadUnlocked(
+            prevSettingsSnapshot,
+            nodes,
+            corePath,
+            { settings: nextSettings, nodes },
+            { nodesVersion: prevSettingsSnapshot.nodesVersion }
+          )
         } else if (wasRunning && !isRunning()) {
           // Expansion stopped the old core before the new core failed verification — restart previous working config.
-          await startFreshProcessUnlocked(prevSettingsSnapshot, nodes)
+          await startFreshProcessUnlocked(prevSettingsSnapshot, nodes, prevSettingsSnapshot.nodesVersion)
+          await reapplyBoundAccountPartitions(Object.keys(prevSettingsSnapshot.bindings))
         } else if (!wasRunning && isRunning()) {
           await stopProcessUnlocked()
         }
@@ -1878,18 +2032,27 @@ export async function selectMihomoNodeForAccount(
 
     try {
       await closeProxyDispatchersForPort(port)
+      let markVerified: (() => Promise<void>) | undefined
       if (needRestart) {
-        await startFreshProcessUnlocked(nextSettings, nodes)
+        await startFreshProcessUnlocked(nextSettings, nodes, nextSettings.nodesVersion)
       } else {
-        await applyInMemoryReloadUnlocked(nextSettings, nodes, corePath, {
-          settings: prevSettingsSnapshot,
-          nodes
-        })
+        markVerified = await applyInMemoryReloadUnlocked(
+          nextSettings,
+          nodes,
+          corePath,
+          { settings: prevSettingsSnapshot, nodes },
+          { nodesVersion: nextSettings.nodesVersion, deferVerified: true }
+        )
       }
       await closeProxyDispatchersForPort(port)
-      await applyAccountProxy(accountId, { mode: 'socks5', host: '127.0.0.1', port })
+      await applyAccountProxy(accountId, { mode: 'socks5', host: '127.0.0.1', port }, { slot, port })
       accountProxyApplied = true
       writeSettings(nextSettings)
+      if (markVerified) {
+        await markVerified()
+      } else {
+        await reapplyBoundAccountPartitions(Object.keys(nextSettings.bindings))
+      }
     } catch (err) {
       // Covers reload, /proxies 503 verification, applyAccountProxy, AND final writeSettings failures.
       await rollbackAll()
@@ -1913,13 +2076,24 @@ export async function releaseMihomoBindingUnlocked(accountId: string): Promise<(
   const next: StoredMihomoSettings = { ...settings, bindings: nextBindings }
   writeSettings(next)
 
-  const nodes = await readNodesUnlocked().catch(() => [])
   const corePath = detectMihomoBinary(next.corePath)
+  const nodes = isRunning() ? await readVerifiedNodesForSettingsUnlocked(settings).catch(() => null) : []
   await closeProxyDispatchersForPort(prevPort)
   if (isRunning() && corePath) {
-    await applyInMemoryReloadUnlocked(next, nodes, corePath, { settings, nodes }).catch((err) => {
-      runtime.lastError = redactSensitiveError(err, [runtime.secret])
-    })
+    if (nodes) {
+      await applyInMemoryReloadUnlocked(
+        next,
+        nodes,
+        corePath,
+        { settings, nodes },
+        { nodesVersion: next.nodesVersion }
+      ).catch((err) => {
+        runtime.lastError = redactSensitiveError(err, [runtime.secret])
+      })
+    } else {
+      await stopProcessUnlocked()
+      runtime.lastError = '节点缓存与已提交订阅版本不一致，已停止 Mihomo 以防错路由'
+    }
   }
   await closeProxyDispatchersForPort(prevPort)
 
@@ -1929,13 +2103,15 @@ export async function releaseMihomoBindingUnlocked(accountId: string): Promise<(
       ...restoreSettings,
       bindings: { ...restoreSettings.bindings, [accountId]: prevBinding }
     }
-    try {
-      writeSettings(restored)
-    } catch {
-      // Best effort.
-    }
-    if (isRunning() && corePath) {
-      await applyInMemoryReloadUnlocked(restored, nodes, corePath, { settings: restoreSettings, nodes }).catch(() => undefined)
+    writeSettings(restored)
+    if (isRunning() && corePath && nodes) {
+      await applyInMemoryReloadUnlocked(
+        restored,
+        nodes,
+        corePath,
+        { settings: restoreSettings, nodes },
+        { nodesVersion: restored.nodesVersion }
+      )
     }
   }
 }

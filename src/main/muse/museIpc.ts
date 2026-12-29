@@ -10,9 +10,11 @@ import {
 import { WebContentsViewManager } from '../webContentsViewManager'
 import { MuseSessionManager } from './museSessionManager'
 import {
+  applyProxyToPartition,
   assignProxyPoolToAccounts,
   clearProxyPool,
   closeAccountPartitionConnections,
+  getManagedMihomoMeta,
   getProxyView,
   importProxyPool,
   listProxyPool,
@@ -24,6 +26,7 @@ import {
   type MuseProxyMode
 } from './accountProxy'
 import {
+  assertManagedOwnPortReady,
   getMihomoStatus,
   inspectManualProxyAgainstMihomo,
   listMihomoNodes,
@@ -126,7 +129,8 @@ export function registerMuseIpc(): void {
   setMihomoAccountHooks({
     pauseAccount: pauseMuseAccountProxy,
     closeAccountConnections: closeAccountPartitionConnections,
-    rebindAccountStreams: rebindNonMuseAccountStreams
+    rebindAccountStreams: rebindNonMuseAccountStreams,
+    reapplyAccountProxy: (accId) => applyProxyToPartition(accId)
   })
 
   ipcMain.handle(MUSE_CHANNELS.ensure, async (event, request: unknown) => {
@@ -323,10 +327,15 @@ export function registerMuseIpc(): void {
       if (ownership === 'conflict') {
         throw new Error('该端口属于 Mihomo 托管端口，请直接通过「机场节点」下拉选择，避免多账号共用同一端口')
       }
+      if (ownership === 'own') {
+        assertManagedOwnPortReady(accountId, c)
+      }
+      const managedMeta = ownership === 'own' ? getManagedMihomoMeta(accountId) : undefined
       const resume = pauseMuseAccountProxy(accountId)
       try {
         const view = await saveProxyConfig(accountId, c, {
-          skipManagedGuard: true,
+          skipManagedGuard: ownership !== 'own',
+          managedMihomo: managedMeta,
           beforePartitionApply:
             ownership === 'external' ? async (id) => releaseMihomoBindingUnlocked(id) : undefined
         })
@@ -444,8 +453,8 @@ export function registerMuseIpc(): void {
     const resume = pauseMuseAccountProxy(accountId)
     try {
       let savedView: MuseProxyView = { mode: 'direct', hasPassword: false }
-      const { status } = await selectMihomoNodeForAccount(accountId, nodeName, async (id, cfg) => {
-        savedView = await saveProxyConfig(id, cfg, { skipManagedGuard: true })
+      const { status } = await selectMihomoNodeForAccount(accountId, nodeName, async (id, cfg, managedMeta) => {
+        savedView = await saveProxyConfig(id, cfg, { skipManagedGuard: true, managedMihomo: managedMeta })
         await closeAccountPartitionConnections(id)
         rebindNonMuseAccountStreams(id)
       })
