@@ -95,7 +95,7 @@ Gemini Web's frontend (`BardChatUi`) uses Google's Wiz bootstrap + `batchexecute
      `Authorization: SAPISIDHASH ...` header signed for `https://gemini.google.com` (adjusted by the
      observed Google `Date` clock offset). Cookie and Authorization values are never logged.
    - Step 1 (`POST https://content-push.googleapis.com/upload/?[authuser=N]`): sends
-     `push-id: feeds/upload`, `x-tenant-id: bard-storage`, `x-goog-upload-protocol: resumable`,
+     `push-id: feeds/mcudyrk2a4khkz`, `x-tenant-id: bard-storage`, `x-goog-upload-protocol: resumable`,
      `x-goog-upload-command: start`, `x-goog-upload-header-content-length`, and
      `x-goog-upload-header-content-type` with an empty body.
    - Step 2 (`POST <x-goog-upload-url>`): validates that the returned session URL is HTTPS on

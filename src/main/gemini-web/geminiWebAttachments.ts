@@ -11,7 +11,7 @@ import { sniffMediaMimeFromBytes } from '../mediaMime'
 
 export const GEMINI_WEB_UPLOAD_ORIGIN = 'https://content-push.googleapis.com'
 export const GEMINI_WEB_UPLOAD_PATH = '/upload/'
-export const GEMINI_WEB_UPLOAD_PUSH_ID = 'feeds/upload'
+export const GEMINI_WEB_UPLOAD_PUSH_ID = 'feeds/mcudyrk2a4khkz'
 export const GEMINI_WEB_UPLOAD_TENANT_ID = 'bard-storage'
 export const GEMINI_WEB_MAX_ATTACHMENTS = 10
 export const GEMINI_WEB_MAX_IMAGE_BYTES = 20 * 1024 * 1024

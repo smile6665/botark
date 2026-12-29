@@ -1269,7 +1269,7 @@ describe('Gemini Web attachment uploads', () => {
     expect(startReq.body).toBeUndefined()
     const startHeaders = new Headers(startReq.headers)
     expect(startHeaders.get('authorization')).toMatch(/^SAPISIDHASH \d+_[0-9a-f]{40}/)
-    expect(startHeaders.get('push-id')).toBe('feeds/upload')
+    expect(startHeaders.get('push-id')).toBe('feeds/mcudyrk2a4khkz')
     expect(startHeaders.get('x-tenant-id')).toBe('bard-storage')
     expect(startHeaders.get('x-goog-upload-command')).toBe('start')
     expect(startHeaders.get('x-goog-upload-header-content-length')).toBe(String(pngBytes.byteLength))
@@ -1278,6 +1278,7 @@ describe('Gemini Web attachment uploads', () => {
     const [finalUrl, finalReq] = fetchRpc.mock.calls[1]!
     expect(finalUrl).toBe(sessionUrl)
     const finalHeaders = new Headers(finalReq.headers)
+    expect(finalHeaders.get('push-id')).toBe('feeds/mcudyrk2a4khkz')
     expect(finalHeaders.get('x-goog-upload-command')).toBe('upload, finalize')
     expect(finalHeaders.get('x-goog-upload-offset')).toBe('0')
     expect(new Uint8Array(finalReq.body as Uint8Array)).toEqual(pngBytes)

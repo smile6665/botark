@@ -70,7 +70,7 @@ describe('Gemini Web attachment upload protocol', () => {
       Authorization: authorization,
       Origin: GEMINI_WEB_ORIGIN,
       Referer: `${GEMINI_WEB_ORIGIN}/`,
-      'push-id': 'feeds/upload',
+      'push-id': 'feeds/mcudyrk2a4khkz',
       'x-goog-upload-command': 'start',
       'x-goog-upload-header-content-length': '1234',
       'x-goog-upload-header-content-type': 'image/png',
@@ -87,6 +87,7 @@ describe('Gemini Web attachment upload protocol', () => {
     })
     expect(finalHeaders).toMatchObject({
       'Content-Type': 'image/webp',
+      'push-id': 'feeds/mcudyrk2a4khkz',
       'x-goog-upload-command': 'upload, finalize',
       'x-goog-upload-offset': '0',
       'x-tenant-id': 'bard-storage'

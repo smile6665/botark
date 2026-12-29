@@ -1623,7 +1623,7 @@ async function uploadOneGeminiWebImage(
 
 /**
  * Uploads image attachments via Google's resumable `content-push.googleapis.com/upload/`
- * (`push-id: feeds/upload`, `x-tenant-id: bard-storage`) inside the account's partition
+ * (`push-id: feeds/mcudyrk2a4khkz`, `x-tenant-id: bard-storage`) inside the account's partition
  * (`ses.fetch` + `SAPISIDHASH` signed for `https://gemini.google.com`).
  * Validates every attachment (including magic bytes) before sending any bytes.
  */
