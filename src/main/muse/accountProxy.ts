@@ -239,10 +239,33 @@ const BLOCKING_PROXY_RULE = "http://127.0.0.1:9"
 const DECRYPTED_CONFIG_CACHE_LIMIT = 256
 const decryptedConfigCache = new Map<string, { enc: string; config: MuseProxyConfig }>()
 
+/** Optional guard wired by `mihomoManager` so bound accounts fail closed on missing/corrupt proxy store or stopped core. */
+export interface ManagedProxyGuard {
+  hasBoundAccount(accountId: string): boolean
+  getBoundAccountIds(): string[]
+  assertAccountProxyReady(accountId: string, cfg: MuseProxyConfig): void
+}
+
+let managedProxyGuard: ManagedProxyGuard | undefined
+
+export function setManagedProxyGuard(guard: ManagedProxyGuard | undefined): void {
+  managedProxyGuard = guard
+}
+
+export interface SaveProxyConfigOptions {
+  /** Runs after persisting `muse-account-proxy.json` and BEFORE updating the Electron partition. May return an undo callback. */
+  beforePartitionApply?: (accountId: string, cfg: MuseProxyConfig) => Promise<void | (() => Promise<void>)>
+  /** Skip managed-Mihomo readiness check when the caller owns the binding transition. */
+  skipManagedGuard?: boolean
+}
+
 export async function loadProxyConfig(accountId: string): Promise<MuseProxyConfig> {
   const entry = readStore()[accountId]
   if (!entry?.enc) {
     decryptedConfigCache.delete(accountId)
+    if (managedProxyGuard?.hasBoundAccount(accountId)) {
+      throw new ProxyConfigUnreadableError("托管节点绑定仍在，但账号代理记录缺失或已损坏")
+    }
     return { mode: "direct" }
   }
   let available = false
@@ -280,31 +303,47 @@ export async function getProxyView(accountId: string): Promise<MuseProxyView> {
   }
 }
 
-export async function saveProxyConfig(accountId: string, input: MuseProxyConfig): Promise<MuseProxyView> {
-  return withProxyStoreLock(() => saveProxyConfigUnlocked(accountId, input))
+export async function saveProxyConfig(
+  accountId: string,
+  input: MuseProxyConfig,
+  options?: SaveProxyConfigOptions
+): Promise<MuseProxyView> {
+  return withProxyStoreLock(() => saveProxyConfigUnlocked(accountId, input, null, options))
 }
 
-async function saveProxyConfigUnlocked(accountId: string, input: MuseProxyConfig, poolItemId: string | null = null): Promise<MuseProxyView> {
+async function saveProxyConfigUnlocked(
+  accountId: string,
+  input: MuseProxyConfig,
+  poolItemId: string | null = null,
+  options?: SaveProxyConfigOptions
+): Promise<MuseProxyView> {
   const next = normalize(input)
   const store = readStore()
   const prevEntry = store[accountId]
   const prevCached = decryptedConfigCache.get(accountId)
 
   const restorePrev = (): void => {
-    const rollbackStore = readStore()
-    if (prevEntry) rollbackStore[accountId] = prevEntry
-    else delete rollbackStore[accountId]
-    writeStore(rollbackStore)
-    if (prevCached) decryptedConfigCache.set(accountId, prevCached)
-    else decryptedConfigCache.delete(accountId)
+    try {
+      const rollbackStore = readStore()
+      if (prevEntry) rollbackStore[accountId] = prevEntry
+      else delete rollbackStore[accountId]
+      writeStore(rollbackStore)
+      if (prevCached) decryptedConfigCache.set(accountId, prevCached)
+      else decryptedConfigCache.delete(accountId)
+    } catch {
+      // Preserve the original failure when disk rollback also fails.
+    }
   }
 
+  let undoBeforeApply: void | (() => Promise<void>) = undefined
   if (next.mode === "direct") {
     delete store[accountId]
     writeStore(store)
     try {
-      await applyProxyToPartition(accountId, next)
+      undoBeforeApply = await options?.beforePartitionApply?.(accountId, next)
+      await applyProxyToPartition(accountId, next, { skipManagedGuard: options?.skipManagedGuard ?? true })
     } catch (err) {
+      if (typeof undoBeforeApply === "function") await undoBeforeApply().catch(() => undefined)
       restorePrev()
       throw err
     }
@@ -324,8 +363,10 @@ async function saveProxyConfigUnlocked(accountId: string, input: MuseProxyConfig
   store[accountId] = { enc: enc.toString("base64"), poolItemId }
   writeStore(store)
   try {
-    await applyProxyToPartition(accountId, next)
+    undoBeforeApply = await options?.beforePartitionApply?.(accountId, next)
+    await applyProxyToPartition(accountId, next, { skipManagedGuard: options?.skipManagedGuard ?? true })
   } catch (err) {
+    if (typeof undoBeforeApply === "function") await undoBeforeApply().catch(() => undefined)
     restorePrev()
     throw err
   }
@@ -362,6 +403,7 @@ export function buildAccountProxyUrl(cfg: MuseProxyConfig): string | null {
  */
 export async function loadAccountProxyUrl(accountId: string): Promise<string | undefined> {
   const cfg = await loadProxyConfig(accountId)
+  managedProxyGuard?.assertAccountProxyReady(accountId, cfg)
   return buildAccountProxyUrl(cfg) ?? undefined
 }
 
@@ -428,13 +470,28 @@ async function setPartitionProxyRules(ses: Session, proxyState: PartitionProxySt
   proxyState.applied = rules
 }
 
-export async function applyProxyToPartition(accountId: string, cfg?: MuseProxyConfig): Promise<void> {
+/** Fail-closed block an account partition (e.g. when its managed Mihomo core exits or fails verification). */
+export async function blockAccountPartition(accountId: string): Promise<void> {
+  const ses = electronSession.fromPartition(partitionForAccount(accountId))
+  const proxyState = partitionProxyState(ses)
+  await proxyState.lock(() => setPartitionProxyRules(ses, proxyState, BLOCKING_PROXY_RULE))
+}
+
+export async function applyProxyToPartition(
+  accountId: string,
+  cfg?: MuseProxyConfig,
+  options?: { skipManagedGuard?: boolean }
+): Promise<void> {
   const ses = electronSession.fromPartition(partitionForAccount(accountId))
   const proxyState = partitionProxyState(ses)
   await proxyState.lock(async () => {
     let rules: string | null
     try {
-      rules = await resolvePartitionProxyRules(cfg ?? await loadProxyConfig(accountId))
+      const resolved = cfg ?? await loadProxyConfig(accountId)
+      if (!options?.skipManagedGuard) {
+        managedProxyGuard?.assertAccountProxyReady(accountId, resolved)
+      }
+      rules = await resolvePartitionProxyRules(resolved)
     } catch (error) {
       // An unreadable or unusable configured proxy must not fall back to direct.
       await setPartitionProxyRules(ses, proxyState, BLOCKING_PROXY_RULE)
@@ -447,6 +504,7 @@ export async function applyProxyToPartition(accountId: string, cfg?: MuseProxyCo
 /** Node `ws` / HTTPS agent for Noise WSS (session.setProxy does not cover Node ws). */
 export async function createProxyAgent(accountId: string): Promise<Agent | undefined> {
   const cfg = await loadProxyConfig(accountId)
+  managedProxyGuard?.assertAccountProxyReady(accountId, cfg)
   const url = buildAccountProxyUrl(cfg)
   if (!url) return undefined
   if (cfg.mode === "http" || cfg.mode === "https") return new HttpsProxyAgent(url) as unknown as Agent
@@ -680,7 +738,7 @@ export async function assignProxyPoolToAccounts(
   onAssigned?: (accountId: string) => Promise<void>,
   keep?: (accountId: string) => boolean,
   pauseAccount?: (accountId: string) => () => void,
-  onAfterAssign?: (accountId: string, cfg: MuseProxyConfig) => Promise<void>,
+  onAfterAssign?: (accountId: string, cfg: MuseProxyConfig) => Promise<void | (() => Promise<void>)>,
   validateConfig?: (accountId: string, cfg: MuseProxyConfig) => void
 ): Promise<{ assignedCount: number; items: MuseProxyPoolItemView[] }> {
   const configured = await withProxyStoreLock(async () => {
@@ -736,10 +794,19 @@ export async function assignProxyPoolToAccounts(
       if (cfg && cfg.mode !== "direct") {
         const resume = pauseAccount?.(accountId)
         try {
-          await saveProxyConfigUnlocked(accountId, cfg, chosenSlot.id)
-          if (onAfterAssign) await onAfterAssign(accountId, cfg)
-          persistedSlots.get(chosenSlot.id)!.assignedAccountId = accountId
-          writePoolStore(pool)
+          await saveProxyConfigUnlocked(accountId, cfg, chosenSlot.id, {
+            beforePartitionApply: onAfterAssign,
+            skipManagedGuard: true
+          })
+          const targetSlot = persistedSlots.get(chosenSlot.id)!
+          const prevOwner = targetSlot.assignedAccountId
+          targetSlot.assignedAccountId = accountId
+          try {
+            writePoolStore(pool)
+          } catch (err) {
+            targetSlot.assignedAccountId = prevOwner
+            throw err
+          }
           changed.add(accountId)
           assignedCount++
         } finally {
@@ -833,13 +900,17 @@ export async function testProxyPoolItems(
  * stay direct until the proxy was saved again.
  */
 export async function applyAllStoredProxies(log: (msg: string, err: unknown) => void = console.warn): Promise<void> {
-  let ids: string[]
+  const idSet = new Set<string>()
   try {
-    ids = Object.keys(readStore())
+    for (const id of Object.keys(readStore())) idSet.add(id)
   } catch (err) {
     log("[proxy] proxy store unreadable at startup", err)
-    return
   }
+  for (const id of managedProxyGuard?.getBoundAccountIds() ?? []) {
+    idSet.add(id)
+  }
+  const ids = [...idSet]
+  if (ids.length === 0) return
   // Fail closed first (no decryption needed), so a slow keychain prompt
   // never lets the first requests out with the real IP.
   await Promise.all(

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeProxyUrl, proxyKind, remoteDnsProxyUrl, requireValidProxyUrl, undiciProxyUrl } from './proxyUrl'
+import { isCanonicalManagedLoopback, isLoopbackHost, normalizeProxyUrl, proxyKind, remoteDnsProxyUrl, requireValidProxyUrl, undiciProxyUrl } from './proxyUrl'
 
 describe('proxy URLs', () => {
   it('normalizes user input and stays strictly idempotent', () => {
@@ -36,5 +36,19 @@ describe('proxy URLs', () => {
     expect(normalizeProxyUrl('http://:secret@host.test:8080')).toBeNull()
     expect(() => requireValidProxyUrl('socks5://:secret@[::1]:1080')).toThrow()
     expect(normalizeProxyUrl('socks5://alice:p%40ss@[::1]:1080')).toBe('socks5://alice:p%40ss@[::1]:1080')
+  })
+
+  it('detects loopback aliases including IPv4-mapped IPv6 and rejects external hosts', () => {
+    for (const host of ['127.0.0.1', '127.0.0.2', 'localhost', 'localhost.', '::1', '[::1]', '[::ffff:127.0.0.1]', '::ffff:7f00:1', '0.0.0.0', '::', '127.1', '2130706433']) {
+      expect(isLoopbackHost(host), host).toBe(true)
+    }
+    for (const host of ['8.8.8.8', 'proxy.example.com', '::ffff:8.8.8.8', '']) {
+      expect(isLoopbackHost(host), host).toBe(false)
+    }
+    expect(isCanonicalManagedLoopback('127.0.0.1')).toBe(true)
+    expect(isCanonicalManagedLoopback('localhost')).toBe(true)
+    expect(isCanonicalManagedLoopback('::1')).toBe(true)
+    expect(isCanonicalManagedLoopback('[::ffff:127.0.0.1]')).toBe(false)
+    expect(isCanonicalManagedLoopback('0.0.0.0')).toBe(false)
   })
 })

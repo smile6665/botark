@@ -29,6 +29,7 @@ export function MihomoCard({ credentialRevision, botsByAccountId, activity, onPr
   const [interfaceName, setInterfaceName] = useState('__auto__')
   const [corePath, setCorePath] = useState('')
   const [providerProxy, setProviderProxy] = useState('DIRECT')
+  const [providerProxyDirty, setProviderProxyDirty] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [refreshingNodes, setRefreshingNodes] = useState(false)
   const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(null)
@@ -58,6 +59,7 @@ export function MihomoCard({ credentialRevision, botsByAccountId, activity, onPr
       // Keep explicit choice separate from auto-detected NIC so saving never accidentally pins auto mode.
       setInterfaceName(next.interfaceName || '__auto__')
       setProviderProxy(next.providerProxy || 'DIRECT')
+      setProviderProxyDirty(false)
       if (next.running && muse.mihomoListNodes) {
         const list = await muse.mihomoListNodes().catch(() => [])
         setNodes(list)
@@ -99,16 +101,25 @@ export function MihomoCard({ credentialRevision, botsByAccountId, activity, onPr
     setError(undefined)
     setHint(undefined)
     try {
+      const trimmedPull = providerProxy.trim()
+      const pullPatch = !providerProxyDirty
+        ? { providerProxyAction: 'keep' as const }
+        : !trimmedPull || trimmedPull.toUpperCase() === 'DIRECT'
+          ? { providerProxyAction: 'clear' as const }
+          : { providerProxyAction: 'set' as const, providerProxy: trimmedPull }
       const next = await muse.mihomoSaveConfig({
         enabled,
         basePort: Number.isInteger(parsedPort) ? parsedPort : undefined,
         interfaceName: interfaceName === '__auto__' ? '' : interfaceName,
         corePath: corePath.trim() ? corePath.trim() : undefined,
-        providerProxy: providerProxy.trim() || 'DIRECT',
+        ...pullPatch,
         ...(subscriptionUrl.trim() ? { subscriptionUrl: subscriptionUrl.trim() } : {})
       })
       setStatus(next)
       setSubscriptionUrl('')
+      setProviderProxy(next.providerProxy || 'DIRECT')
+      setProviderProxyDirty(false)
+      setProbeResults({})
       if (next.running && muse.mihomoListNodes) {
         const list = await muse.mihomoListNodes().catch(() => [])
         setNodes(list)
@@ -141,6 +152,7 @@ export function MihomoCard({ credentialRevision, botsByAccountId, activity, onPr
       const res = await muse.mihomoRefreshSub()
       setStatus(res.status)
       setNodes(res.nodes)
+      setProbeResults({})
       if (res.status.missingAccounts.length > 0) {
         setHint(
           desktopCopy(
@@ -334,7 +346,10 @@ export function MihomoCard({ credentialRevision, botsByAccountId, activity, onPr
             <span className="font-medium text-ink">{desktopCopy('订阅拉取出站', 'Subscription pull proxy')}</span>
             <TextInput
               value={providerProxy}
-              onChange={(e) => setProviderProxy(e.target.value)}
+              onChange={(e) => {
+                setProviderProxy(e.target.value)
+                setProviderProxyDirty(true)
+              }}
               placeholder="DIRECT"
             />
           </label>

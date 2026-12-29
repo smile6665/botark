@@ -394,6 +394,8 @@ export interface MihomoConfigInput {
   basePort?: number
   interfaceName?: string
   providerProxy?: string
+  /** Explicit intent for pull proxy so passwords containing `***` are never misread as redacted placeholders. */
+  providerProxyAction?: 'keep' | 'set' | 'clear'
 }
 
 export interface MihomoNodeItem {

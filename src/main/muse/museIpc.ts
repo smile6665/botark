@@ -29,11 +29,13 @@ import {
   listMihomoNodes,
   probeMihomoBindings,
   refreshMihomoSubscription,
-  releaseMihomoBinding,
+  releaseMihomoBindingUnlocked,
+  runWithMihomoLock,
   saveMihomoConfig,
-  selectMihomoNodeForAccount
+  selectMihomoNodeForAccount,
+  setMihomoAccountHooks
 } from './mihomoManager'
-import type { MihomoConfigInput } from '@shared/ipc'
+import type { MihomoConfigInput, MuseProxyView } from '@shared/ipc'
 import { rebindGrokAccountWatch } from '../grok/grokWatchManager'
 import { rebindDotAccountNetwork } from '../dot/dotClient'
 import { cancelHarkWatch } from '../hark/harkClient'
@@ -120,6 +122,12 @@ let registered = false
 export function registerMuseIpc(): void {
   if (registered) return
   registered = true
+
+  setMihomoAccountHooks({
+    pauseAccount: pauseMuseAccountProxy,
+    closeAccountConnections: closeAccountPartitionConnections,
+    rebindAccountStreams: rebindNonMuseAccountStreams
+  })
 
   ipcMain.handle(MUSE_CHANNELS.ensure, async (event, request: unknown) => {
     const req = parseEnsure(request)
@@ -308,21 +316,26 @@ export function registerMuseIpc(): void {
     if (!config || typeof config !== 'object') throw new TypeError('Invalid proxy config')
     const c = config as MuseProxyConfig
     managerFor(event)
-    const ownership = inspectManualProxyAgainstMihomo(accountId, c)
-    if (ownership === 'conflict') {
-      throw new Error('该端口属于 Mihomo 托管端口，请直接通过「机场节点」下拉选择，避免多账号共用同一端口')
-    }
-    const resume = pauseMuseAccountProxy(accountId)
-    try {
-      const view = await saveProxyConfig(accountId, c)
-      if (ownership === 'external') {
-        await releaseMihomoBinding(accountId)
+    // Hold outer Mihomo lock around the entire ownership check + proxy store write + binding release
+    // so lock order is strictly `withMihomoLock` -> `withProxyStoreLock` and partial writes roll back atomically.
+    return runWithMihomoLock(async () => {
+      const ownership = inspectManualProxyAgainstMihomo(accountId, c)
+      if (ownership === 'conflict') {
+        throw new Error('该端口属于 Mihomo 托管端口，请直接通过「机场节点」下拉选择，避免多账号共用同一端口')
       }
-      rebindNonMuseAccountStreams(accountId)
-      return view
-    } finally {
-      resume()
-    }
+      const resume = pauseMuseAccountProxy(accountId)
+      try {
+        const view = await saveProxyConfig(accountId, c, {
+          skipManagedGuard: true,
+          beforePartitionApply:
+            ownership === 'external' ? async (id) => releaseMihomoBindingUnlocked(id) : undefined
+        })
+        rebindNonMuseAccountStreams(accountId)
+        return view
+      } finally {
+        resume()
+      }
+    })
   })
 
   ipcMain.handle(MUSE_CHANNELS.testProxy, async (_event, accountId: unknown, config?: unknown) => {
@@ -365,26 +378,30 @@ export function registerMuseIpc(): void {
     // Accounts that hold a slot but must not be handed a new one (Hark).
     const kept = new Set(Array.isArray(keepIds) ? keepIds.filter((id): id is string => typeof id === 'string') : [])
     managerFor(event)
-    return assignProxyPoolToAccounts(
-      ids,
-      async (accId) => {
-        rebindNonMuseAccountStreams(accId)
-      },
-      // Logins still in flight are not in the renderer list yet; keep their proxy.
-      (accId) => kept.has(accId) || [...managers.values()].some((m) => m.isLoginInFlight(accId)),
-      pauseMuseAccountProxy,
-      async (accId, cfg) => {
-        const ownership = inspectManualProxyAgainstMihomo(accId, cfg)
-        if (ownership === 'external') {
-          await releaseMihomoBinding(accId)
+    // Acquire outer Mihomo lock BEFORE proxy store lock to eliminate AB-BA deadlock.
+    return runWithMihomoLock(() =>
+      assignProxyPoolToAccounts(
+        ids,
+        async (accId) => {
+          rebindNonMuseAccountStreams(accId)
+        },
+        // Logins still in flight are not in the renderer list yet; keep their proxy.
+        (accId) => kept.has(accId) || [...managers.values()].some((m) => m.isLoginInFlight(accId)),
+        pauseMuseAccountProxy,
+        async (accId, cfg) => {
+          const ownership = inspectManualProxyAgainstMihomo(accId, cfg)
+          if (ownership === 'external') {
+            return releaseMihomoBindingUnlocked(accId)
+          }
+          return undefined
+        },
+        (accId, cfg) => {
+          const ownership = inspectManualProxyAgainstMihomo(accId, cfg)
+          if (ownership === 'conflict') {
+            throw new Error('代理池条目与 Mihomo 托管端口冲突，已跳过分配以避免多账号共端口')
+          }
         }
-      },
-      (accId, cfg) => {
-        const ownership = inspectManualProxyAgainstMihomo(accId, cfg)
-        if (ownership === 'conflict') {
-          throw new Error('代理池条目与 Mihomo 托管端口冲突，已跳过分配以避免多账号共端口')
-        }
-      }
+      )
     )
   })
 
@@ -426,9 +443,9 @@ export function registerMuseIpc(): void {
     // Pause and isolate the account BEFORE changing the controller or persisted proxy.
     const resume = pauseMuseAccountProxy(accountId)
     try {
-      let savedView = await getProxyView(accountId)
+      let savedView: MuseProxyView = { mode: 'direct', hasPassword: false }
       const { status } = await selectMihomoNodeForAccount(accountId, nodeName, async (id, cfg) => {
-        savedView = await saveProxyConfig(id, cfg)
+        savedView = await saveProxyConfig(id, cfg, { skipManagedGuard: true })
         await closeAccountPartitionConnections(id)
         rebindNonMuseAccountStreams(id)
       })

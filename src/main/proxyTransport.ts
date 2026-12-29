@@ -7,6 +7,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent'
 import { SocksProxyAgent } from 'socks-proxy-agent'
 import { buildConnector, fetch as undiciFetch, Pool, ProxyAgent, request, Socks5ProxyAgent, type Dispatcher } from 'undici'
 import {
+  isLoopbackHost,
   normalizeProxyUrl,
   proxyKind,
   remoteDnsProxyUrl,
@@ -38,6 +39,8 @@ interface TransportTlsOptions {
 interface ProxyDispatcher {
   dispatcher: Dispatcher
   sockets: Set<Socket>
+  proxyPort: number
+  isLoopback: boolean
 }
 
 type ProxyRequestOptions = Omit<NonNullable<Parameters<typeof request>[1]>, 'dispatcher'>
@@ -94,7 +97,9 @@ function buildDispatcher(url: string, kind: ProxyKind, tlsOptions?: TransportTls
       factory: pool
     })
   }
-  return { dispatcher, sockets }
+  const parsed = new URL(url)
+  const proxyPort = Number(parsed.port || (kind === 'https' ? 443 : 80))
+  return { dispatcher, sockets, proxyPort, isLoopback: isLoopbackHost(parsed.hostname) }
 }
 
 function dispatcherFor(raw: string, tlsOptions?: TransportTlsOptions): Dispatcher {
@@ -123,17 +128,45 @@ function dispatcherFor(raw: string, tlsOptions?: TransportTlsOptions): Dispatche
   return entry.dispatcher
 }
 
+async function destroyDispatcherEntry(entry: ProxyDispatcher): Promise<void> {
+  const destroyed = entry.dispatcher.destroy()
+  const socketClosures = [...entry.sockets].map(closeProxySocket)
+  await Promise.allSettled([destroyed, ...socketClosures])
+}
+
+/**
+ * Evict and destroy all cached/retired Node proxy dispatchers targeting a loopback port.
+ * Prevents keep-alive socket reuse across node swaps, slot reuse, or stopped Mihomo cores.
+ */
+export async function closeProxyDispatchersForPort(port: number): Promise<void> {
+  const matched: ProxyDispatcher[] = []
+  const retiredPending: Promise<void>[] = []
+  for (const [key, entry] of [...dispatchers.entries()]) {
+    if (entry.isLoopback && entry.proxyPort === port) {
+      dispatchers.delete(key)
+      matched.push(entry)
+    }
+  }
+  for (const [entry, pending] of retiredDispatchers.entries()) {
+    if (entry.isLoopback && entry.proxyPort === port) {
+      retiredPending.push(pending)
+    }
+  }
+  const destructions = matched.map((entry) => {
+    const done = destroyDispatcherEntry(entry).finally(() => { retiredDispatchers.delete(entry) })
+    retiredDispatchers.set(entry, done)
+    return done
+  })
+  await Promise.allSettled([...retiredPending, ...destructions])
+}
+
 export async function closeProxyDispatchers(): Promise<void> {
   const entries = [...dispatchers.values(), ...retiredDispatchers.keys()]
   const closing = [...retiredDispatchers.values()]
   dispatchers.clear()
   await Promise.allSettled([
     ...closing,
-    ...entries.map(async ({ dispatcher, sockets }) => {
-      const destroyed = dispatcher.destroy()
-      const socketClosures = [...sockets].map(closeProxySocket)
-      await Promise.all([destroyed, ...socketClosures])
-    })
+    ...entries.map(destroyDispatcherEntry)
   ])
 }
 

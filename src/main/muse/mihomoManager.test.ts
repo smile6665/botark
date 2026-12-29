@@ -157,4 +157,26 @@ proxies:
     expect(redactProviderProxyForView('http://alice:hunter2@127.0.0.1:7890')).toBe('http://***@127.0.0.1:7890')
     expect(redactProviderProxyForView('socks5://127.0.0.1:1080')).toBe('socks5://127.0.0.1:1080')
   })
+
+  it('rejects direct/pseudo proxy types, invalid dialer-proxy chains, and hides YAML parse secrets', () => {
+    const raw = `
+proxies:
+  - { name: EVIL_DIRECT, type: direct }
+  - { name: EVIL_GROUP, type: select, server: 127.0.0.1, port: 1080 }
+  - { name: BAD_DIALER, type: http, server: 127.0.0.1, port: 40001, dialer-proxy: DIRECT }
+  - { name: CYC_A, type: http, server: 127.0.0.1, port: 40001, dialer-proxy: CYC_B }
+  - { name: CYC_B, type: http, server: 127.0.0.1, port: 40002, dialer-proxy: CYC_A }
+  - { name: VALID_RELAY, type: http, server: 127.0.0.1, port: 40001 }
+  - { name: VALID_LEAF, type: socks5, server: 127.0.0.1, port: 40002, dialer-proxy: VALID_RELAY }
+`
+    expect(parseSubscriptionProxiesYaml(raw).map((n) => n.name)).toEqual(['VALID_RELAY', 'VALID_LEAF'])
+
+    const badYaml = 'proxies:\n - name: X\n   type: http\n   password: "SUPER_SECRET_PASSWORD" trailing\n'
+    expect(() => parseSubscriptionProxiesYaml(badYaml)).toThrow(/已隐藏原文/)
+    try {
+      parseSubscriptionProxiesYaml(badYaml)
+    } catch (err) {
+      expect((err as Error).message).not.toContain('SUPER_SECRET_PASSWORD')
+    }
+  })
 })

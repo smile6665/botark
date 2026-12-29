@@ -343,6 +343,17 @@ function AccountProxySection({ accountId }: { accountId: string }) {
       setPort(next.port != null ? String(next.port) : '')
       setUsername(next.username || '')
       setPassword('')
+      if (muse.mihomoStatus) {
+        const ms = await muse.mihomoStatus().catch(() => null)
+        if (!current()) return
+        setMihomoStatus(ms)
+        if (ms?.running && muse.mihomoListNodes) {
+          const list = await muse.mihomoListNodes().catch(() => [])
+          if (current()) setMihomoNodes(list)
+        } else {
+          setMihomoNodes([])
+        }
+      }
       setHint(
         platformId === 'meta-muse'
           ? t('Proxy saved — reconnect Muse to apply WSS fully')

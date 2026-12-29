@@ -3,7 +3,7 @@ import { createSecureServer, type Http2SecureServer } from 'node:http2'
 import { once } from 'node:events'
 import { connect, createServer as createNetServer, type AddressInfo, type Socket } from 'node:net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { closeProxyDispatchers, proxyFetch, proxyWsAgent } from './proxyTransport'
+import { closeProxyDispatchers, closeProxyDispatchersForPort, proxyFetch, proxyWsAgent } from './proxyTransport'
 
 const TEST_LOCALHOST_KEY = `-----BEGIN PRIVATE KEY-----
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCwPxaVFxlSGOPe
@@ -219,5 +219,33 @@ describe('proxyFetch & proxyWsAgent', () => {
   it('goes direct only when no proxy is set', async () => {
     const res = await proxyFetch(undefined, `http://127.0.0.1:${port(target)}/`)
     expect(await res.text()).toBe('hello')
+  })
+
+  it('evicts cached keep-alive connections when closeProxyDispatchersForPort is called', async () => {
+    let activeTag = 'FIRST'
+    const swapProxy = createServer((_req, res) => res.end(activeTag))
+    const keepSockets = new Set<Socket>()
+    swapProxy.on('connection', (sock) => {
+      keepSockets.add(sock)
+      sock.once('close', () => keepSockets.delete(sock))
+    })
+    swapProxy.listen(0, '127.0.0.1')
+    await once(swapProxy, 'listening')
+    const swapPort = port(swapProxy)
+    try {
+      const r1 = await proxyFetch(`http://127.0.0.1:${swapPort}`, `http://127.0.0.1:${port(target)}/`)
+      expect(await r1.text()).toBe('FIRST')
+      expect(keepSockets.size).toBeGreaterThan(0)
+      const closed = [...keepSockets].map((s) => once(s, 'close'))
+      await closeProxyDispatchersForPort(swapPort)
+      await Promise.all(closed)
+      activeTag = 'SECOND'
+      const r2 = await proxyFetch(`http://127.0.0.1:${swapPort}`, `http://127.0.0.1:${port(target)}/`)
+      expect(await r2.text()).toBe('SECOND')
+    } finally {
+      await closeProxyDispatchersForPort(swapPort)
+      for (const s of keepSockets) s.destroy()
+      await new Promise<void>((resolve) => swapProxy.close(() => resolve()))
+    }
   })
 })
