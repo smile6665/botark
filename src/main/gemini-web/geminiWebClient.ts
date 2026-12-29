@@ -111,7 +111,17 @@ const FIRST_OUTPUT_PROBE_DELAYS_MS = [12_000, 12_000, 24_000, 36_000, 42_000, 45
 const MAX_STALL_RECOVERY_CHECKS = 3
 
 const accountPrefs = new Map<string, GeminiWebAccountPrefs>()
+const accountSessionUuids = new Map<string, string>()
 const activeRuns = new Map<string, ActiveRun>()
+
+function getGeminiWebSessionHeaderId(accountId: string): string {
+  let id = accountSessionUuids.get(accountId)
+  if (!id) {
+    id = randomUUID().toUpperCase()
+    accountSessionUuids.set(accountId, id)
+  }
+  return id
+}
 const knownAccounts = new Set<string>()
 const accountGenerations = new Map<string, number>()
 const bootstrapEpochs = new Map<string, number>()
@@ -361,6 +371,7 @@ export function clearGeminiWebAccountState(accountId: string): void {
   bumpBootstrapEpoch(accountId)
   cancelGeminiWebRun(accountId)
   accountPrefs.delete(accountId)
+  accountSessionUuids.delete(accountId)
   modelCatalogCache.delete(accountId)
   knownAccounts.delete(accountId)
   for (const key of [...bootstrapCache.keys()]) {
@@ -1207,6 +1218,17 @@ export async function fetchGeminiWebConversation(
         const bootTranscript = parseGeminiWebConversation(bootstrap.initData, normalizedId)
         bootstrapMessageCount = bootTranscript.messages.length
         if (rpcError && bootTranscript.messages.length === 0) {
+          logGeminiWebHistoryDiagnostic({
+            historySource: 'rpc',
+            bootstrapMessageCount,
+            rpcMessageCount,
+            finalMessageCount: 0,
+            partialHistory: false,
+            elapsedMs: Date.now() - startedAtMs,
+            ...(rpcError instanceof GeminiWebRpcError
+              ? { httpStatus: rpcError.status, errorCode: rpcError.code || 'RPC_ERROR' }
+              : { errorCode: 'HISTORY_ERROR' })
+          })
           throw rpcError
         }
         transcript = bootTranscript
@@ -1254,6 +1276,17 @@ export async function fetchGeminiWebConversation(
         historySource = 'rpc'
       } else {
         if (rpcError && bootTranscript.messages.length === 0) {
+          logGeminiWebHistoryDiagnostic({
+            historySource: 'rpc',
+            bootstrapMessageCount,
+            rpcMessageCount,
+            finalMessageCount: 0,
+            partialHistory: false,
+            elapsedMs: Date.now() - startedAtMs,
+            ...(rpcError instanceof GeminiWebRpcError
+              ? { httpStatus: rpcError.status, errorCode: rpcError.code || 'RPC_ERROR' }
+              : { errorCode: 'HISTORY_ERROR' })
+          })
           throw rpcError
         }
         transcript = bootTranscript
@@ -1839,6 +1872,10 @@ export async function sendAndStreamGeminiWebMessage(
           'MODEL_UNAVAILABLE'
         )
       }
+      timings.requestedModelId = selectedModel.id
+      timings.requestedModel = selectedModel.label
+      if (selectedModel.capacityTail !== undefined) timings.modelCapacity = String(selectedModel.capacityTail)
+      if (typeof selectedModel.modelNumber === 'number') timings.modelNumber = selectedModel.modelNumber
     }
     if (getBootstrapEpoch(accountId) !== bootstrapEpochAtFetch) {
       // History or model RPC refreshed auth/bootstrap mid-flight; re-read before POST so
@@ -1854,7 +1891,9 @@ export async function sendAndStreamGeminiWebMessage(
     }
     controller.signal.throwIfAborted()
     const { bootstrap, authUser } = bootstrapResult
-    const modelHeaders = buildGeminiWebModelHeaders(selectedModel)
+    const modelHeaders = buildGeminiWebModelHeaders(selectedModel, {
+      sessionId: getGeminiWebSessionHeaderId(accountId)
+    })
     const url = buildGeminiWebStreamGenerateUrl({
       bootstrap,
       authUser,
@@ -1879,7 +1918,10 @@ export async function sendAndStreamGeminiWebMessage(
       candidateId: safeCursor?.candidateId || undefined,
       gemId,
       language: bootstrap.language,
-      clientTurnId
+      clientTurnId,
+      modelId: selectedModel?.id,
+      modelNumber: selectedModel?.modelNumber,
+      capacityTail: selectedModel?.capacityTail
     })
 
     onEvent({
@@ -2124,7 +2166,16 @@ interface GeminiWebStreamTimings {
   bytesReceived?: number
   chunkCount?: number
   historyCheck?: string
+  historyErrorStatus?: number
+  historyErrorCode?: string
   rpcErrorCode?: number
+  requestedModelId?: string
+  requestedModel?: string
+  reportedModel?: string
+  modelCapacity?: string
+  modelNumber?: number
+  frameCount?: number
+  hasNewResponseId?: boolean
   firstDecodedFrameMs?: number
   firstRpcMs?: number
   firstFrameMs?: number
@@ -2299,8 +2350,11 @@ async function consumeGeminiWebStream(opts: {
   }
 
   // A new turn ID or a matching user row can precede a slow answer. Allow one
-  // extra window, never renewed by heartbeats, old IDs or an empty conversation.
+  // extra window only when history did not consistently fail without confirming the prompt.
   let sawNewTurn = false
+  let sawPromptInHistory = false
+  let historyErrorCount = 0
+  let uncommittedNewChat = false
   const expireFirstOutput = () => {
     firstOutputTimer = undefined
     if (!firstOutputReceived && !streamFinished && !localTerminated) {
@@ -2310,13 +2364,47 @@ async function consumeGeminiWebStream(opts: {
     }
   }
   firstOutputTimer = setTimeout(() => {
-    if (sawNewTurn) firstOutputTimer = setTimeout(expireFirstOutput, STREAM_FIRST_OUTPUT_TIMEOUT_MS)
-    else expireFirstOutput()
+    if (sawNewTurn && !(historyErrorCount > 0 && !sawPromptInHistory)) {
+      firstOutputTimer = setTimeout(expireFirstOutput, STREAM_FIRST_OUTPUT_TIMEOUT_MS)
+    } else {
+      expireFirstOutput()
+    }
   }, STREAM_FIRST_OUTPUT_TIMEOUT_MS)
 
   const recordHistoryCheck = (result: string) => {
-    timings.historyCheck = result
-    if (result === 'PROMPT_ONLY') sawNewTurn = true
+    if (result === 'PROMPT_ONLY') {
+      sawNewTurn = true
+      sawPromptInHistory = true
+      historyErrorCount = 0
+      uncommittedNewChat = false
+      timings.historyCheck = result
+      return
+    }
+    if (result === 'UNCOMMITTED_NEW_CHAT') {
+      uncommittedNewChat = true
+    } else if (result === 'HISTORY_ERROR') {
+      historyErrorCount += 1
+    } else if (result === 'NO_NEW_TURN' || result === 'TURN_MISMATCH' || result === 'MATCHED') {
+      historyErrorCount = 0
+      uncommittedNewChat = false
+    }
+    if (timings.historyCheck !== 'PROMPT_ONLY' && timings.historyCheck !== 'MATCHED') {
+      timings.historyCheck = result
+    }
+  }
+
+  const recordHistoryError = (error: unknown) => {
+    if (error instanceof GeminiWebRpcError) {
+      timings.historyErrorStatus = error.status
+      timings.historyErrorCode = error.code || 'RPC_ERROR'
+      return
+    }
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      timings.historyErrorStatus = 504
+      timings.historyErrorCode = 'TIMEOUT'
+      return
+    }
+    timings.historyErrorCode = 'HISTORY_ERROR'
   }
 
   const isMatchedCursorCompatible = (matchedCursor?: GeminiWebTurnCursor): boolean => {
@@ -2426,7 +2514,10 @@ async function consumeGeminiWebStream(opts: {
 
   const scheduleStallCheck = () => {
     clearStallCheck()
-    const delay = FIRST_OUTPUT_PROBE_DELAYS_MS[streamState.stallChecks]
+    const baseDelay = FIRST_OUTPUT_PROBE_DELAYS_MS[streamState.stallChecks]
+    const delay = baseDelay === undefined
+      ? undefined
+      : (uncommittedNewChat && !accepted && !firstOutputReceived ? Math.max(baseDelay, 36_000) : baseDelay)
     if (
       streamFinished ||
       localTerminated ||
@@ -2469,6 +2560,7 @@ async function consumeGeminiWebStream(opts: {
           isExistingSession: Boolean(opts.initialSessionId),
           prepared: opts.prepared,
           onCheck: recordHistoryCheck,
+          onError: recordHistoryError,
           maxAttempts: 1
         }
       ).then((match): GeminiWebRecoveryMatch | null => {
@@ -2607,7 +2699,10 @@ async function consumeGeminiWebStream(opts: {
   const publish = (done: boolean) => {
     const snap = accumulator.snapshot(done)
     if (snap) {
-      if (snap.reportedModel) lastReportedModel = snap.reportedModel
+      if (snap.reportedModel) {
+        lastReportedModel = snap.reportedModel
+        timings.reportedModel = snap.reportedModel
+      }
       if (snap.conversationId) markSessionBound(snap.conversationId)
       if (isRealGeminiWebResponseId(snap.responseId) && snap.responseId !== opts.preSendCursor?.responseId) {
         lastResponseId = snap.responseId
@@ -2792,6 +2887,7 @@ async function consumeGeminiWebStream(opts: {
       if (event.kind === 'error') {
         throw toStreamRpcError(event)
       }
+      timings.frameCount = (timings.frameCount ?? 0) + 1
       if (timings.firstRpcMs === undefined) {
         timings.firstRpcMs = Date.now() - startedAtMs
       }
@@ -2814,6 +2910,7 @@ async function consumeGeminiWebStream(opts: {
         markAccepted(run.sessionId || currentSnap?.conversationId || '')
       } else if (hasNewResponseId) {
         sawNewTurn = true
+        timings.hasNewResponseId = true
         if (!accepted && !turnProcessingEmitted) {
           turnProcessingEmitted = true
           onEvent({
@@ -2822,7 +2919,7 @@ async function consumeGeminiWebStream(opts: {
             messageId,
             sessionId: run.sessionId,
             activityCode: 'generating',
-            activityText: 'Gemini 正在处理…',
+            activityText: opts.requestedModel ? `${opts.requestedModel} 正在处理…` : 'Gemini 正在处理…',
             busy: true
           })
         }
@@ -2919,7 +3016,8 @@ async function consumeGeminiWebStream(opts: {
               expectedCandidateId: lastCandidateId || undefined,
               isExistingSession: Boolean(opts.initialSessionId),
               prepared: opts.prepared,
-                onCheck: recordHistoryCheck,
+              onCheck: recordHistoryCheck,
+              onError: recordHistoryError,
               maxAttempts: remainingChecks
             }
           )
@@ -3010,6 +3108,7 @@ async function consumeGeminiWebStream(opts: {
           isExistingSession: Boolean(opts.initialSessionId),
           prepared: opts.prepared,
           onCheck: recordHistoryCheck,
+          onError: recordHistoryError,
           maxAttempts: remainingChecks
         }
       ).catch(() => null)
@@ -3132,6 +3231,7 @@ async function recoverGeminiWebReplyFromHistory(
     prepared?: PreparedGeminiWebSession
     maxAttempts?: number
     onCheck?: (result: string) => void
+    onError?: (error: unknown) => void
   }
 ): Promise<GeminiWebRecoveryMatch | null> {
   if (!sessionId) return null
@@ -3150,7 +3250,9 @@ async function recoverGeminiWebReplyFromHistory(
       signal,
       readOnly: true
     }).catch((error) => {
-      opts?.onCheck?.('HISTORY_ERROR')
+      const uncommitted = !opts?.isExistingSession && error instanceof GeminiWebRpcError && error.code === 'RPC_ERROR_SLOT'
+      opts?.onError?.(error)
+      opts?.onCheck?.(uncommitted ? 'UNCOMMITTED_NEW_CHAT' : 'HISTORY_ERROR')
       throw error
     })
     signal.throwIfAborted()
@@ -3214,7 +3316,7 @@ async function recoverGeminiWebReplyFromHistory(
       ? candidates.find((m) => m.id === opts.expectedCandidateId)
       : candidates[0]
     if (!reply) {
-      if (transcript.historySource === 'rpc' && matchesPrompt(matchedUser) && !candidates.length) {
+      if (transcript.historySource === 'rpc' && !transcript.partialHistory && matchesPrompt(matchedUser) && !candidates.length) {
         opts?.onCheck?.('PROMPT_ONLY')
       }
       continue

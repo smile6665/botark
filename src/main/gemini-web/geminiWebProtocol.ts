@@ -68,16 +68,49 @@ export interface GeminiWebModelOption {
 
 const HEX16_RE = /^[0-9a-f]{16}$/i
 
-export function buildGeminiWebModelHeaders(model?: GeminiWebModelOption): Record<string, string> {
+function computeGeminiWebCapacity(
+  tierFlags: unknown[],
+  capabilityFlags: unknown[]
+): { capacity: number; capacityField: 12 | 13 } {
+  if (tierFlags.includes(21)) return { capacity: 1, capacityField: 13 }
+  if (tierFlags.includes(22)) return { capacity: 2, capacityField: 13 }
+  if (capabilityFlags.includes(115)) return { capacity: 4, capacityField: 12 }
+  if (tierFlags.includes(16) || capabilityFlags.includes(106)) return { capacity: 3, capacityField: 12 }
+  if (tierFlags.includes(8) || capabilityFlags.includes(19)) return { capacity: 2, capacityField: 12 }
+  return { capacity: 1, capacityField: 12 }
+}
+
+export function buildGeminiWebModelHeaders(
+  model?: GeminiWebModelOption,
+  opts?: { sessionId?: string; extendedThinking?: boolean }
+): Record<string, string> {
   if (!model || !HEX16_RE.test(model.id)) {
     return { ...GEMINI_WEB_BATCH_EXTENSION_HEADERS }
   }
-  const tail = model.capacityTail !== undefined ? JSON.stringify(model.capacityTail) : 'null'
-  const num = typeof model.modelNumber === 'number' && Number.isFinite(model.modelNumber)
-    ? String(Math.trunc(model.modelNumber))
-    : 'null'
+  const rawTail = typeof model.capacityTail === 'number' && Number.isFinite(model.capacityTail)
+    ? String(Math.trunc(model.capacityTail))
+    : (typeof model.capacityTail === 'string' && /^(?:null,\s*)?\d+$/.test(model.capacityTail.trim())
+      ? model.capacityTail.trim().replace(/\s+/g, '')
+      : 'null')
+  const tailSlots: Array<number | null> = rawTail === 'null'
+    ? [null]
+    : rawTail.split(',').map((part) => (part === 'null' ? null : Number(part)))
+  const modelNum = typeof model.modelNumber === 'number' && Number.isFinite(model.modelNumber)
+    ? Math.trunc(model.modelNumber)
+    : null
+  const headerArr: Array<string | number | number[] | null> = [
+    1, null, null, null, model.id, null, null, 0, [4, 5, 6, 8],
+    null, null,
+    ...tailSlots,
+    null, null,
+    modelNum
+  ]
+  if (opts?.sessionId) {
+    headerArr.push(opts.extendedThinking ? 2 : 1)
+    headerArr.push(opts.sessionId)
+  }
   return {
-    'x-goog-ext-525001261-jspb': `[1,null,null,null,"${model.id}",null,null,0,[4,5,6,8],null,null,${tail},null,null,${num}]`,
+    'x-goog-ext-525001261-jspb': JSON.stringify(headerArr),
     'x-goog-ext-73010989-jspb': '[0]',
     'x-goog-ext-73010990-jspb': '[0,0,0]'
   }
@@ -85,17 +118,39 @@ export function buildGeminiWebModelHeaders(model?: GeminiWebModelOption): Record
 
 export function parseGeminiWebModels(raw: unknown): GeminiWebModelOption[] {
   const byId = new Map<string, GeminiWebModelOption>()
+  const root = asArr(raw)
+  const tierFlags = (root ? asArr(root[16]) : null) ?? []
+  const capabilityFlags = (root ? asArr(root[17]) : null) ?? []
+  const { capacity, capacityField } = computeGeminiWebCapacity(tierFlags, capabilityFlags)
+  const capacityTail: string | number = capacityField === 13 ? `null,${capacity}` : capacity
+
   const addTuple = (item: unknown) => {
     const arr = asArr(item)
     if (!arr || arr.length < 2) return
     const id = asStr(arr[0])
-    const label = asStr(arr[1])?.trim()
+    const label = (
+      asStr(arr[1])?.trim() ||
+      asStr(arr[10])?.trim() ||
+      asStr(arr[11])?.trim() ||
+      asStr(arr[19])?.trim() ||
+      ''
+    )
     if (!id || !HEX16_RE.test(id) || !label || HEX16_RE.test(label) || byId.has(id)) return
-    const description = asStr(arr[2])?.trim() || undefined
-    byId.set(id, { id, label, ...(description ? { description } : {}) })
+    const description = (asStr(arr[12])?.trim() || asStr(arr[2])?.trim()) || undefined
+    const rawNum = arr[17]
+    const rawAlt = arr[9]
+    const modelNumber = typeof rawNum === 'number' && Number.isInteger(rawNum)
+      ? rawNum
+      : (typeof rawAlt === 'number' && Number.isInteger(rawAlt) ? rawAlt : 1)
+    byId.set(id, {
+      id,
+      label,
+      ...(description ? { description } : {}),
+      capacityTail,
+      modelNumber
+    })
   }
 
-  const root = asArr(raw)
   const slot15 = root ? asArr(root[15]) : null
   if (slot15) {
     for (const item of slot15) addTuple(item)
@@ -719,8 +774,13 @@ export function buildStreamGeneratePayload(opts: {
   gemId?: string
   language?: string
   clientTurnId?: string
+  modelId?: string
+  modelNumber?: number
+  capacityTail?: string | number
+  extendedThinking?: boolean
+  noHangSlot?: number
 }): unknown[] {
-  const inner: unknown[] = new Array(69).fill(null)
+  const inner: unknown[] = new Array(99).fill(null)
   inner[0] = [opts.text, 0, null, buildGeminiWebAttachmentTuple(opts.attachments), null, null, 0]
   inner[1] = [opts.language || 'en']
   const safeConversationId = isRealGeminiWebConversationId(opts.conversationId) ? opts.conversationId : ''
@@ -746,6 +806,33 @@ export function buildStreamGeneratePayload(opts: {
   if (opts.clientTurnId) inner[59] = opts.clientTurnId
   inner[61] = []
   inner[68] = 1
+  const modelNumber = typeof opts.modelNumber === 'number' && Number.isInteger(opts.modelNumber)
+    ? opts.modelNumber
+    : 1
+  inner[79] = modelNumber
+  inner[80] = opts.extendedThinking ? 2 : 1
+
+  // Without a browser WAA/BotGuard token (inner[3]/[4]), StreamGenerate stalls indefinitely
+  // on paid Gemini 4 routes (notably mode 3 Neon and mode 8 Carbon/Argon). Setting inner[49]=40
+  // bypasses the stall on consumer paid accounts (Workspace accounts use 0).
+  const isNeon = modelNumber === 3 || opts.modelId === 'e6fa609c3fa255c0'
+  const isCarbon = modelNumber === 8 || opts.modelId === '95a4c0abcba24364'
+  const isPaid = opts.capacityTail !== undefined && opts.capacityTail !== 1 && opts.capacityTail !== '1'
+  const slot49 = typeof opts.noHangSlot === 'number' ? opts.noHangSlot : 40
+  if (isCarbon) {
+    inner[6] = [1]
+    inner[30] = []
+    inner[49] = slot49
+    inner[68] = 2
+    inner[83] = 1
+    inner[91] = 1
+    inner[96] = 1
+    inner[98] = 1
+  } else if (isNeon) {
+    inner[49] = slot49
+  } else if (isPaid && (modelNumber === 1 || modelNumber === 6) && !opts.extendedThinking) {
+    inner[49] = slot49
+  }
   return inner
 }
 
@@ -1269,13 +1356,14 @@ function collectMediaFromTree(
 }
 
 function collectThoughtFromCandidate(candidate: unknown[]): string | undefined {
-  // Thought summary tuple in Gemini Web responses: [thoughtText, ...] under known thought slots
-  // (fields 37/38/44 on the candidate wrapper, or [null, [text], ...] thought blocks).
+  // Thought summary tuple in Gemini Web responses: candidate[37][0][0] (nested array),
+  // plus fallback slots 38/44 if plain string or [text].
   const thoughts: string[] = []
   for (const idx of [37, 38, 44]) {
     const slot = candidate[idx]
     const arr = asArr(slot)
-    const text = nonEmptyStr(slot) ?? nonEmptyStr(arr?.[0])
+    const nested = asArr(arr?.[0])
+    const text = nonEmptyStr(nested?.[0]) ?? nonEmptyStr(arr?.[0]) ?? nonEmptyStr(slot)
     if (text && text.length > 1) thoughts.push(text)
   }
   return thoughts.length > 0 ? thoughts.join('\n\n') : undefined

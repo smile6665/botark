@@ -117,6 +117,16 @@ function sanitizeAuthUser(value: string | undefined): string | undefined {
   return value && /^(?:0|[1-9]\d{0,2})$/.test(value) ? value : undefined
 }
 
+function sanitizeModelId(value: string | undefined): string | undefined {
+  return value && /^[0-9a-f]{16}$/i.test(value) ? value.toLowerCase() : undefined
+}
+
+function sanitizeModelLabel(value: string | undefined): string | undefined {
+  const trimmed = value?.trim()
+  if (!trimmed || trimmed.length > 40 || trimmed.includes('@') || /https?:/i.test(trimmed)) return undefined
+  return /^[A-Za-z0-9][A-Za-z0-9 ._+()/-]*$/.test(trimmed) ? trimmed : undefined
+}
+
 export function classifyGeminiWebRedirectUrl(rawUrl: string): GeminiWebRedirectKind | undefined {
   try {
     const url = new URL(rawUrl)
@@ -250,7 +260,16 @@ export interface GeminiWebStreamDiagnostic {
   bytesReceived?: number
   chunkCount?: number
   historyCheck?: string
+  historyErrorStatus?: number
+  historyErrorCode?: string
   rpcErrorCode?: number
+  requestedModelId?: string
+  requestedModel?: string
+  reportedModel?: string
+  modelCapacity?: string
+  modelNumber?: number
+  frameCount?: number
+  hasNewResponseId?: boolean
   firstDecodedFrameMs?: number
   firstRpcMs?: number
   firstFrameMs?: number
@@ -311,9 +330,28 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
   if (typeof event.cursorCacheHit === 'boolean') entry.cursorCacheHit = event.cursorCacheHit
   const historyCheck = sanitizeReason(event.historyCheck)
   if (historyCheck) entry.historyCheck = historyCheck
+  if (typeof event.historyErrorStatus === 'number' && Number.isFinite(event.historyErrorStatus)) {
+    entry.historyErrorStatus = Math.round(event.historyErrorStatus)
+  }
+  const historyErrorCode = sanitizeReason(event.historyErrorCode)
+  if (historyErrorCode) entry.historyErrorCode = historyErrorCode
   if (typeof event.rpcErrorCode === 'number' && Number.isInteger(event.rpcErrorCode) && event.rpcErrorCode >= -1 && event.rpcErrorCode <= 999) {
     entry.rpcErrorCode = event.rpcErrorCode
   }
+  const requestedModelId = sanitizeModelId(event.requestedModelId)
+  if (requestedModelId) entry.requestedModelId = requestedModelId
+  const requestedModel = sanitizeModelLabel(event.requestedModel)
+  if (requestedModel) entry.requestedModel = requestedModel
+  const reportedModel = sanitizeModelLabel(event.reportedModel)
+  if (reportedModel) entry.reportedModel = reportedModel
+  if (event.modelCapacity && /^(?:null,)?\d{1,3}$/.test(event.modelCapacity)) entry.modelCapacity = event.modelCapacity
+  if (typeof event.modelNumber === 'number' && Number.isInteger(event.modelNumber) && event.modelNumber >= 0 && event.modelNumber <= 99) {
+    entry.modelNumber = event.modelNumber
+  }
+  if (typeof event.frameCount === 'number' && Number.isFinite(event.frameCount) && event.frameCount >= 0) {
+    entry.frameCount = Math.round(event.frameCount)
+  }
+  if (typeof event.hasNewResponseId === 'boolean') entry.hasNewResponseId = event.hasNewResponseId
   if (typeof event.stallChecks === 'number' && Number.isFinite(event.stallChecks) && event.stallChecks > 0) {
     entry.stallChecks = Math.round(event.stallChecks)
   }
@@ -381,7 +419,7 @@ export function logGeminiWebHistoryDiagnostic(event: GeminiWebHistoryDiagnostic)
   if (code) entry.errorCode = code
   const signature = JSON.stringify(entry)
   const now = Date.now()
-  if (event.partialHistory) {
+  if (event.partialHistory || event.errorCode || (typeof event.httpStatus === 'number' && event.httpStatus >= 400)) {
     console.warn('[gemini-web-history]', signature)
   } else {
     console.info('[gemini-web-history]', signature)

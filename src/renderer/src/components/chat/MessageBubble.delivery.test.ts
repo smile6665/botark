@@ -66,8 +66,8 @@ describe('MessageBubble delivery states (#223)', () => {
     }))
   }
 
-  it.each(['sending', 'accepted', 'sent', 'no-reply'] as const)('renders Gemini Web %s without receipts or extra controls', delivery => {
-    const state = { delivery, deliveryUnconfirmed: delivery === 'no-reply', error: '送达未确认，请先检查历史记录后再决定是否重发' }
+  it.each(['sending', 'accepted', 'sent'] as const)('renders Gemini Web %s without receipts or extra controls', delivery => {
+    const state = { delivery, error: '送达未确认，请先检查历史记录后再决定是否重发' }
     expect(geminiBubble(state)).toBe(geminiBubble({}))
     expect(geminiBubble(state, false)).toBe(geminiBubble({}, false))
     expect(geminiBubble(state)).toContain('即时账户那个选项')
@@ -77,8 +77,22 @@ describe('MessageBubble delivery states (#223)', () => {
     const html = geminiBubble({ delivery: 'failed', error: 'Unsupported file type' })
     expect(html).toContain('Unsupported file type')
     expect(html).toContain('Retry')
-    expect(geminiBubble({ delivery: 'failed', deliveryUnconfirmed: true })).not.toContain('Retry')
-    expect(geminiBubble({ delivery: 'no-reply' })).not.toContain('Send again')
+    const unconfirmedFailed = geminiBubble({
+      delivery: 'failed',
+      deliveryUnconfirmed: true,
+      error: '送达未确认，请先检查历史记录后再决定是否重发'
+    })
+    expect(unconfirmedFailed).toContain('送达未确认，请先检查历史记录后再决定是否重发')
+    expect(unconfirmedFailed).toContain('text-status-error-ink')
+    expect(unconfirmedFailed).not.toContain('Retry')
+    const unconfirmedNoReply = geminiBubble({
+      delivery: 'no-reply',
+      deliveryUnconfirmed: true,
+      error: '送达未确认，请先检查历史记录后再决定是否重发'
+    })
+    expect(unconfirmedNoReply).toContain('送达未确认，请先检查历史记录后再决定是否重发')
+    expect(unconfirmedNoReply).toContain('text-status-attention-ink')
+    expect(unconfirmedNoReply).not.toContain('Send again')
   })
 
   it('keeps Send again for non-Gemini-Web bots even if deliveryUnconfirmed is set', () => {

@@ -40,7 +40,11 @@ interface MessageBubbleProps {
   onRetry?: (messageId: string) => void
 }
 
-function DeliveryState({ message, onRetry }: Pick<MessageBubbleProps, 'message' | 'onRetry'>) {
+function DeliveryState({
+  message,
+  onRetry,
+  isGeminiWeb
+}: Pick<MessageBubbleProps, 'message' | 'onRetry'> & { isGeminiWeb?: boolean }) {
   switch (message.delivery) {
     case 'sending':
       return (
@@ -61,7 +65,7 @@ function DeliveryState({ message, onRetry }: Pick<MessageBubbleProps, 'message' 
             <AlertCircle className="mt-0.5 size-3 shrink-0" aria-hidden />
             <span className="min-w-0 break-words [overflow-wrap:anywhere]">{message.error ?? t('Not sent')}</span>
           </span>
-          {onRetry && (
+          {onRetry && !message.deliveryUnconfirmed && (
             <button
               type="button"
               onClick={() => onRetry(message.id)}
@@ -80,7 +84,7 @@ function DeliveryState({ message, onRetry }: Pick<MessageBubbleProps, 'message' 
             <AlertCircle className="mt-0.5 size-3 shrink-0" aria-hidden />
             <span className="min-w-0 break-words [overflow-wrap:anywhere]">{message.error ?? t('Delivered, but no reply')}</span>
           </span>
-          {onRetry && message.error !== SEND_STILL_PENDING_TEXT && (
+          {onRetry && message.error !== SEND_STILL_PENDING_TEXT && !(isGeminiWeb && message.deliveryUnconfirmed) && (
             <button
               type="button"
               onClick={() => onRetry(message.id)}
@@ -953,9 +957,9 @@ export const MessageBubble = memo(function MessageBubble({
   const openWebSessionAt = useBotStore((s) => s.openWebSessionAt)
   const fallbackBot = useBotStore((s) => (bot ? undefined : s.bots.find((b) => b.id === message.botId)))
   const botMeta = bot ?? fallbackBot
-  // Gemini Web often sends a control frame long before the answer. Keep genuine
-  // send errors actionable without showing receipts for each intermediate state.
-  const delivery = botMeta?.platformId === 'gemini-web' && (message.delivery !== 'failed' || message.deliveryUnconfirmed)
+  // Quiet intermediate Gemini Web receipts while keeping failed / no-reply / unconfirmed states visible.
+  const isGeminiWeb = botMeta?.platformId === 'gemini-web'
+  const delivery = isGeminiWeb && message.delivery !== 'failed' && message.delivery !== 'no-reply'
     ? undefined : message.delivery
   const mediaAgentId = message.agentId ?? botMeta?.selectedAgentId
   const mediaSessionId = botMeta?.activeSessionId
@@ -1308,7 +1312,7 @@ export const MessageBubble = memo(function MessageBubble({
                   <span>{desktopCopy("引用", "Quote")}</span>
                 </button>
               )}
-              {delivery && <DeliveryState message={message} onRetry={onRetry} />}
+              {delivery && <DeliveryState message={message} onRetry={onRetry} isGeminiWeb={isGeminiWeb} />}
             </div>
           ) : (
             message.text && (

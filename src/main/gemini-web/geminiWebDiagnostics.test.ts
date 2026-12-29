@@ -195,7 +195,14 @@ describe('geminiWebDiagnostics', () => {
       chunkCount: 4,
       bytesReceived: 700,
       historyCheck: 'NO_NEW_TURN',
+      historyErrorStatus: 500,
+      historyErrorCode: 'HTTP_500',
       rpcErrorCode: 99999,
+      requestedModelId: '56fdd199312815e2',
+      requestedModel: 'Neon 1.0',
+      reportedModel: '3.6 Flash',
+      frameCount: 5,
+      hasNewResponseId: true,
       firstDecodedFrameMs: 180,
       firstRpcMs: 185,
       declaredLen: 180,
@@ -215,7 +222,14 @@ describe('geminiWebDiagnostics', () => {
     expect(output).toContain('"chunkCount":4')
     expect(output).toContain('"bytesReceived":700')
     expect(output).toContain('"historyCheck":"NO_NEW_TURN"')
+    expect(output).toContain('"historyErrorStatus":500')
+    expect(output).toContain('"historyErrorCode":"HTTP_500"')
     expect(output).not.toContain('rpcErrorCode')
+    expect(output).toContain('"requestedModelId":"56fdd199312815e2"')
+    expect(output).toContain('"requestedModel":"Neon 1.0"')
+    expect(output).toContain('"reportedModel":"3.6 Flash"')
+    expect(output).toContain('"frameCount":5')
+    expect(output).toContain('"hasNewResponseId":true')
     expect(output).toContain('"firstDecodedFrameMs":180')
     expect(output).toContain('"firstRpcMs":185')
     expect(output).toContain('"firstFrameMs":410')

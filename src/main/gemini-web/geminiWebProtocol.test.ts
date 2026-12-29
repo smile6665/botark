@@ -233,8 +233,22 @@ describe('batchexecute request encoding', () => {
       conversationId: 'c_abc',
       responseId: 'r_def',
       candidateId: 'rc_ghi',
-      gemId: 'helper'
+      gemId: 'helper',
+      modelNumber: 3
     })
+    expect(inner).toHaveLength(99)
+    expect(inner[49]).toBe(40)
+    expect(inner[79]).toBe(3)
+    expect(inner[80]).toBe(1)
+    const carbonInner = buildStreamGeneratePayload({ text: 'Complex', modelNumber: 8 })
+    expect(carbonInner[49]).toBe(40)
+    expect(carbonInner[68]).toBe(2)
+    expect(carbonInner[83]).toBe(1)
+    expect(carbonInner[91]).toBe(1)
+    expect(carbonInner[96]).toBe(1)
+    expect(carbonInner[98]).toBe(1)
+    const wsNeon = buildStreamGeneratePayload({ text: 'WS', modelNumber: 3, noHangSlot: 0 })
+    expect(wsNeon[49]).toBe(0)
     expect(inner[0]).toEqual(['Follow up', 0, null, null, null, null, 0])
     expect((inner[2] as unknown[]).slice(0, 3)).toEqual(['c_abc', 'r_def', 'rc_ghi'])
     expect(inner[19]).toBe('helper')
@@ -482,7 +496,7 @@ describe('Gemini Web conversation list & history normalization', () => {
       isGeminiWebModelDowngraded,
       GEMINI_WEB_BATCH_EXTENSION_HEADERS
     } = await import('./geminiWebProtocol')
-    const raw = Array.from({ length: 16 }, () => null as unknown)
+    const raw = Array.from({ length: 18 }, () => null as unknown)
     raw[15] = [
       ['56fdd199312815e2', 'Flash', 'Everyday help'],
       ['e6fa609c3fa255c0', 'Pro', 'Complex reasoning'],
@@ -490,15 +504,41 @@ describe('Gemini Web conversation list & history normalization', () => {
     ]
     const models = parseGeminiWebModels(raw)
     expect(models).toEqual([
-      { id: '56fdd199312815e2', label: 'Flash', description: 'Everyday help' },
-      { id: 'e6fa609c3fa255c0', label: 'Pro', description: 'Complex reasoning' }
+      { id: '56fdd199312815e2', label: 'Flash', description: 'Everyday help', capacityTail: 1, modelNumber: 1 },
+      { id: 'e6fa609c3fa255c0', label: 'Pro', description: 'Complex reasoning', capacityTail: 1, modelNumber: 1 }
     ])
     expect(buildGeminiWebModelHeaders()).toEqual(GEMINI_WEB_BATCH_EXTENSION_HEADERS)
     expect(buildGeminiWebModelHeaders(models[0])).toEqual({
-      'x-goog-ext-525001261-jspb': '[1,null,null,null,"56fdd199312815e2",null,null,0,[4,5,6,8],null,null,null,null,null,null]',
+      'x-goog-ext-525001261-jspb': '[1,null,null,null,"56fdd199312815e2",null,null,0,[4,5,6,8],null,null,1,null,null,1]',
       'x-goog-ext-73010989-jspb': '[0]',
       'x-goog-ext-73010990-jspb': '[0,0,0]'
     })
+    // Pro account flags [8] + tuple[17] modelNumber=3 + sessionId append [1, UUID]
+    const proTuple = Array.from({ length: 18 }, () => null as unknown)
+    proTuple[0] = 'e6fa609c3fa255c0'
+    proTuple[1] = 'Neon'
+    proTuple[12] = 'Deep analysis'
+    proTuple[17] = 3
+    const proRaw = Array.from({ length: 18 }, () => null as unknown)
+    proRaw[15] = [proTuple]
+    proRaw[16] = [8]
+    const proModels = parseGeminiWebModels(proRaw)
+    expect(proModels).toEqual([
+      { id: 'e6fa609c3fa255c0', label: 'Neon', description: 'Deep analysis', capacityTail: 2, modelNumber: 3 }
+    ])
+    expect(buildGeminiWebModelHeaders(proModels[0], { sessionId: 'SESSION-UUID' })).toEqual({
+      'x-goog-ext-525001261-jspb': '[1,null,null,null,"e6fa609c3fa255c0",null,null,0,[4,5,6,8],null,null,2,null,null,3,1,"SESSION-UUID"]',
+      'x-goog-ext-73010989-jspb': '[0]',
+      'x-goog-ext-73010990-jspb': '[0,0,0]'
+    })
+    // Capacity field 13 (tier flag 21 -> null,1) must NOT quote "null,1" as a string
+    const f13Raw = Array.from({ length: 18 }, () => null as unknown)
+    f13Raw[15] = [proTuple]
+    f13Raw[16] = [21]
+    const f13Models = parseGeminiWebModels(f13Raw)
+    expect(buildGeminiWebModelHeaders(f13Models[0])['x-goog-ext-525001261-jspb']).toBe(
+      '[1,null,null,null,"e6fa609c3fa255c0",null,null,0,[4,5,6,8],null,null,null,1,null,null,3]'
+    )
     expect(extractReportedGeminiWebModel([[[['x', '56fdd199312815e2', null, null, '3.6 Flash', true]]]])).toBe('3.6 Flash')
     expect(isGeminiWebModelDowngraded('3.6 Flash', '3.6 Flash High')).toBe(false)
     expect(isGeminiWebModelDowngraded('Pro', 'Flash')).toBe(true)

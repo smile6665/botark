@@ -1872,7 +1872,7 @@ describe('Gemini Web attachment uploads', () => {
       ]))
 
     const models = await fetchGeminiWebModels('acct')
-    expect(models).toEqual([{ id: '56fdd199312815e2', label: 'Flash', description: 'Fast everyday replies' }])
+    expect(models).toEqual([{ id: '56fdd199312815e2', label: 'Flash', description: 'Fast everyday replies', capacityTail: 1, modelNumber: 1 }])
 
     // Unavailable modelId must reject instead of silently downgrading
     await expect(sendAndStreamGeminiWebMessage({
@@ -1897,8 +1897,17 @@ describe('Gemini Web attachment uploads', () => {
 
     const streamCall = fetchRpc.mock.calls.find(([url]) => String(url).includes('/StreamGenerate'))!
     const headers = new Headers(streamCall[1].headers)
-    expect(headers.get('x-goog-ext-525001261-jspb')).toContain('"56fdd199312815e2"')
+    const modelHeaderArr = JSON.parse(headers.get('x-goog-ext-525001261-jspb')!)
+    expect(modelHeaderArr[4]).toBe('56fdd199312815e2')
+    expect(modelHeaderArr[11]).toBe(1)
+    expect(modelHeaderArr[14]).toBe(1)
+    expect(modelHeaderArr[15]).toBe(1)
+    expect(modelHeaderArr[16]).toMatch(/^[0-9A-F-]{36}$/)
     expect(headers.get('x-goog-ext-73010990-jspb')).toBe('[0,0,0]')
+    const inner = JSON.parse(JSON.parse(new URLSearchParams(String(streamCall[1].body)).get('f.req')!)[1])
+    expect(inner).toHaveLength(99)
+    expect(inner[79]).toBe(1)
+    expect(inner[80]).toBe(1)
     expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
       done: true,
       requestedModel: 'Flash',
@@ -2892,6 +2901,74 @@ describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regre
     expect(result[0]).toMatchObject({ text: 'actual answer' })
     expect(result[0]).not.toHaveProperty('error')
     expect(fetchRpc.mock.calls.filter(([url]) => url.includes('/StreamGenerate'))).toHaveLength(1)
+  })
+
+  it('keeps an uncommitted new-chat turn alive past 120s when hNvQHb returns RPC_ERROR_SLOT and completes cleanly', async () => {
+    vi.useFakeTimers()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    const sid = 'c_neon_uncommitted'
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(c) { stream = c } })
+    let histCalls = 0
+    fetchRpc.mockImplementation(async (url) => {
+      const target = String(url)
+      if (target.includes('/StreamGenerate')) return new Response(body)
+      if (target.includes('rpcids=hNvQHb')) {
+        histCalls += 1
+        const errFrame = JSON.stringify([['wrb.fr', 'hNvQHb', null, null, null, [3]]])
+        return new Response(`)]}'\n\n${errFrame.length}\n${errFrame}\n`, { status: 200 })
+      }
+      return htmlResponse(APP_HTML)
+    })
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', text: 'slow neon', onEvent: e => events.push(e)
+    })
+    stream.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[[sid, 'r_new', null]], ['']] ])))
+    await vi.advanceTimersByTimeAsync(150_000)
+    expect(events.some(e => e.type === 'accepted' || e.type === 'stream')).toBe(false)
+    // After the first RPC_ERROR_SLOT at 12s, rapid 12s/24s probes back off to >=36s.
+    expect(histCalls).toBeLessThanOrEqual(4)
+    stream.enqueue(new TextEncoder().encode(wrb('hNvQHb', [[[[sid, 'r_new', 'rc_new']], ['neon reply']]])))
+    stream.close()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.filter(e => e.type === 'stream' && e.done)).toMatchObject([{ text: 'neon reply' }])
+    expect(events.filter(e => e.type === 'stream' && e.done)[0]).not.toHaveProperty('error')
+    const infoText = info.mock.calls.map((c) => c.map(String).join(' ')).join('\n')
+    expect(infoText).toContain('"historyCheck":"UNCOMMITTED_NEW_CHAT"')
+    expect(infoText).toContain('"historyErrorCode":"RPC_ERROR_SLOT"')
+    info.mockRestore()
+  })
+
+  it('stops an empty r_* stream at 120s when history probes keep failing and logs history error diagnostics', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const sid = 'c_hist_err_turn'
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(c) { stream = c } })
+    fetchRpc.mockImplementation(async (url) => {
+      const target = String(url)
+      if (target.includes('/StreamGenerate')) return new Response(body)
+      if (target.includes('rpcids=hNvQHb')) return new Response('boom', { status: 500 })
+      return htmlResponse(APP_HTML)
+    })
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', text: 'question', onEvent: e => events.push(e)
+    })
+    stream.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[[sid, 'r_new', null]], ['']]])))
+    await vi.advanceTimersByTimeAsync(120_001)
+    expect(events.some(e => e.type === 'accepted')).toBe(false)
+    expect(events.filter(e => e.type === 'stream' && e.done)).toMatchObject([{ error: { status: 504, code: 'DELIVERY_UNCONFIRMED' } }])
+    const warnText = warn.mock.calls.map((c) => c.map(String).join(' ')).join('\n')
+    expect(warnText).toContain('[gemini-web-history]')
+    expect(warnText).toContain('"httpStatus":500')
+    expect(warnText).toContain('[gemini-web-stream]')
+    expect(warnText).toContain('"historyCheck":"HISTORY_ERROR"')
+    expect(warnText).toContain('"historyErrorStatus":500')
+    expect(warnText).toContain('"hasNewResponseId":true')
+    expect(warnText).toContain('"frameCount":1')
+    warn.mockRestore()
   })
 
   it('stops an identified but empty stream at 240s even when metadata is repeated', async () => {
