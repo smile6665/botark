@@ -1967,6 +1967,39 @@ export const useBotStore = create<BotHubState>()(
       const trimmed = text.trim()
       if (!bot || (!trimmed && !attachments?.length)) return
       const replyTarget = get().replyingTo[botId]
+      const geminiBusy =
+        bot.platformId === 'gemini-web' && (
+          get().accounts[bot.activeAccountId]?.status === 'busy' ||
+          get().activity[bot.activeAccountId]?.busy === true ||
+          adapterRegistry.get('gemini-web')?.getStatus(bot.activeAccountId) === 'busy'
+        )
+      if (geminiBusy) {
+        try {
+          await useOutboxStore.getState().enqueue(
+            {
+              id: createId('out'),
+              target: {
+                kind: 'bot',
+                botId,
+                accountId: bot.activeAccountId,
+                ...(bot.activeSessionId ? { sessionId: bot.activeSessionId } : {}),
+                ...(bot.selectedAgentId ? { agentId: bot.selectedAgentId } : {}),
+                ...(bot.hermesSessionKey ? { hermesSessionKey: bot.hermesSessionKey } : {})
+              },
+              text: trimmed,
+              ...(attachments?.length ? { attachments } : {}),
+              ...(replyTarget ? { replyToId: replyTarget.entryId, replyQuote: replyTarget.quote } : {})
+            },
+            { draftEpoch: get().getConversationEpoch(botId) }
+          )
+          if (replyTarget) get().setReplyTarget(botId, null)
+          return
+        } catch (error) {
+          const messageId = enqueueUserMessage(bot, trimmed, attachments)
+          updateMessage(botId, messageId, { delivery: 'failed', error: errorMessage(error) })
+          return
+        }
+      }
       const messageId = enqueueUserMessage(bot, trimmed, attachments)
       const outcome = await deliver(botId, messageId)
       if (outcome.ok || outcome.accepted || outcome.failureKind !== 'busy-offline') return
@@ -2128,6 +2161,7 @@ export const useBotStore = create<BotHubState>()(
         const key = outboxQueueKey({ kind: 'bot', botId, accountId: message.accountId })
         const item = useOutboxStore.getState().queues[key]?.items.find(i => outboxMessageId(i.id) === messageId)
         if (item) return useOutboxStore.getState().sendNow(item.id)
+        if (bot?.platformId === 'gemini-web') return
       }
       // Retrying would silently drop the files (or send an empty message).
       if (hasLostAttachments(message)) {

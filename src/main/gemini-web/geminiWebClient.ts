@@ -102,6 +102,7 @@ interface ActiveRun {
 
 const RPC_TIMEOUT_MS = 25_000
 const UPLOAD_TIMEOUT_MS = 60_000
+const STREAM_FIRST_OUTPUT_TIMEOUT_MS = 120_000
 const STREAM_IDLE_TIMEOUT_MS = 45_000
 const TURN_TIMEOUT_MS = 300_000
 const BOOTSTRAP_TTL_MS = 5 * 60_000
@@ -430,7 +431,8 @@ export class GeminiWebRpcError extends Error {
     readonly status: number,
     message: string,
     readonly code?: string,
-    readonly redirectKind?: GeminiWebRedirectKind
+    readonly redirectKind?: GeminiWebRedirectKind,
+    readonly deliveryUnconfirmed?: boolean
   ) {
     super(message)
     this.name = 'GeminiWebRpcError'
@@ -1697,7 +1699,9 @@ export async function sendAndStreamGeminiWebMessage(
     throw new GeminiWebRpcError(preflight.failure.status, preflight.failure.message, preflight.failure.code)
   }
   const messageId = params.clientMessageId || randomUUID()
-  cancelGeminiWebRun(accountId)
+  if (activeRuns.has(accountId)) {
+    throw new GeminiWebRpcError(409, 'Gemini 网页版上一轮仍未结束，请等待完成或先停止后再发送。', 'ACCOUNT_BUSY')
+  }
 
   const controller = new AbortController()
   const sessionId = params.sessionId?.trim() ? normalizeGeminiWebConversationId(params.sessionId) : ''
@@ -1763,6 +1767,7 @@ export async function sendAndStreamGeminiWebMessage(
     }
     timings.cursorCacheHit = Boolean(sessionId && cursor)
 
+    let bootstrapEpochAtFetch = getBootstrapEpoch(accountId)
     let bootstrapResult: { bootstrap: GeminiWebBootstrap; authUser: string; cacheHit?: boolean }
     if (sessionId && !cursor) {
       const cursorStart = Date.now()
@@ -1808,7 +1813,6 @@ export async function sendAndStreamGeminiWebMessage(
     }
     controller.signal.throwIfAborted()
     const baseCursorEpoch = sessionId ? (cursorEpochs.get(cursorKey(accountId, sessionId)) ?? 0) : undefined
-    const { bootstrap, authUser } = bootstrapResult
     timings.bootstrapCacheHit = Boolean(bootstrapResult.cacheHit)
 
     const uploadStart = Date.now()
@@ -1840,6 +1844,20 @@ export async function sendAndStreamGeminiWebMessage(
         )
       }
     }
+    if (getBootstrapEpoch(accountId) !== bootstrapEpochAtFetch) {
+      // History or model RPC refreshed auth/bootstrap mid-flight; re-read before POST so
+      // URL (f.sid, bl, authUser) and body (at, language) match while reusing uploadedAttachments.
+      controller.signal.throwIfAborted()
+      bootstrapResult = await fetchGeminiWebBootstrap(accountId, {
+        gemId,
+        prepared,
+        signal: controller.signal
+      })
+      bootstrapEpochAtFetch = getBootstrapEpoch(accountId)
+      timings.bootstrapCacheHit = Boolean(bootstrapResult.cacheHit)
+    }
+    controller.signal.throwIfAborted()
+    const { bootstrap, authUser } = bootstrapResult
     const modelHeaders = buildGeminiWebModelHeaders(selectedModel)
     const url = buildGeminiWebStreamGenerateUrl({
       bootstrap,
@@ -1903,10 +1921,10 @@ export async function sendAndStreamGeminiWebMessage(
       const errObj = userCancelled
         ? new GeminiWebRpcError(499, 'Gemini Web turn cancelled', 'ABORTED')
         : connectTimedOut
-          ? new GeminiWebRpcError(504, 'Gemini Web StreamGenerate timed out', 'CONNECT_TIMEOUT')
+          ? new GeminiWebRpcError(504, '送达未确认，请先检查历史记录后再决定是否重发', 'DELIVERY_UNCONFIRMED', undefined, true)
           : isAbort
-            ? new GeminiWebRpcError(502, 'Gemini Web StreamGenerate connection was aborted', 'TRANSPORT_ABORTED')
-            : new GeminiWebRpcError(502, error instanceof Error ? error.message : String(error), 'NETWORK')
+            ? new GeminiWebRpcError(502, 'Gemini Web StreamGenerate connection was aborted', 'TRANSPORT_ABORTED', undefined, true)
+            : new GeminiWebRpcError(502, error instanceof Error ? error.message : String(error), 'NETWORK', undefined, true)
       logGeminiWebStreamDiagnostic({
         phase: 'connect',
         outcome: userCancelled ? 'error' : 'network',
@@ -2251,9 +2269,37 @@ async function consumeGeminiWebStream(opts: {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let recoveryAttempted = false
   let streamFinished = false
+  let firstOutputReceived = false
+  let firstOutputTimer: ReturnType<typeof setTimeout> | undefined
+  const firstOutputController = new AbortController()
+  let activatePostOutputIdle: (() => void) | undefined
   let stallTimer: ReturnType<typeof setTimeout> | undefined
   let stallCheckPromise: Promise<GeminiWebRecoveryMatch | null> | undefined
   let localTerminated = false
+
+  const clearFirstOutputTimer = () => {
+    if (firstOutputTimer !== undefined) {
+      clearTimeout(firstOutputTimer)
+      firstOutputTimer = undefined
+    }
+  }
+
+  const markFirstOutput = () => {
+    if (firstOutputReceived) return
+    firstOutputReceived = true
+    clearFirstOutputTimer()
+    activatePostOutputIdle?.()
+  }
+
+  // Absolute pre-content deadline: metadata/heartbeat/empty frames never extend this budget.
+  firstOutputTimer = setTimeout(() => {
+    firstOutputTimer = undefined
+    if (!firstOutputReceived && !streamFinished && !localTerminated) {
+      firstOutputController.abort(
+        new DOMException('Gemini Web timed out waiting for first response content', 'TimeoutError')
+      )
+    }
+  }, STREAM_FIRST_OUTPUT_TIMEOUT_MS)
 
   const isMatchedCursorCompatible = (matchedCursor?: GeminiWebTurnCursor): boolean => {
     if (!matchedCursor) return true
@@ -2307,6 +2353,7 @@ async function consumeGeminiWebStream(opts: {
     if (localTerminated) return false
     localTerminated = true
     streamFinished = true
+    clearFirstOutputTimer()
     clearStallCheck()
     clearTimeout(overallTimer)
     const sent = opts.emitTerminal ? opts.emitTerminal(event) : (onEvent(event), true)
@@ -2422,6 +2469,7 @@ async function consumeGeminiWebStream(opts: {
         const hasNewMedia = (mergedMedia?.length ?? 0) > (lastDisplay?.media?.length ?? 0)
         if (!isStrictExtension && !hasNewMedia) return match
 
+        markFirstOutput()
         markAccepted(run.sessionId || '')
         const activeReplyId = ensureReplyId(matchedCursor?.candidateId)
         const nextText = isStrictExtension ? recovered.text : currentText
@@ -2466,21 +2514,34 @@ async function consumeGeminiWebStream(opts: {
   type StreamReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
   const withIdle = async (op: Promise<StreamReadResult>): Promise<StreamReadResult> => {
     const idleController = new AbortController()
-    const idleTimer = setTimeout(() => {
-      idleController.abort(new DOMException('Gemini Web stream idle timed out', 'TimeoutError'))
-    }, STREAM_IDLE_TIMEOUT_MS)
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+    const startIdleTimer = () => {
+      if (idleTimer !== undefined) return
+      idleTimer = setTimeout(() => {
+        idleController.abort(new DOMException('Gemini Web stream idle timed out', 'TimeoutError'))
+      }, STREAM_IDLE_TIMEOUT_MS)
+    }
+    if (firstOutputReceived) {
+      startIdleTimer()
+    } else {
+      activatePostOutputIdle = startIdleTimer
+    }
+    const waitSignal = firstOutputReceived
+      ? AbortSignal.any([overallSignal, idleController.signal])
+      : AbortSignal.any([overallSignal, firstOutputController.signal, idleController.signal])
     try {
-      return await withDeadline(op, AbortSignal.any([overallSignal, idleController.signal]))
+      return await withDeadline(op, waitSignal)
     } catch (error) {
       if (overallController.signal.aborted && !signal.aborted) {
         throw new GeminiWebRpcError(504, 'Gemini Web turn timed out while streaming its response', 'TURN_TIMEOUT')
       }
-      if (idleController.signal.aborted && !signal.aborted) {
+      if ((idleController.signal.aborted || firstOutputController.signal.aborted) && !signal.aborted) {
         throw new GeminiWebRpcError(504, 'Gemini Web timed out while streaming its response', 'STREAM_IDLE_TIMEOUT')
       }
       throw error
     } finally {
-      clearTimeout(idleTimer)
+      if (activatePostOutputIdle === startIdleTimer) activatePostOutputIdle = undefined
+      if (idleTimer !== undefined) clearTimeout(idleTimer)
     }
   }
 
@@ -2702,6 +2763,9 @@ async function consumeGeminiWebStream(opts: {
     }
     for (const event of parsedEvents) {
       overallSignal.throwIfAborted()
+      if (!firstOutputReceived && firstOutputController.signal.aborted) {
+        throw new GeminiWebRpcError(504, 'Gemini Web timed out while streaming its response', 'STREAM_IDLE_TIMEOUT')
+      }
       if (event.kind === 'error') {
         throw toStreamRpcError(event)
       }
@@ -2723,6 +2787,7 @@ async function consumeGeminiWebStream(opts: {
       )
       const hasContent = hasDisplayContent(currentSnap)
       if (hasContent) {
+        markFirstOutput()
         markAccepted(run.sessionId || currentSnap?.conversationId || '')
       } else if (hasNewResponseId) {
         if (!accepted && !turnProcessingEmitted) {
@@ -2794,6 +2859,7 @@ async function consumeGeminiWebStream(opts: {
     streamFinished = true
     streamState.eofReason = 'CLEAN_EOF'
     syncParserDiagnostics(true)
+    clearFirstOutputTimer()
     clearStallCheck()
     const finalSnap = accumulator.snapshot(true)
     const streamHasFinal = hasDisplayContent(finalSnap)
@@ -2878,6 +2944,7 @@ async function consumeGeminiWebStream(opts: {
     streamState.streamErrorKind = classifyGeminiWebStreamError(error)
     streamState.eofReason = streamState.eofReason || (signal.aborted ? 'USER_CANCELLED' : 'ERROR')
     syncParserDiagnostics(true)
+    clearFirstOutputTimer()
     clearStallCheck()
     if (signal.aborted) {
       const saved = getLastDisplay()
@@ -2927,7 +2994,8 @@ async function consumeGeminiWebStream(opts: {
           commitTurnCursorOnce(run.sessionId, lastResponseId || undefined, lastCandidateId || undefined, true)
         }
         const saved = getLastDisplay()
-        const activeReplyId = ensureReplyId()
+        markAccepted(run.sessionId || '')
+        const activeReplyId = ensureReplyId(matchedCursor?.candidateId)
         const currentText = saved?.text ?? ''
         const useRecoveredText = recovered.text.length >= currentText.length && recovered.text.startsWith(currentText)
         finishOnce({
@@ -2982,6 +3050,7 @@ async function consumeGeminiWebStream(opts: {
     throw error
   } finally {
     streamFinished = true
+    clearFirstOutputTimer()
     clearStallCheck()
     clearTimeout(overallTimer)
     transport.abort()

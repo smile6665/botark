@@ -234,7 +234,14 @@ export function registerGeminiWebIpc(): void {
       const status = error instanceof GeminiWebRpcError ? error.status : 500
       const message = error instanceof Error ? error.message : String(error)
       const code = error instanceof GeminiWebRpcError ? error.code : undefined
-      return { ok: false, status, message, ...(code ? { code } : {}) }
+      const deliveryUnconfirmed = error instanceof GeminiWebRpcError && error.deliveryUnconfirmed === true
+      return {
+        ok: false,
+        status,
+        message,
+        ...(code ? { code } : {}),
+        ...(deliveryUnconfirmed ? { deliveryUnconfirmed: true } : {})
+      }
     }
   })
 

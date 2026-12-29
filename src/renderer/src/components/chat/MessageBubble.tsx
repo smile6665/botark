@@ -40,7 +40,7 @@ interface MessageBubbleProps {
   onRetry?: (messageId: string) => void
 }
 
-function DeliveryState({ message, onRetry }: Pick<MessageBubbleProps, 'message' | 'onRetry'>) {
+function DeliveryState({ bot, message, onRetry }: Pick<MessageBubbleProps, 'bot' | 'message' | 'onRetry'>) {
   switch (message.delivery) {
     case 'sending':
       return (
@@ -80,7 +80,7 @@ function DeliveryState({ message, onRetry }: Pick<MessageBubbleProps, 'message' 
             <AlertCircle className="mt-0.5 size-3 shrink-0" aria-hidden />
             <span className="min-w-0 break-words [overflow-wrap:anywhere]">{message.error ?? t('Delivered, but no reply')}</span>
           </span>
-          {onRetry && message.error !== SEND_STILL_PENDING_TEXT && (
+          {onRetry && !(bot?.platformId === 'gemini-web' && message.deliveryUnconfirmed) && message.error !== SEND_STILL_PENDING_TEXT && (
             <button
               type="button"
               onClick={() => onRetry(message.id)}
@@ -1304,7 +1304,7 @@ export const MessageBubble = memo(function MessageBubble({
                   <span>{desktopCopy("引用", "Quote")}</span>
                 </button>
               )}
-              <DeliveryState message={message} onRetry={onRetry} />
+              <DeliveryState bot={bot} message={message} onRetry={onRetry} />
             </div>
           ) : (
             message.text && (

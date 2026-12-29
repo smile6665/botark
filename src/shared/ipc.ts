@@ -2390,7 +2390,7 @@ export interface GeminiWebSendRequest {
 
 export type GeminiWebSendResponse =
   | { ok: true; sessionId: string; messageId: string }
-  | { ok: false; status: number; message: string; code?: string }
+  | { ok: false; status: number; message: string; code?: string; deliveryUnconfirmed?: boolean }
 
 export interface GeminiWebRpcRequest {
   accountId: string

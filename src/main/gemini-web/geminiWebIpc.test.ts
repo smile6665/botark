@@ -86,4 +86,39 @@ describe('Gemini Web sendMessage IPC attachment handling', () => {
       attachments: [{ name: 'doc.pdf', mimeType: 'application/pdf', size: 8, dataBase64: 'AA==' }]
     })).resolves.toEqual({ ok: false, status: 415, message: 'Unsupported file', code: 'UNSUPPORTED_TYPE' })
   })
+
+  it('forwards deliveryUnconfirmed while preserving TRANSPORT_ABORTED/NETWORK codes and omitting it on explicit errors', async () => {
+    sendAndStream.mockRejectedValueOnce(new GeminiWebRpcError(502, 'aborted', 'TRANSPORT_ABORTED', undefined, true))
+    await expect(sendHandler({}, {
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      text: 'Hi'
+    })).resolves.toEqual({
+      ok: false,
+      status: 502,
+      message: 'aborted',
+      code: 'TRANSPORT_ABORTED',
+      deliveryUnconfirmed: true
+    })
+
+    sendAndStream.mockRejectedValueOnce(new GeminiWebRpcError(502, 'net', 'NETWORK', undefined, true))
+    await expect(sendHandler({}, {
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      text: 'Hi'
+    })).resolves.toEqual({
+      ok: false,
+      status: 502,
+      message: 'net',
+      code: 'NETWORK',
+      deliveryUnconfirmed: true
+    })
+
+    sendAndStream.mockRejectedValueOnce(new GeminiWebRpcError(499, 'cancelled', 'ABORTED'))
+    await expect(sendHandler({}, {
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      text: 'Hi'
+    })).resolves.toEqual({ ok: false, status: 499, message: 'cancelled', code: 'ABORTED' })
+  })
 })

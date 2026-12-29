@@ -2355,3 +2355,572 @@ describe('Gemini Web attachment uploads', () => {
     }
   }, 30_000)
 })
+
+describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regressions', () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 10, 20, 30])
+  const pngBase64 = Buffer.from(pngBytes).toString('base64')
+
+  beforeEach(() => {
+    fetchRpc.mockReset()
+    getCookies.mockReset()
+    getCookies.mockResolvedValue([
+      { name: 'SAPISID', value: 'fixture-sapisid' },
+      { name: '__Secure-1PSID', value: 'fixture-1psid' }
+    ])
+    savedAuthUsers.clear()
+    clearGeminiWebAccountState('acct')
+    clearGeminiWebAccountState('acct-b')
+  })
+
+  afterEach(() => {
+    cancelGeminiWebRun('acct')
+    cancelGeminiWebRun('acct-b')
+    vi.useRealTimers()
+  })
+
+  it.each([
+    { label: 'new chat text', existing: false, imageOnly: false },
+    { label: 'existing chat text', existing: true, imageOnly: false },
+    { label: 'new chat image-only', existing: false, imageOnly: true },
+    { label: 'existing chat image-only', existing: true, imageOnly: true }
+  ])('waits past 45s up to 120s for first effective content ($label)', async ({ existing, imageOnly }) => {
+    vi.useFakeTimers()
+    const sid = 'c_slow_first_1'
+    if (existing) {
+      fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+      await fetchGeminiWebBootstrap('acct')
+      fetchRpc.mockResolvedValueOnce(rpcConvResponse([
+        [[sid, 'r_0'], [1700000000, 0], [['Prev Q']], [[['rc_0', ['Prev A']]]]]
+      ]))
+      await fetchGeminiWebConversation('acct', sid)
+      fetchRpc.mockClear()
+    } else {
+      fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    }
+    if (imageOnly) {
+      fetchRpc
+        .mockResolvedValueOnce(new Response(null, {
+          status: 200,
+          headers: {
+            'x-goog-upload-status': 'active',
+            'x-goog-upload-url': 'https://content-push.googleapis.com/upload/?upload_id=slow-img&upload_protocol=resumable'
+          }
+        }))
+        .mockResolvedValueOnce(new Response('/contrib/gemini/slow-img', {
+          status: 200,
+          headers: { 'x-goog-upload-status': 'final' }
+        }))
+    }
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(c) { stream = c } })
+    const push = (chunk: string) => stream.enqueue(new TextEncoder().encode(chunk))
+    fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+      .mockImplementation(async () => rpcConvResponse([
+        [[sid, 'r_0'], [1700000000, 0], [['Prev Q']], [[['rc_0', ['Prev A']]]]]
+      ]))
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      ...(existing ? { sessionId: sid } : {}),
+      clientMessageId: `msg-slow-${existing}-${imageOnly}`,
+      text: imageOnly ? '' : 'Slow question',
+      ...(imageOnly ? { attachments: [{ name: 'img.png', mimeType: 'image/png', size: pngBytes.length, dataBase64: pngBase64 }] } : {}),
+      onEvent: (e) => events.push(e)
+    })
+
+    // First metadata frame arrives immediately; real answer arrives at 45001ms (past old 45s idle cap).
+    push(")]}'\n\n" + wrb('hNvQHb', [[[[sid, 'r_1', null]], ['']]]))
+    await vi.advanceTimersByTimeAsync(45_001)
+    expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+    expect(events.some((e) => e.type === 'accepted')).toBe(false)
+
+    // Real text arrives at 119999ms (just inside 120s first-output budget).
+    await vi.advanceTimersByTimeAsync(119_999 - 45_001)
+    expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+
+    push(wrb('hNvQHb', [[[[sid, 'r_1', 'rc_1']], ['Delayed real answer']]]))
+    stream.close()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.filter((e) => e.type === 'accepted')).toHaveLength(1)
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
+      done: true,
+      text: 'Delayed real answer'
+    })
+  })
+
+  it('bounds infinite heartbeats before first output to 120s and ends as DELIVERY_UNCONFIRMED', async () => {
+    vi.useFakeTimers()
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(c) { stream = c } })
+    const push = (chunk: string) => stream.enqueue(new TextEncoder().encode(chunk))
+    fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-hb-forever',
+      text: 'Never answers',
+      onEvent: (e) => events.push(e)
+    })
+
+    push(")]}'\n\n" + wrb('hNvQHb', []))
+    for (let t = 0; t < 11; t++) {
+      await vi.advanceTimersByTimeAsync(10_000)
+      push(wrb('hNvQHb', []))
+      expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+    }
+    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.some((e) => e.type === 'accepted')).toBe(false)
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
+      done: true,
+      error: { status: 504, code: 'DELIVERY_UNCONFIRMED' }
+    })
+  })
+
+  it('exits permanent post-headers silence at 120s as DELIVERY_UNCONFIRMED', async () => {
+    vi.useFakeTimers()
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    const body = new ReadableStream<Uint8Array>({ start() {} })
+    fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-silent',
+      text: 'Silence',
+      onEvent: (e) => events.push(e)
+    })
+
+    await vi.advanceTimersByTimeAsync(119_999)
+    expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.some((e) => e.type === 'accepted')).toBe(false)
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
+      done: true,
+      error: { status: 504, code: 'DELIVERY_UNCONFIRMED' }
+    })
+  })
+
+  it('accepts media-only response after 45s and enforces 45s post-output idle limit', async () => {
+    vi.useFakeTimers()
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(c) { stream = c } })
+    const push = (chunk: string) => stream.enqueue(new TextEncoder().encode(chunk))
+    fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+      .mockImplementation(async () => rpcConvResponse([null, []]))
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-media-only',
+      text: 'Generate an image',
+      onEvent: (e) => events.push(e)
+    })
+
+    await vi.advanceTimersByTimeAsync(50_000)
+    expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+
+    // Media-only candidate (empty text, valid image attachment).
+    const mediaTuple = [[null, null, null, ['https://lh3.googleusercontent.com/gen.png', null, null, null, null, null, 'gen.png']]]
+    push(")]}'\n\n" + wrb('hNvQHb', [[[['c_media_only_1', 'r_m1', 'rc_m1']], ['', null, null, null, mediaTuple]]]))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.filter((e) => e.type === 'accepted')).toHaveLength(1)
+
+    // Post-output silence for 45000ms (from t=50000ms; clock is at t=50001ms after flush above) triggers idle exit.
+    await vi.advanceTimersByTimeAsync(44_998)
+    expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
+      done: true,
+      error: { status: 502, code: 'STREAM_INTERRUPTED' }
+    })
+  })
+
+  it('switches to 45s post-output idle once in-stream stall recovery returns content at 12s', async () => {
+    vi.useFakeTimers()
+    const sid = 'c_stall_switch_1'
+    const turn = (n: number, q: string, a: string) => [[sid, 'r_' + n], [1700000000 + n, 0], [[q]], [[['rc_' + n, [a]]]]]
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([[turn(0, 'Prev Q', 'Prev A')]]))
+    await fetchGeminiWebConversation('acct', sid)
+    fetchRpc.mockClear()
+
+    const body = new ReadableStream<Uint8Array>({ start() {} })
+    fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+      .mockImplementation(async () => rpcConvResponse([[
+        turn(1, 'Q1', 'Recovered A1'),
+        turn(0, 'Prev Q', 'Prev A')
+      ]]))
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      sessionId: sid,
+      clientMessageId: 'msg-stall-switch',
+      text: 'Q1',
+      onEvent: (e) => events.push(e)
+    })
+
+    // 12s stall check recovers A1 while stream remains silent.
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(events.some((e) => e.type === 'stream' && e.text === 'Recovered A1')).toBe(true)
+    expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+
+    // Post-output 45s idle timer started on the in-flight read -> exits at +45000ms (t=57000ms), not 300s.
+    await vi.advanceTimersByTimeAsync(44_999)
+    expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
+      done: true,
+      text: 'Recovered A1',
+      error: { status: 502, code: 'STREAM_INTERRUPTED' }
+    })
+  })
+
+  it('rejects a second same-account turn with ACCOUNT_BUSY without cancelling the first, allows cross-account concurrency, and allows send after Stop', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    let streamA!: ReadableStreamDefaultController<Uint8Array>
+    const bodyA = new ReadableStream<Uint8Array>({ start(c) { streamA = c } })
+    fetchRpc.mockResolvedValueOnce(new Response(bodyA, { status: 200 }))
+
+    const eventsA: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-a',
+      clientMessageId: 'msg-a1',
+      text: 'First A',
+      onEvent: (e) => eventsA.push(e)
+    })
+
+    // Same account while active -> 409 ACCOUNT_BUSY, first turn stays alive.
+    await expect(sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-a',
+      clientMessageId: 'msg-a2',
+      text: 'Second A',
+      onEvent: () => undefined
+    })).rejects.toMatchObject({ status: 409, code: 'ACCOUNT_BUSY' })
+    expect(eventsA.some((e) => e.type === 'stream' && e.done)).toBe(false)
+
+    // Different account runs concurrently without interference.
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_b1', 'r_b1', 'rc_b1']], ['Reply B']]])
+    ]))
+    const eventsB: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct-b',
+      conversationId: 'bot-b',
+      clientMessageId: 'msg-b1',
+      text: 'First B',
+      onEvent: (e) => eventsB.push(e)
+    })
+    await vi.waitFor(() => expect(eventsB.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    expect(eventsB.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ text: 'Reply B' })
+
+    // First turn A still finishes normally.
+    streamA.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [[[['c_a1', 'r_a1', 'rc_a1']], ['Reply A']]])))
+    streamA.close()
+    await vi.waitFor(() => expect(eventsA.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    expect(eventsA.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ text: 'Reply A' })
+
+    // After Stop, a new turn on account A starts cleanly.
+    const bodyA2 = new ReadableStream<Uint8Array>({ start() {} })
+    fetchRpc.mockResolvedValueOnce(new Response(bodyA2, { status: 200 }))
+    const eventsA2: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-a',
+      clientMessageId: 'msg-a3',
+      text: 'After finish',
+      onEvent: (e) => eventsA2.push(e)
+    })
+    cancelGeminiWebRun('acct')
+    expect(eventsA2.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ done: true, error: { status: 499, code: 'ABORTED' } })
+
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_a4', 'r_a4', 'rc_a4']], ['Reply A4']]])
+    ]))
+    const eventsA4: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-a',
+      clientMessageId: 'msg-a4',
+      text: 'After stop',
+      onEvent: (e) => eventsA4.push(e)
+    })
+    await vi.waitFor(() => expect(eventsA4.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    expect(eventsA4.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ text: 'Reply A4' })
+  })
+
+  it('distinguishes POST-before upload timeout from POST-after StreamGenerate header timeout (DELIVERY_UNCONFIRMED)', async () => {
+    vi.useFakeTimers()
+    // Case 1: upload start times out BEFORE StreamGenerate POST -> retryable upload error (not DELIVERY_UNCONFIRMED).
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockImplementationOnce(() => Promise.reject(Object.assign(new Error('upload timeout'), { name: 'TimeoutError' })))
+    await expect(sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-upload-timeout',
+      text: 'With image',
+      attachments: [{ name: 'img.png', mimeType: 'image/png', size: pngBytes.length, dataBase64: pngBase64 }],
+      onEvent: () => undefined
+    })).rejects.toMatchObject({ status: 504, code: 'NETWORK' })
+
+    // Case 2: StreamGenerate POST initiated, headers time out at 25s -> DELIVERY_UNCONFIRMED.
+    fetchRpc.mockImplementationOnce((_url, opts) => new Promise<Response>((_resolve, reject) => {
+      opts.signal?.addEventListener('abort', () => reject(opts.signal?.reason ?? new DOMException('timeout', 'TimeoutError')), { once: true })
+    }))
+    const sendPromise = sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-post-timeout',
+      text: 'Hello',
+      onEvent: () => undefined
+    })
+    const assertion = expect(sendPromise).rejects.toMatchObject({ status: 504, code: 'DELIVERY_UNCONFIRMED' })
+    await vi.advanceTimersByTimeAsync(25_001)
+    await assertion
+  })
+
+  it('does not match another user turn or previous turn reply during ambiguous history recovery', async () => {
+    vi.useFakeTimers()
+    const sid = 'c_hist_strict_1'
+    const turn = (n: number, q: string, a: string) => [[sid, 'r_' + n], [1700000000 + n, 0], [[q]], [[['rc_' + n, [a]]]]]
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([[turn(0, 'Prev Q', 'Prev A')]]))
+    await fetchGeminiWebConversation('acct', sid)
+    fetchRpc.mockClear()
+
+    // Stream emits no r_ id and times out; history now has TWO new user turns (someone else's + ours).
+    const body = new ReadableStream<Uint8Array>({ start() {} })
+    fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+      .mockImplementation(async () => rpcConvResponse([[
+        turn(2, 'My Q', 'My A'),
+        turn(1, 'Other Q', 'Other A'),
+        turn(0, 'Prev Q', 'Prev A')
+      ]]))
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      sessionId: sid,
+      clientMessageId: 'msg-ambig-hist',
+      text: 'My Q',
+      onEvent: (e) => events.push(e)
+    })
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.some((e) => e.type === 'accepted')).toBe(false)
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
+      done: true,
+      error: { status: 504, code: 'DELIVERY_UNCONFIRMED' }
+    })
+  })
+
+  it.each([
+    { label: 'text', image: false },
+    { label: 'image', image: true }
+  ])('uses refreshed bootstrap (at, f.sid, bl) on StreamGenerate after concurrent history 401 refresh ($label)', async ({ image }) => {
+    const sid = 'c_boot_refresh_1'
+    const oldHtml = `<!doctype html><html><script>window.WIZ_global_data = {"SNlM0e":"old-at-token","FdrFJe":"old-fsid","cfb2h":"old-bl","TuX5cc":"zh-CN","eptZe":"/_/BardChatUi/"};</script></html>`
+    const newHtml = `<!doctype html><html><script>window.WIZ_global_data = {"SNlM0e":"new-at-token","FdrFJe":"new-fsid","cfb2h":"new-bl","TuX5cc":"zh-CN","eptZe":"/_/BardChatUi/"};</script></html>`
+    const turn0 = [[sid, 'r_0'], [1700000000, 0], [['Prev Q']], [[['rc_0', ['Prev A']]]]]
+
+    let historyRpcCalls = 0
+    let appBootCalls = 0
+    fetchRpc.mockImplementation(async (url, opts) => {
+      const target = String(url)
+      if (target.includes('/upload/')) {
+        const headers = new Headers(opts.headers)
+        if (headers.get('x-goog-upload-command') === 'start') {
+          return new Response(null, {
+            status: 200,
+            headers: {
+              'x-goog-upload-status': 'active',
+              'x-goog-upload-url': 'https://content-push.googleapis.com/upload/?upload_id=refresh-once&upload_protocol=resumable'
+            }
+          })
+        }
+        return new Response('/contrib/gemini/refresh-once', {
+          status: 200,
+          headers: { 'x-goog-upload-status': 'final' }
+        })
+      }
+      if (target.includes('/app/')) {
+        return htmlResponse(oldHtml, `${GEMINI_WEB_ORIGIN}/app/${sid.replace(/^c_/, '')}`)
+      }
+      if (target.includes('/app')) {
+        appBootCalls += 1
+        return htmlResponse(appBootCalls === 1 ? oldHtml : newHtml, `${GEMINI_WEB_ORIGIN}/app`)
+      }
+      if (target.includes('rpcids=hNvQHb')) {
+        historyRpcCalls += 1
+        if (historyRpcCalls === 1) {
+          return new Response('unauthorized', { status: 401 })
+        }
+        return rpcConvResponse([[turn0]])
+      }
+      if (target.includes('/StreamGenerate')) {
+        return streamResponse([
+          ")]}'\n\n" + wrb('hNvQHb', [[[[sid, 'r_1', 'rc_1']], ['Refreshed reply']]])
+        ])
+      }
+      return new Response('unexpected', { status: 500 })
+    })
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      sessionId: sid,
+      clientMessageId: `msg-refresh-${image ? 'img' : 'txt'}`,
+      text: image ? 'Describe image' : 'Follow up after 401',
+      ...(image ? { attachments: [{ name: 'shot.png', mimeType: 'image/png', size: pngBytes.length, dataBase64: pngBase64 }] } : {}),
+      onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({ done: true, text: 'Refreshed reply' })
+
+    const streamCalls = fetchRpc.mock.calls.filter(([u]) => String(u).includes('/StreamGenerate'))
+    expect(streamCalls).toHaveLength(1)
+    const [streamUrl, streamReq] = streamCalls[0]!
+    const parsedUrl = new URL(streamUrl)
+    expect(parsedUrl.searchParams.get('f.sid')).toBe('new-fsid')
+    expect(parsedUrl.searchParams.get('bl')).toBe('new-bl')
+    const form = new URLSearchParams(String(streamReq.body))
+    expect(form.get('at')).toBe('new-at-token')
+
+    const uploadCalls = fetchRpc.mock.calls.filter(([u]) => String(u).includes('/upload/'))
+    expect(uploadCalls).toHaveLength(image ? 2 : 0)
+    if (image) {
+      const inner = JSON.parse(JSON.parse(form.get('f.req')!)[1])
+      expect(inner[0][3]).toEqual([[['/contrib/gemini/refresh-once'], 1]])
+    }
+  })
+
+  it('recovers a late slow reply appearing in history after 12s/24s misses without matching the previous reply', async () => {
+    vi.useFakeTimers()
+    const sid = 'c_late_hist_1'
+    const turn = (n: number, q: string, a: string) => [[sid, 'r_' + n], [1700000000 + n, 0], [[q]], [[['rc_' + n, [a]]]]]
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([[turn(0, 'Old Q', 'Old A')]]))
+    await fetchGeminiWebConversation('acct', sid)
+    fetchRpc.mockClear()
+
+    let histCalls = 0
+    const body = new ReadableStream<Uint8Array>({ start() {} })
+    fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
+      .mockImplementation(async () => {
+        histCalls += 1
+        // 12s and 24s stall checks still only have the old turn; reply lands in history afterwards.
+        if (histCalls <= 2) return rpcConvResponse([[turn(0, 'Old Q', 'Old A')]])
+        return rpcConvResponse([[turn(1, 'Slow Q', 'Late A'), turn(0, 'Old Q', 'Old A')]])
+      })
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      sessionId: sid,
+      clientMessageId: 'msg-late-hist',
+      text: 'Slow Q',
+      onEvent: (e) => events.push(e)
+    })
+
+    await vi.advanceTimersByTimeAsync(12_000)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(events.some((e) => e.type === 'accepted')).toBe(false)
+    expect(events.some((e) => e.type === 'stream' && e.text === 'Old A')).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(96_000)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.filter((e) => e.type === 'accepted')).toHaveLength(1)
+    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
+      done: true,
+      replyId: 'geminiweb_rc_1',
+      text: 'Late A',
+      error: { status: 502, code: 'STREAM_INTERRUPTED' }
+    })
+  })
+
+  it('preserves TRANSPORT_ABORTED/NETWORK codes while marking POST-after pre-header failures deliveryUnconfirmed', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockRejectedValueOnce(Object.assign(new Error('socket dropped'), { name: 'AbortError' }))
+    await expect(sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-post-abort',
+      text: 'Hi',
+      onEvent: () => undefined
+    })).rejects.toMatchObject({ status: 502, code: 'TRANSPORT_ABORTED', deliveryUnconfirmed: true })
+
+    fetchRpc.mockRejectedValueOnce(new TypeError('fetch failed'))
+    await expect(sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-post-net',
+      text: 'Hi',
+      onEvent: () => undefined
+    })).rejects.toMatchObject({ status: 502, code: 'NETWORK', deliveryUnconfirmed: true })
+
+    // Explicit HTTP 500 stays retryable (not deliveryUnconfirmed).
+    fetchRpc.mockResolvedValueOnce(new Response('server error', { status: 500 }))
+    let httpErr: unknown
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-post-500',
+      text: 'Hi',
+      onEvent: () => undefined
+    }).catch((err) => { httpErr = err })
+    expect(httpErr).toMatchObject({ status: 500 })
+    expect((httpErr as { deliveryUnconfirmed?: boolean }).deliveryUnconfirmed).toBeUndefined()
+
+    // User Stop (abort) stays ABORTED (not deliveryUnconfirmed).
+    fetchRpc.mockImplementationOnce((_url, opts) => new Promise<Response>((_resolve, reject) => {
+      opts.signal?.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), { once: true })
+    }))
+    const stopPromise = sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-post-stop',
+      text: 'Hi',
+      onEvent: () => undefined
+    })
+    await vi.waitFor(() => expect(fetchRpc).toHaveBeenCalledTimes(5))
+    cancelGeminiWebRun('acct')
+    let stopErr: unknown
+    await stopPromise.catch((err) => { stopErr = err })
+    expect(stopErr).toMatchObject({ status: 499, code: 'ABORTED' })
+    expect((stopErr as { deliveryUnconfirmed?: boolean }).deliveryUnconfirmed).toBeUndefined()
+
+    // Pre-POST upload failure stays retryable (not deliveryUnconfirmed).
+    fetchRpc.mockRejectedValueOnce(Object.assign(new Error('upload reset'), { name: 'TimeoutError' }))
+    let uploadErr: unknown
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-upload-fail',
+      text: 'Img',
+      attachments: [{ name: 'shot.png', mimeType: 'image/png', size: pngBytes.length, dataBase64: pngBase64 }],
+      onEvent: () => undefined
+    }).catch((err) => { uploadErr = err })
+    expect(uploadErr).toMatchObject({ status: 504, code: 'NETWORK' })
+    expect((uploadErr as { deliveryUnconfirmed?: boolean }).deliveryUnconfirmed).toBeUndefined()
+  })
+})

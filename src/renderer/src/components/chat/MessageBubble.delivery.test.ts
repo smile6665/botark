@@ -48,4 +48,58 @@ describe('MessageBubble delivery states (#223)', () => {
     expect(html).toContain('bg-status-error/10')
     expect(html).toContain('Retry')
   })
+
+  it('hides Send again for Gemini Web when a no-reply message has deliveryUnconfirmed=true', () => {
+    const html = renderToStaticMarkup(createElement(MessageBubble, {
+      bot: {
+        id: 'bot_gw', name: 'Gemini Web', emoji: '', description: '', platformId: 'gemini-web',
+        groupId: 'g', accountIds: ['acc_gw'], activeAccountId: 'acc_gw', memory: [], notes: '', createdAt: 1, unread: 0
+      },
+      message: userMessage({
+        botId: 'bot_gw',
+        accountId: 'acc_gw',
+        delivery: 'no-reply',
+        deliveryUnconfirmed: true,
+        error: '送达未确认，请先检查历史记录后再决定是否重发'
+      }),
+      isFirstInRun: true,
+      isLastInRun: true,
+      onRetry: vi.fn()
+    }))
+    expect(html).toContain('送达未确认，请先检查历史记录后再决定是否重发')
+    expect(html).not.toContain('Send again')
+    expect(html).not.toContain('Retry')
+  })
+
+  it('keeps Send again for non-Gemini-Web bots even if deliveryUnconfirmed is set', () => {
+    const html = renderToStaticMarkup(createElement(MessageBubble, {
+      bot: {
+        id: 'bot_muse', name: 'Muse', emoji: '', description: '', platformId: 'meta-muse',
+        groupId: 'g', accountIds: ['acc_muse'], activeAccountId: 'acc_muse', memory: [], notes: '', createdAt: 1, unread: 0
+      },
+      message: userMessage({
+        delivery: 'no-reply',
+        deliveryUnconfirmed: true,
+        error: '已送达，但没有收到回复'
+      }),
+      isFirstInRun: true,
+      isLastInRun: true,
+      onRetry: vi.fn()
+    }))
+    expect(html).toContain('Send again')
+  })
+
+  it('keeps Send again on confirmed delivered no-reply messages without deliveryUnconfirmed', () => {
+    const html = renderToStaticMarkup(createElement(MessageBubble, {
+      message: userMessage({
+        delivery: 'no-reply',
+        error: '已送达，但没有收到回复'
+      }),
+      isFirstInRun: true,
+      isLastInRun: true,
+      onRetry: vi.fn()
+    }))
+    expect(html).toContain('已送达，但没有收到回复')
+    expect(html).toContain('Send again')
+  })
 })

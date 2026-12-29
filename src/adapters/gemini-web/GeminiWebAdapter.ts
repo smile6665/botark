@@ -309,16 +309,19 @@ export class GeminiWebAdapter implements PlatformAdapter {
     return undefined
   }
 
-  private sendError(status: number, message: string, accepted: boolean, code?: string): AdapterError {
-    if (accepted || code === 'DELIVERY_UNCONFIRMED') {
+  private sendError(status: number, message: string, accepted: boolean, code?: string, deliveryUnconfirmed?: boolean): AdapterError {
+    if (accepted || code === 'DELIVERY_UNCONFIRMED' || deliveryUnconfirmed) {
       const msg = code === 'STREAM_INTERRUPTED'
         ? '回复中断，已保留收到的内容'
-        : code === 'DELIVERY_UNCONFIRMED'
+        : (code === 'DELIVERY_UNCONFIRMED' || (!accepted && deliveryUnconfirmed))
           ? '送达未确认，请先检查历史记录后再决定是否重发'
           : message
       const err = new AdapterError('no-reply', msg)
       if (status === 499) err.name = 'AbortError'
       return err
+    }
+    if (code === 'ACCOUNT_BUSY') {
+      return new AdapterError('network', message || 'Gemini 网页版上一轮仍未结束，请等待完成或先停止后再发送。')
     }
     const unsupportedCode = code === 'UNSUPPORTED_TYPE' ||
       code === 'TOO_LARGE' ||
@@ -466,7 +469,9 @@ export class GeminiWebAdapter implements PlatformAdapter {
     }
 
     const { accountId, signal } = message
-    this.rejectPendingTurn(accountId, new AdapterError('network', 'Superseded by new message'))
+    if (this.pendingTurns.has(accountId)) {
+      throw new AdapterError('network', 'Gemini 网页版上一轮仍未结束，请等待完成或先停止后再发送。')
+    }
 
     const id = createId('geminiweb_msg')
     let resolveTurn!: PendingTurn['resolve']
@@ -537,7 +542,7 @@ export class GeminiWebAdapter implements PlatformAdapter {
         }),
         interrupted
       ])
-      if (!response.ok) throw this.sendError(response.status, response.message, turn.acceptedAt !== undefined, response.code)
+      if (!response.ok) throw this.sendError(response.status, response.message, turn.acceptedAt !== undefined, response.code, response.deliveryUnconfirmed)
       if (response.messageId !== id) throw new AdapterError('network', 'Gemini Web acknowledged a different message')
       if (signal?.aborted) {
         const aborted = new AdapterError(turn.acceptedAt !== undefined ? 'no-reply' : 'network', 'Aborted')

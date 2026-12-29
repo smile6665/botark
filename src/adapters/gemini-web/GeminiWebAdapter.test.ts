@@ -544,4 +544,65 @@ describe('GeminiWebAdapter', () => {
     expect(onAccepted).not.toHaveBeenCalled()
     expect(adapter.getStatus('a')).toBe('online')
   })
+
+  it('rejects a second same-account send without cancelling the active turn or dropping its status', async () => {
+    const adapter = new GeminiWebAdapter()
+    const onAccepted1 = vi.fn()
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({ type: 'accepted', accountId: req.accountId, sessionId: 'c_busy_1', messageId: req.clientMessageId! })
+      })
+      return { ok: true as const, sessionId: 'c_busy_1', messageId: req.clientMessageId! }
+    })
+
+    const first = adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'First', onAccepted: onAccepted1 })
+    await vi.waitFor(() => expect(onAccepted1).toHaveBeenCalledOnce())
+    const firstReq = bridge.sendMessage.mock.calls[0]![0] as GeminiWebSendRequest
+
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Second' }))
+      .rejects.toMatchObject({ code: 'network', message: expect.stringContaining('上一轮仍未结束') })
+    expect(bridge.sendMessage).toHaveBeenCalledTimes(1)
+    expect(adapter.getStatus('a')).toBe('busy')
+
+    emitMain({
+      type: 'stream', accountId: 'a', conversationId: 'bot-1', sessionId: 'c_busy_1',
+      messageId: firstReq.clientMessageId!, replyId: 'r_busy_1', text: 'First done', done: true
+    } as GeminiWebMainEvent)
+    await expect(first).resolves.toMatchObject({ sessionId: 'c_busy_1' })
+    expect(adapter.getStatus('a')).toBe('online')
+  })
+
+  it('maps main-process ACCOUNT_BUSY and POST DELIVERY_UNCONFIRMED responses safely without firing onAccepted', async () => {
+    const adapter = new GeminiWebAdapter()
+    bridge.sendMessage.mockResolvedValueOnce({
+      ok: false, status: 409, code: 'ACCOUNT_BUSY', message: 'Gemini 网页版上一轮仍未结束，请等待完成或先停止后再发送。'
+    })
+    const onAccepted1 = vi.fn()
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Queued', onAccepted: onAccepted1 }))
+      .rejects.toMatchObject({ code: 'network', message: expect.stringContaining('上一轮仍未结束') })
+    expect(onAccepted1).not.toHaveBeenCalled()
+
+    bridge.sendMessage.mockResolvedValueOnce({
+      ok: false, status: 504, code: 'DELIVERY_UNCONFIRMED', message: 'post header timeout'
+    })
+    const onAccepted2 = vi.fn()
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Post timeout', onAccepted: onAccepted2 }))
+      .rejects.toMatchObject({ code: 'no-reply', message: '送达未确认，请先检查历史记录后再决定是否重发' })
+    expect(onAccepted2).not.toHaveBeenCalled()
+  })
+
+  it.each(['TRANSPORT_ABORTED', 'NETWORK'] as const)(
+    'maps POST-after %s with deliveryUnconfirmed=true to no-reply without firing onAccepted',
+    async (code) => {
+      const adapter = new GeminiWebAdapter()
+      bridge.sendMessage.mockResolvedValueOnce({
+        ok: false, status: 502, code, deliveryUnconfirmed: true, message: `raw ${code}`
+      })
+      const onAccepted = vi.fn()
+      await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Post fail', onAccepted }))
+        .rejects.toMatchObject({ code: 'no-reply', message: '送达未确认，请先检查历史记录后再决定是否重发' })
+      expect(onAccepted).not.toHaveBeenCalled()
+      expect(adapter.getStatus('a')).toBe('online')
+    }
+  )
 })

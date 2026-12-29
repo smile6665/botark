@@ -604,6 +604,33 @@ describe('Composer interactions', () => {
     expect(onQueue).toHaveBeenCalledTimes(1)
   })
 
+  it('disables direct Send and routes Enter to Queue follow-up when Gemini Web is busy', async () => {
+    const bot = makeBot('gemini-web')
+    const onSend = vi.fn()
+    const onQueue = vi.fn()
+    await act(async () => {
+      root.render(createElement(Composer, {
+        bot,
+        account: { ...makeAccount('gemini-web'), status: 'busy' },
+        typing: true,
+        busy: true,
+        onSend,
+        onQueue,
+        onCancel: vi.fn(),
+        onConnect: vi.fn()
+      }))
+    })
+    const textarea = findByLabel(container, `Message ${bot.name}`)!
+    await typeInto(textarea, 'Wait until current turn finishes')
+
+    expect(findByLabel(container, 'Send message')!.disabled).toBe(true)
+    expect(findByLabel(container, 'Queue follow-up')!.disabled).toBe(false)
+
+    await fire(textarea, 'keydown', { key: 'Enter', keyCode: 13 })
+    expect(onSend).not.toHaveBeenCalled()
+    expect(onQueue).toHaveBeenCalledExactlyOnceWith('Wait until current turn finishes', [])
+  })
+
   it('preserves offline draft and 5 MB PNG when attachments exceed outbox size limits and shows an inline error', async () => {
     const bot = makeBot('meta-muse')
     const onSend = vi.fn()

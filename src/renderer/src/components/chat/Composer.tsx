@@ -259,7 +259,8 @@ export function Composer({ bot, account, typing = false, busy, onSend, onQueue, 
   const expanded = multiline || attachments.length > 0 || Boolean(replyTarget)
   const hasContent = text.trim().length > 0 || attachments.length > 0
   const attachmentsReady = attachments.every((entry) => entry.status === 'ready')
-  const canSend = connected && !queueing && hasContent && attachmentsReady
+  const busyBlocksDirectSend = bot.platformId === 'gemini-web' && isBusy
+  const canSend = connected && !queueing && hasContent && attachmentsReady && !busyBlocksDirectSend
   const canQueue = Boolean(onQueue) && !queueing && hasContent && attachmentsReady
   const queueLimitViolation =
     attachments.length > 0 ? checkOutboxAttachmentLimits(attachments.map((entry) => entry.file)) : null
@@ -365,7 +366,7 @@ export function Composer({ bot, account, typing = false, busy, onSend, onQueue, 
     if (queueingRef.current) return
     const sendable = draft.forSend()
     if (!sendable || (!text.trim() && sendable.length === 0)) return
-    if (!connected) {
+    if (!connected || busyBlocksDirectSend) {
       if (onQueue) void queueFollowUp()
       return
     }
