@@ -53,6 +53,9 @@ interface UpdateCheck {
 let activeCheck: UpdateCheck | undefined
 const SIGNING_ERROR = /ShipIt|code signature|代码不含资源|did not pass validation/i
 
+// Local patched builds must never auto-download installers or overwrite themselves on quit.
+const AUTO_UPDATE_DISABLED = true
+
 /**
  * ShipIt (Squirrel.Mac) requires a valid Developer ID Application signature on macOS.
  * Unsigned/ad-hoc builds fall back to opening the GitHub Release download page;
@@ -61,6 +64,7 @@ const SIGNING_ERROR = /ShipIt|code signature|代码不含资源|did not pass val
  * `.deb` and other non-AppImage installs fall back to the release page.
  */
 async function canAutoInstall(): Promise<boolean> {
+  if (AUTO_UPDATE_DISABLED) return false
   if (!app.isPackaged) return false
   const macCodeSigned = process.platform === 'darwin'
     ? (await inspectMacCodeSignature()).codeSigned
@@ -246,9 +250,9 @@ async function checkViaGitHubApi(attempt: UpdateCheck): Promise<void> {
 }
 
 async function configure(): Promise<void> {
-  const auto = (await canAutoInstall()) && hasAppUpdateConfig()
-  autoUpdater.autoDownload = auto
-  autoUpdater.autoInstallOnAppQuit = auto
+  const auto = !AUTO_UPDATE_DISABLED && (await canAutoInstall()) && hasAppUpdateConfig()
+  autoUpdater.autoDownload = false
+  autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.allowPrerelease = false
   autoUpdater.logger = null
 
@@ -483,6 +487,7 @@ export function startAutoUpdater(): void {
   if (started) return
   started = true
   configured = configure()
+  if (AUTO_UPDATE_DISABLED) return
 
   // Delay first background check so the window can load.
   setTimeout(() => {

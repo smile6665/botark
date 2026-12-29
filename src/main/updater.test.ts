@@ -173,6 +173,47 @@ afterEach(() => {
 })
 
 describe('updater', () => {
+  it('disables autoDownload, autoInstallOnAppQuit, and background update checks', async () => {
+    vi.useFakeTimers()
+    globalThis.fetch = vi.fn(async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
+
+    await loadUpdater()
+    expect(autoUpdaterMock.autoDownload).toBe(false)
+    expect(autoUpdaterMock.autoInstallOnAppQuit).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(8_000)
+    await vi.advanceTimersByTimeAsync(4 * 60 * 60 * 1000)
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+
+    expect(autoUpdaterMock.checkForUpdates).not.toHaveBeenCalled()
+    expect(autoUpdaterMock.downloadUpdate).not.toHaveBeenCalled()
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+  })
+
+  it('keeps manual checks via GitHub fallback and never calls downloadUpdate or quitAndInstall', async () => {
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      tag_name: 'v0.30.0',
+      prerelease: false,
+      draft: false,
+      body: 'Release notes'
+    }), { status: 200 })) as unknown as typeof fetch
+
+    await loadUpdater()
+    await handlers.get(UPDATE_CHANNELS.check)!(mainEvent())
+
+    expect(autoUpdaterMock.checkForUpdates).not.toHaveBeenCalled()
+    expect(sentEvents).toContainEqual(expect.objectContaining({
+      type: 'available',
+      version: '0.30.0',
+      manualInstall: true
+    }))
+
+    await handlers.get(UPDATE_CHANNELS.install)!(mainEvent())
+    expect(autoUpdaterMock.downloadUpdate).not.toHaveBeenCalled()
+    expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled()
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/qybaihe/botark/releases/tag/v0.30.0')
+  })
+
   it('offers the stable release to prerelease installs via the GitHub fallback on Linux deb', async () => {
     state.appImage = undefined
     delete process.env['APPIMAGE']
@@ -194,128 +235,21 @@ describe('updater', () => {
     }))
   })
 
-  it('falls back to manual download instead of staying stuck when AppImage install fails', async () => {
+  it('opens the release page instead of invoking quitAndInstall when install is triggered', async () => {
     await loadUpdater()
     autoUpdaterMock.emit('update-available', { version: '0.23.0', releaseNotes: 'notes' })
     autoUpdaterMock.emit('update-downloaded', { version: '0.23.0', releaseNotes: 'notes' })
     sentEvents.length = 0
 
-    autoUpdaterMock.quitAndInstall.mockImplementationOnce(() => {
-      autoUpdaterMock.emit('error', new Error("EACCES: permission denied, unlink '/opt/BotArk.AppImage'"))
-    })
-    await handlers.get(UPDATE_CHANNELS.install)!(mainEvent())
-
-    expect(sentEvents).toContainEqual(expect.objectContaining({
-      type: 'available',
-      version: '0.23.0',
-      manualInstall: true
-    }))
-
-    // electron-updater latches quitAndInstallCalled after a failed install; the next
-    // click must open the release page rather than invoking a latched no-op again.
-    await handlers.get(UPDATE_CHANNELS.install)!(mainEvent())
-    expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledTimes(1)
-    expect(openExternal).toHaveBeenCalledWith('https://github.com/qybaihe/botark/releases/tag/v0.23.0')
-  })
-
-  it('surfaces background download failures so the banner does not stay stuck on downloading', async () => {
-    vi.useFakeTimers()
-    await loadUpdater()
-    autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
-      autoUpdaterMock.emit('update-available', { version: '0.23.0' })
-      const error = new Error('net::ERR_CONNECTION_RESET')
-      autoUpdaterMock.emit('error', error)
-      return {
-        isUpdateAvailable: true,
-        updateInfo: { version: '0.23.0' },
-        downloadPromise: Promise.reject(error)
-      }
-    })
-    await vi.advanceTimersByTimeAsync(8_000)
-    for (let i = 0; i < 5; i++) await Promise.resolve()
-
-    expect(sentEvents).toContainEqual(expect.objectContaining({
-      type: 'error',
-      message: expect.stringContaining('ERR_CONNECTION_RESET')
-    }))
-
-    // Download did not complete, so Install falls back to the release page rather than quitAndInstall.
     await handlers.get(UPDATE_CHANNELS.install)!(mainEvent())
     expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled()
+    expect(autoUpdaterMock.downloadUpdate).not.toHaveBeenCalled()
     expect(openExternal).toHaveBeenCalledWith('https://github.com/qybaihe/botark/releases/tag/v0.23.0')
-  })
-
-  it.each(['linux', 'darwin'] as const)('keeps an already-downloaded update installable on %s when a later check fails transiently', async (platform) => {
-    state.platform = platform
-    await loadUpdater()
-    autoUpdaterMock.emit('update-available', { version: '0.23.0' })
-    autoUpdaterMock.emit('update-downloaded', { version: '0.23.0' })
-
-    autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
-      const error = new Error('HttpError: 403 rate limit on update manifest')
-      autoUpdaterMock.emit('error', error)
-      throw error
-    })
-    globalThis.fetch = vi.fn(async () => new Response('rate limited', { status: 403 })) as unknown as typeof fetch
-
-    await handlers.get(UPDATE_CHANNELS.check)!(mainEvent())
-    expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'available', manualInstall: true }))
-
-    await handlers.get(UPDATE_CHANNELS.install)!(mainEvent())
-    expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledTimes(1)
-    expect(openExternal).not.toHaveBeenCalled()
-  })
-
-  it('does not downgrade an already-downloaded native update when GitHub fallback reports the same version', async () => {
-    await loadUpdater()
-    autoUpdaterMock.emit('update-available', { version: '0.23.0' })
-    autoUpdaterMock.emit('update-downloaded', { version: '0.23.0' })
-    sentEvents.length = 0
-
-    autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
-      const error = new Error('net::ERR_CONNECTION_TIMED_OUT')
-      autoUpdaterMock.emit('error', error)
-      throw error
-    })
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
-      tag_name: 'v0.23.0',
-      prerelease: false,
-      draft: false
-    }), { status: 200 })) as unknown as typeof fetch
-
-    await handlers.get(UPDATE_CHANNELS.check)!(mainEvent())
-    expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'available', manualInstall: true }))
-    expect(sentEvents.at(-1)).toEqual(expect.objectContaining({ type: 'downloaded', version: '0.23.0' }))
-
-    await handlers.get(UPDATE_CHANNELS.install)!(mainEvent())
-    expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledTimes(1)
-    expect(openExternal).not.toHaveBeenCalled()
-  })
-
-  it('does not pop a spurious error toast when a background manifest check fails and GitHub fallback succeeds', async () => {
-    vi.useFakeTimers()
-    await loadUpdater()
-    autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
-      const error = new Error('HttpError: 403 API rate limit exceeded for latest-linux.yml')
-      autoUpdaterMock.emit('error', error)
-      throw error
-    })
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
-      tag_name: 'v0.22.1',
-      prerelease: false,
-      draft: false
-    }), { status: 200 })) as unknown as typeof fetch
-
-    await vi.advanceTimersByTimeAsync(8_000)
-    for (let i = 0; i < 5; i++) await Promise.resolve()
-
-    expect(globalThis.fetch).toHaveBeenCalledOnce()
-    expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'error' }))
   })
 
   it('opens the dedicated popup once per version per session with sanitized release notes', async () => {
-    const { getUpdateWindow } = await import('./updateWindow')
     await loadUpdater()
+    const { getUpdateWindow } = await import('./updateWindow')
     autoUpdaterMock.emit('update-available', {
       version: '0.23.0',
       releaseNotes: '<h2>New</h2><script>alert(1)</script><ul><li>Popup window</li></ul>'
@@ -327,7 +261,7 @@ describe('updater', () => {
       sender: popup.webContents,
       senderFrame: popup.webContents.mainFrame
     })) as UpdatePromptInfo
-    expect(info).toMatchObject({ appName: 'BotArk', currentVersion: '0.22.1', version: '0.23.0', manualInstall: false })
+    expect(info).toMatchObject({ appName: 'BotArk', currentVersion: '0.22.1', version: '0.23.0', manualInstall: true })
     expect(info.releaseNotes).not.toContain('alert')
     expect(info.releaseNotes).toContain('- Popup window')
 
@@ -340,7 +274,7 @@ describe('updater', () => {
     expect(prefs.snoozedVersion).toBe('0.23.0')
   })
 
-  it('persists "Skip this version", suppresses that version on background checks, but manual checks still show it', async () => {
+  it('persists "Skip this version", suppresses that version on passive events, but manual checks still show it', async () => {
     await loadUpdater()
     autoUpdaterMock.emit('update-available', { version: '0.23.0', releaseNotes: 'notes' })
     const popup = mocks.FakeBrowserWindow.popups[0]!
@@ -353,15 +287,17 @@ describe('updater', () => {
       skippedVersion: '0.23.0'
     })
 
-    // Background check for the skipped version: no popup.
+    // Passive event for the skipped version: no popup.
     autoUpdaterMock.emit('update-available', { version: '0.23.0' })
     expect(mocks.FakeBrowserWindow.popups).toHaveLength(1)
 
-    // Manual check still surfaces the skipped update with a "previously skipped" flag.
-    autoUpdaterMock.checkForUpdates.mockImplementationOnce(async () => {
-      autoUpdaterMock.emit('update-available', { version: '0.23.0', releaseNotes: 'notes' })
-      return { isUpdateAvailable: true, updateInfo: { version: '0.23.0' }, downloadPromise: Promise.resolve([]) }
-    })
+    // Manual check via GitHub fallback still surfaces the skipped update with a "previously skipped" flag.
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      tag_name: 'v0.23.0',
+      prerelease: false,
+      draft: false,
+      body: 'notes'
+    }), { status: 200 })) as unknown as typeof fetch
     await handlers.get(UPDATE_CHANNELS.check)!(mainEvent())
     expect(mocks.FakeBrowserWindow.popups).toHaveLength(2)
     const reopened = mocks.FakeBrowserWindow.popups[1]!
