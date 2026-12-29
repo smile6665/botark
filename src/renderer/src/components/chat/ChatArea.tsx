@@ -1,7 +1,7 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { HarkBrowserCard } from '../hark/HarkBrowserCard'
 import { MuseBrowserCard } from '../muse/MuseBrowserCard'
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { AttachmentMeta, PlatformId } from '@adapters/types'
 import { createId } from '@shared/id'
@@ -21,6 +21,7 @@ const OnboardingStage = lazy(() =>
 )
 import { getBotAccounts } from '@/lib/selectors'
 import { formatMuseNewSessionError, useBotStore } from '@/store/botStore'
+import { visibleGeminiWebMessages } from '@/store/historyNormalizers'
 import { useDsBotSecretsStore } from '@/store/dsBotSecretsStore'
 import { useOutboxStore } from '@/store/outboxStore'
 import type { Bot, BotAccount, ChatMessage } from '@/types'
@@ -132,7 +133,11 @@ export function ChatArea() {
   const chatActionError = useBotStore((s) => s.selectedBotId ? s.chatActionErrors[s.selectedBotId] : undefined)
   const museNewSessionError = useBotStore((s) => s.selectedBotId ? s.museNewSessionErrors[s.selectedBotId] : undefined)
   const accounts = useBotStore(useShallow((s) => bot ? getBotAccounts(bot, s.accounts) : NO_ACCOUNTS))
-  const messages = useBotStore((s) => (s.selectedBotId ? s.messages[s.selectedBotId] : undefined) ?? NO_MESSAGES)
+  const transcript = useBotStore((s) => (s.selectedBotId ? s.messages[s.selectedBotId] : undefined) ?? NO_MESSAGES)
+  const messages = useMemo(
+    () => bot?.platformId === 'gemini-web' ? visibleGeminiWebMessages(transcript) : transcript,
+    [bot?.platformId, transcript]
+  )
   const typing = useBotStore((s) => (s.selectedBotId ? s.typing[s.selectedBotId] === true : false))
   const activity = useBotStore((s) => (bot ? s.activity[bot.activeAccountId] : undefined))
   const sendMessage = useBotStore((s) => s.sendMessage)

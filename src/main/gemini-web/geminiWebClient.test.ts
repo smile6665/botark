@@ -2545,7 +2545,7 @@ describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regre
     })
   })
 
-  it('switches to 45s post-output idle once in-stream stall recovery returns content at 12s', async () => {
+  it.each([false, true])('settles a history-only answer after 45s idle only if it stayed stable (growing: %s)', async growing => {
     vi.useFakeTimers()
     const sid = 'c_stall_switch_1'
     const turn = (n: number, q: string, a: string) => [[sid, 'r_' + n], [1700000000 + n, 0], [[q]], [[['rc_' + n, [a]]]]]
@@ -2556,9 +2556,10 @@ describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regre
     fetchRpc.mockClear()
 
     const body = new ReadableStream<Uint8Array>({ start() {} })
+    let reads = 0
     fetchRpc.mockResolvedValueOnce(new Response(body, { status: 200 }))
       .mockImplementation(async () => rpcConvResponse([[
-        turn(1, 'Q1', 'Recovered A1'),
+        turn(1, 'Q1', ++reads >= 3 && growing ? 'Recovered A1 and more' : 'Recovered A1'),
         turn(0, 'Prev Q', 'Prev A')
       ]]))
 
@@ -2581,11 +2582,14 @@ describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regre
     await vi.advanceTimersByTimeAsync(44_999)
     expect(events.some((e) => e.type === 'stream' && e.done)).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
-    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
-      done: true,
-      text: 'Recovered A1',
-      error: { status: 502, code: 'STREAM_INTERRUPTED' }
-    })
+    const terminal = events.filter(e => e.type === 'stream' && e.done)
+    expect(terminal).toHaveLength(1)
+    if (growing) {
+      expect(terminal[0]).toMatchObject({ text: 'Recovered A1 and more', error: { status: 502, code: 'STREAM_INTERRUPTED' } })
+    } else {
+      expect(terminal[0]).toMatchObject({ text: 'Recovered A1' })
+      expect(terminal[0]).not.toHaveProperty('error')
+    }
   })
 
   it('rejects a second same-account turn with ACCOUNT_BUSY without cancelling the first, allows cross-account concurrency, and allows send after Stop', async () => {
@@ -2848,15 +2852,105 @@ describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regre
     expect(events.some((e) => e.type === 'accepted')).toBe(false)
     expect(events.some((e) => e.type === 'stream' && e.text === 'Old A')).toBe(false)
 
-    await vi.advanceTimersByTimeAsync(96_000)
-    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(24_000)
+    expect(events.filter(e => e.type === 'stream').at(-1)).toMatchObject({ done: false, text: 'Late A' })
+    expect(fetchRpc.mock.calls.filter(([url]) => url.includes('/StreamGenerate'))).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(45_000)
     expect(events.filter((e) => e.type === 'accepted')).toHaveLength(1)
-    expect(events.filter((e) => e.type === 'stream').at(-1)).toMatchObject({
-      done: true,
-      replyId: 'geminiweb_rc_1',
-      text: 'Late A',
-      error: { status: 502, code: 'STREAM_INTERRUPTED' }
+    const terminal = events.filter(e => e.type === 'stream' && e.done)
+    expect(terminal).toMatchObject([{ replyId: 'geminiweb_rc_1', text: 'Late A' }])
+    expect(terminal[0]).not.toHaveProperty('error')
+  })
+
+  it.each(['turn id', 'history prompt'])('waits for a slow identified turn past 120s with one POST (%s)', async evidence => {
+    vi.useFakeTimers()
+    const sid = 'c_slow_turn'
+    const previous = [[sid, 'r_old'], [1700000000, 0], [['previous']], [[['rc_old', ['answer']]]]]
+    const pending = [[sid, 'r_new'], [1700000010, 0], [['long question']], [[]]]
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([[previous]]))
+    await fetchGeminiWebConversation('acct', sid)
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(c) { stream = c } })
+    fetchRpc.mockResolvedValueOnce(new Response(body))
+      .mockImplementation(async () => rpcConvResponse([evidence === 'history prompt' ? [pending, previous] : [previous]]))
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: sid, text: 'long question', onEvent: e => events.push(e)
     })
+    const meta = evidence === 'turn id' ? [[[[sid, 'r_new', null]], ['']]] : []
+    stream.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', meta)))
+    await vi.advanceTimersByTimeAsync(150_000)
+    expect(events.some(e => e.type === 'accepted' || e.type === 'stream')).toBe(false)
+    stream.enqueue(new TextEncoder().encode(wrb('hNvQHb', [[[[sid, 'r_new', 'rc_new']], ['actual answer']]])))
+    stream.close()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(events.filter(e => e.type === 'accepted')).toHaveLength(1)
+    const result = events.filter(e => e.type === 'stream' && e.done)
+    expect(result).toHaveLength(1)
+    expect(result[0]).toMatchObject({ text: 'actual answer' })
+    expect(result[0]).not.toHaveProperty('error')
+    expect(fetchRpc.mock.calls.filter(([url]) => url.includes('/StreamGenerate'))).toHaveLength(1)
+  })
+
+  it('stops an identified but empty stream at 240s even when metadata is repeated', async () => {
+    vi.useFakeTimers()
+    const sid = 'c_empty_turn'
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(c) { stream = c } })
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML)).mockResolvedValueOnce(new Response(body))
+      .mockImplementation(async () => rpcConvResponse([[[[sid, 'r_new'], [1700000010, 0], [['question']], [[]]]]]))
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', text: 'question', onEvent: e => events.push(e)
+    })
+    const meta = wrb('hNvQHb', [[[[sid, 'r_new', null]], ['']]])
+    stream.enqueue(new TextEncoder().encode(")]}'\n\n" + meta))
+    await vi.advanceTimersByTimeAsync(230_000)
+    stream.enqueue(new TextEncoder().encode(meta))
+    await vi.advanceTimersByTimeAsync(10_001)
+    expect(events.some(e => e.type === 'accepted')).toBe(false)
+    expect(events.filter(e => e.type === 'stream' && e.done)).toMatchObject([{ error: { code: 'DELIVERY_UNCONFIRMED' } }])
+    expect(fetchRpc.mock.calls.filter(([url]) => url.includes('/StreamGenerate'))).toHaveLength(1)
+  })
+
+  it('checks history and refreshes the bootstrap before the next send after an ambiguous timeout', async () => {
+    vi.useFakeTimers()
+    const sid = 'c_follow_timeout'
+    const turn = (n: number) => [[sid, 'r_' + n], [1700000000 + n, 0], [['Q' + n]], [[['rc_' + n, ['A' + n]]]]]
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    await fetchGeminiWebBootstrap('acct')
+    fetchRpc.mockResolvedValueOnce(rpcConvResponse([[turn(0)]]))
+    await fetchGeminiWebConversation('acct', sid)
+    const body = new ReadableStream<Uint8Array>({ start(c) {
+      c.enqueue(new TextEncoder().encode(")]}'\n\n" + wrb('hNvQHb', [])))
+    } })
+    fetchRpc.mockClear()
+    fetchRpc.mockResolvedValueOnce(new Response(body)).mockImplementation(async () => rpcConvResponse([[turn(0)]]))
+    const events: GeminiWebTurnEvent[] = []
+    const send = (text: string) => sendAndStreamGeminiWebMessage({
+      accountId: 'acct', conversationId: 'bot-1', sessionId: sid, text, onEvent: e => events.push(e)
+    })
+    await send('Q1')
+    await vi.advanceTimersByTimeAsync(120_001)
+    expect(events.filter(e => e.type === 'stream' && e.done)).toMatchObject([{ error: { code: 'DELIVERY_UNCONFIRMED' } }])
+    expect(fetchRpc.mock.calls.filter(([url]) => url.includes('rpcids=hNvQHb'))).toHaveLength(5)
+    fetchRpc.mockImplementation(async url => {
+      if (url.includes('rpcids=hNvQHb')) return rpcConvResponse([[turn(1), turn(0)]])
+      if (url.includes('/StreamGenerate')) return streamResponse([")]}'\n\n" + wrb('hNvQHb', [[[[sid, 'r_2', 'rc_2']], ['A2']]])])
+      return htmlResponse(APP_HTML.replace('at-fixture-token', 'new-bootstrap'))
+    })
+    await send('Q2')
+    await vi.advanceTimersByTimeAsync(1)
+    const sends = fetchRpc.mock.calls.filter(([url]) => url.includes('/StreamGenerate'))
+    expect(sends).toHaveLength(2)
+    const form = new URLSearchParams(String(sends[1]![1].body))
+    expect(form.get('at')).toBe('new-bootstrap')
+    const payload = JSON.parse(JSON.parse(form.get('f.req')!)[1])
+    expect(payload[0][0]).toBe('Q2')
+    expect(payload[2].slice(0, 3)).toEqual([sid, 'r_1', 'rc_1'])
+    expect(events.filter(e => e.type === 'stream').at(-1)).toMatchObject({ done: true, text: 'A2' })
   })
 
   it('preserves TRANSPORT_ABORTED/NETWORK codes while marking POST-after pre-header failures deliveryUnconfirmed', async () => {

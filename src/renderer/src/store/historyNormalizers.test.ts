@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { orcaHash, orcaHistoryHash } from '@shared/orcaHistory'
 import type { ChatMessage } from '@/types'
-import { mergeHydratedMessages, orcaHistory, reconcileOrcaHistory } from './historyNormalizers'
+import { mergeHydratedMessages, orcaHistory, reconcileOrcaHistory, visibleGeminiWebMessages } from './historyNormalizers'
 
 function referenceMatchesHydratedOrcaMessage(prev: ChatMessage, item: ChatMessage, sessionId?: string): boolean {
   if (prev.role !== item.role || prev.text !== item.text) return false
@@ -261,6 +261,24 @@ describe('Gemini Web refresh and live reply identity', () => {
   it('keeps a local answer while the matching remote question is still pending', () => {
     const result = refresh([q1, a1, q2, { ...a2, createdAt: 64500 }], history.slice(0, 3))
     expect(result.map(m => m.id)).toEqual(['r_1', a1.id, 'r_2', a2.id])
+  })
+
+  it('collapses only an adjacent, answered Gemini Web echo in the view without changing pending state', () => {
+    const pending: ChatMessage = { ...q2, sessionId: 'c_a', delivery: 'no-reply', deliveryUnconfirmed: true }
+    const echo = { ...history[2]!, sessionId: 'c_a' }
+    const answer = { ...a2, sessionId: 'c_a' }
+    const original = [pending, echo, answer]
+    expect(visibleGeminiWebMessages(original)).toEqual([echo, answer])
+    expect(original).toHaveLength(3)
+    expect(pending.deliveryUnconfirmed).toBe(true)
+    for (const list of [
+      [pending, echo], [echo, answer, pending], [pending, pending, echo, answer],
+      [pending, { ...echo, accountId: 'other' }, answer],
+      [pending, echo, { ...answer, sessionId: 'c_b' }],
+      [pending, { ...echo, text: 'different' }, answer],
+      [{ ...pending, replyQuote: 'quote' }, echo, answer],
+      [pending, echo, { ...answer, text: '' }]
+    ]) expect(visibleGeminiWebMessages(list)).toEqual(list)
   })
 
   it('preserves unconfirmed no-reply prompts, avoids text/time swallow, keeps them at tail, and isolates sessions', () => {

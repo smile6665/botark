@@ -135,7 +135,7 @@ function handleEvent(platformId: PlatformId, event: AdapterEvent): void {
       }
       store.setActivity(event.accountId, {
         code: event.activity.code,
-        text: event.activity.text,
+        text: platformId === "gemini-web" && event.activity.code === "waiting-confirmation" ? null : event.activity.text,
         emoji: event.activity.emoji,
         busy: event.activity.busy,
         subagents: event.activity.subagents,

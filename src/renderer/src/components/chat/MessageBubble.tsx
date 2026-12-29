@@ -40,7 +40,7 @@ interface MessageBubbleProps {
   onRetry?: (messageId: string) => void
 }
 
-function DeliveryState({ bot, message, onRetry }: Pick<MessageBubbleProps, 'bot' | 'message' | 'onRetry'>) {
+function DeliveryState({ message, onRetry }: Pick<MessageBubbleProps, 'message' | 'onRetry'>) {
   switch (message.delivery) {
     case 'sending':
       return (
@@ -80,7 +80,7 @@ function DeliveryState({ bot, message, onRetry }: Pick<MessageBubbleProps, 'bot'
             <AlertCircle className="mt-0.5 size-3 shrink-0" aria-hidden />
             <span className="min-w-0 break-words [overflow-wrap:anywhere]">{message.error ?? t('Delivered, but no reply')}</span>
           </span>
-          {onRetry && !(bot?.platformId === 'gemini-web' && message.deliveryUnconfirmed) && message.error !== SEND_STILL_PENDING_TEXT && (
+          {onRetry && message.error !== SEND_STILL_PENDING_TEXT && (
             <button
               type="button"
               onClick={() => onRetry(message.id)}
@@ -953,6 +953,10 @@ export const MessageBubble = memo(function MessageBubble({
   const openWebSessionAt = useBotStore((s) => s.openWebSessionAt)
   const fallbackBot = useBotStore((s) => (bot ? undefined : s.bots.find((b) => b.id === message.botId)))
   const botMeta = bot ?? fallbackBot
+  // Gemini Web often sends a control frame long before the answer. Keep genuine
+  // send errors actionable without showing receipts for each intermediate state.
+  const delivery = botMeta?.platformId === 'gemini-web' && (message.delivery !== 'failed' || message.deliveryUnconfirmed)
+    ? undefined : message.delivery
   const mediaAgentId = message.agentId ?? botMeta?.selectedAgentId
   const mediaSessionId = botMeta?.activeSessionId
   const mediaScope = useMemo(() => ({ agentId: mediaAgentId, sessionId: mediaSessionId }), [mediaAgentId, mediaSessionId])
@@ -1200,8 +1204,8 @@ export const MessageBubble = memo(function MessageBubble({
             className={cn(
               'max-w-[78%] rounded-[18px] px-3.5 py-2 text-[14px] leading-6',
               mine ? 'bg-bubble-user text-canvas whitespace-pre-wrap break-words' : 'bg-bubble text-ink',
-              message.delivery === 'sending' && 'opacity-70',
-              message.delivery === 'failed' && 'bg-status-error/10 text-ink ring-1 ring-status-error/30'
+              delivery === 'sending' && 'opacity-70',
+              delivery === 'failed' && 'bg-status-error/10 text-ink ring-1 ring-status-error/30'
             )}
           >
             {mine ? (
@@ -1268,12 +1272,12 @@ export const MessageBubble = memo(function MessageBubble({
         <OptionChips key={w.widgetId || w.options.join('|')} message={message} widget={w} />
       ))}
 
-      {(isLastInRun || message.delivery === 'failed' || message.delivery === 'no-reply' || Boolean(message.scheduleId) || !mine) && (
+      {(isLastInRun || delivery === 'failed' || delivery === 'no-reply' || Boolean(message.scheduleId) || !mine) && (
         <div
           className={cn(
             'mt-1 flex min-h-5 max-w-full flex-wrap items-center gap-x-2 gap-y-1 px-1.5 text-[11px] leading-4 text-ink-muted transition-opacity duration-150',
             mine && 'max-w-[85%] justify-end',
-            message.delivery === 'failed' || message.delivery === 'sending' || message.delivery === 'accepted' || message.delivery === 'no-reply'
+            delivery === 'failed' || delivery === 'sending' || delivery === 'accepted' || delivery === 'no-reply'
               ? 'opacity-100'
               : 'opacity-0 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100'
           )}
@@ -1304,7 +1308,7 @@ export const MessageBubble = memo(function MessageBubble({
                   <span>{desktopCopy("引用", "Quote")}</span>
                 </button>
               )}
-              <DeliveryState bot={bot} message={message} onRetry={onRetry} />
+              {delivery && <DeliveryState message={message} onRetry={onRetry} />}
             </div>
           ) : (
             message.text && (

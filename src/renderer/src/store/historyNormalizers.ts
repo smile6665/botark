@@ -573,6 +573,28 @@ export function mergeReplyDelta(prev: ChatMessage, delta: ReplyDelta, finalized:
   return { ...prev, text, widgets, tools, media, richWidgets }
 }
 
+/** Display a late answered echo once. Never discard the pending record or infer delivery from text. */
+export function visibleGeminiWebMessages(messages: ChatMessage[]): ChatMessage[] {
+  if (!messages.some(m => m.deliveryUnconfirmed)) return messages
+  const occurrences = new Map<string, number>()
+  for (const m of messages) {
+    if (m.role === 'user') occurrences.set(m.text, (occurrences.get(m.text) ?? 0) + 1)
+  }
+  return messages.filter((m, i) => {
+    if (!m.deliveryUnconfirmed || m.role !== 'user' || m.delivery !== 'no-reply' ||
+        !m.sessionId || !m.text.trim() || occurrences.get(m.text) !== 2 ||
+        m.attachments?.length || m.media?.length || m.replyQuote || m.scheduleId) return true
+    const echo = messages[i + 1]
+    const answer = messages[i + 2]
+    return !(echo?.role === 'user' && echo.delivery === 'sent' && echo.id.startsWith('r_') &&
+      echo.text === m.text && !echo.media?.length && !echo.attachments?.length &&
+      answer?.role === 'bot' && answer.id.startsWith('geminiweb_rc_') && (answer.text.trim() || answer.media?.length) &&
+      echo.accountId === m.accountId && answer.accountId === m.accountId &&
+      echo.sessionId === m.sessionId && answer.sessionId === m.sessionId &&
+      echo.botId === m.botId && answer.botId === m.botId)
+  })
+}
+
 // Live Gemini replies use geminiweb_rc_*. Keep raw RPC cursors unchanged outside the UI.
 function geminiReplyIdentity(m: ChatMessage): ChatMessage {
   return m.role === 'bot' && /^rc_(?!pending$)\S+$/.test(m.id) ? { ...m, id: `geminiweb_${m.id}` } : m

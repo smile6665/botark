@@ -246,6 +246,11 @@ export interface GeminiWebStreamDiagnostic {
   uploadMs?: number
   headersMs?: number
   firstByteMs?: number
+  lastByteMs?: number
+  bytesReceived?: number
+  chunkCount?: number
+  historyCheck?: string
+  rpcErrorCode?: number
   firstDecodedFrameMs?: number
   firstRpcMs?: number
   firstFrameMs?: number
@@ -295,7 +300,7 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
   if (event.redirectKind && REDIRECT_KINDS.has(event.redirectKind)) entry.redirectKind = event.redirectKind
   const timingFields = [
     'prepareMs', 'cursorMs', 'bootstrapMs', 'uploadMs',
-    'headersMs', 'firstByteMs', 'firstDecodedFrameMs', 'firstRpcMs',
+    'headersMs', 'firstByteMs', 'lastByteMs', 'bytesReceived', 'chunkCount', 'firstDecodedFrameMs', 'firstRpcMs',
     'firstFrameMs', 'firstTextMs', 'streamEmitMs', 'totalMs'
   ] as const
   for (const field of timingFields) {
@@ -304,6 +309,11 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
   }
   if (typeof event.bootstrapCacheHit === 'boolean') entry.bootstrapCacheHit = event.bootstrapCacheHit
   if (typeof event.cursorCacheHit === 'boolean') entry.cursorCacheHit = event.cursorCacheHit
+  const historyCheck = sanitizeReason(event.historyCheck)
+  if (historyCheck) entry.historyCheck = historyCheck
+  if (typeof event.rpcErrorCode === 'number' && Number.isInteger(event.rpcErrorCode) && event.rpcErrorCode >= -1 && event.rpcErrorCode <= 999) {
+    entry.rpcErrorCode = event.rpcErrorCode
+  }
   if (typeof event.stallChecks === 'number' && Number.isFinite(event.stallChecks) && event.stallChecks > 0) {
     entry.stallChecks = Math.round(event.stallChecks)
   }

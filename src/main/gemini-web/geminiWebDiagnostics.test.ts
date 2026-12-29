@@ -191,6 +191,11 @@ describe('geminiWebDiagnostics', () => {
       stallChecks: 1,
       frameLengthUnit: 'utf8-bytes',
       firstByteMs: 120,
+      lastByteMs: 1230,
+      chunkCount: 4,
+      bytesReceived: 700,
+      historyCheck: 'NO_NEW_TURN',
+      rpcErrorCode: 99999,
       firstDecodedFrameMs: 180,
       firstRpcMs: 185,
       declaredLen: 180,
@@ -206,6 +211,11 @@ describe('geminiWebDiagnostics', () => {
     expect(output).toContain('"prepareMs":12')
     expect(output).toContain('"headersMs":320')
     expect(output).toContain('"firstByteMs":120')
+    expect(output).toContain('"lastByteMs":1230')
+    expect(output).toContain('"chunkCount":4')
+    expect(output).toContain('"bytesReceived":700')
+    expect(output).toContain('"historyCheck":"NO_NEW_TURN"')
+    expect(output).not.toContain('rpcErrorCode')
     expect(output).toContain('"firstDecodedFrameMs":180')
     expect(output).toContain('"firstRpcMs":185')
     expect(output).toContain('"firstFrameMs":410')
