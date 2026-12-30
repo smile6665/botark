@@ -653,6 +653,11 @@ function dedupeHydratedTurnMedia(
   return messages.map((m, i) => (patches!.has(i) ? { ...m, media: patches!.get(i) } : m))
 }
 
+/** Client-generated optimistic user message IDs before cloud history echoes their server ID. */
+function isLocalOptimisticUserId(id: string): boolean {
+  return id.startsWith('msg_') || id.startsWith('opt_') || id.startsWith('outbox_')
+}
+
 /** Merge history while preserving turns that arrived or changed after the request began. */
 export function mergeHydratedMessages(
   existing: ChatMessage[],
@@ -728,13 +733,27 @@ export function mergeHydratedMessages(
   // with its server echo by the confirmed answer, even for repeated prompts.
   if (options?.geminiWeb) {
     for (const [answer, prompt] of precedingLocalUser) {
-      if (!prompt || !answer.id.startsWith('geminiweb_rc_') || !prompt.id.startsWith('msg_') ||
+      if (!prompt || !answer.id.startsWith('geminiweb_rc_') || !isLocalOptimisticUserId(prompt.id) ||
           prompt.deliveryUnconfirmed || prompt.delivery === 'failed' || hydratedById.has(prompt.id) || historyIdByLocal.has(prompt)) continue
       const remote = precedingRemoteUser.get(answer.id)
       if (!remote || existingById.has(remote.id) || localByHistoryId.has(remote.id) ||
           remote.text.trim() !== prompt.text.trim()) continue
       localByHistoryId.set(remote.id, prompt)
       historyIdByLocal.set(prompt, remote.id)
+    }
+    // Self-heal already-persisted [localPrompt(sent), remoteEcho(answered)] duplicates
+    // left behind before outbox_* IDs were recognized during history merges.
+    for (let i = 0; i < normalizedExisting.length - 1; i++) {
+      const prompt = normalizedExisting[i]!
+      const next = normalizedExisting[i + 1]!
+      if (prompt.role !== 'user' || !isLocalOptimisticUserId(prompt.id) ||
+          prompt.deliveryUnconfirmed || prompt.delivery !== 'sent' || prompt.replyQuote ||
+          hydratedById.has(prompt.id) || historyIdByLocal.has(prompt)) continue
+      if (next.role !== 'user' || !hydratedById.has(next.id) ||
+          !remoteTurnsWithBot.has(next.id) || localByHistoryId.has(next.id) ||
+          !prompt.text.trim() || next.text.trim() !== prompt.text.trim()) continue
+      localByHistoryId.set(next.id, prompt)
+      historyIdByLocal.set(prompt, next.id)
     }
   }
   for (const localMsg of normalizedExisting) {
@@ -744,7 +763,7 @@ export function mergeHydratedMessages(
     const geminiUnconfirmed = Boolean(options?.geminiWeb && localMsg.role === 'user' && localMsg.delivery === 'no-reply')
     if (!geminiCandidate && !geminiUnconfirmed &&
       localMsg.text && localMsg.delivery !== 'failed' &&
-      (live || (localMsg.role === 'user' && (localMsg.id.startsWith('msg_') || localMsg.id.startsWith('opt_'))))
+      (live || (localMsg.role === 'user' && isLocalOptimisticUserId(localMsg.id)))
     ) {
       const candidates = findFallbackRows(localMsg)
       const match = candidates?.find((remote) => !localByHistoryId.has(remote.id) &&

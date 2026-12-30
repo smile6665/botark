@@ -322,4 +322,32 @@ describe('Gemini Web refresh and live reply identity', () => {
     )
     expect(isolated.some((m) => m.id === 'msg_u2')).toBe(false)
   })
+
+  it('deduplicates queued outbox_* user prompts against server echoes across both Gemini Web and fallback matching', () => {
+    const queuedPrompt = msg('outbox_out_2', '测试一下', 35000, 'user')
+    const lateRows = [
+      history[0]!,
+      history[1]!,
+      { ...history[2]!, text: '测试一下', createdAt: 300000 },
+      history[3]!
+    ]
+    // Gemini Web answer-anchored match (even with synthetic timestamp >120s later)
+    expect(refresh([q1, a1, queuedPrompt, a2], lateRows).map((m) => m.id))
+      .toEqual(['r_1', a1.id, 'r_2', a2.id])
+
+    // Self-heal an already-duplicated [outbox_*, r_*, geminiweb_rc_*] view on next refresh
+    expect(refresh([q1, a1, queuedPrompt, lateRows[2]!, a2], lateRows).map((m) => m.id))
+      .toEqual(['r_1', a1.id, 'r_2', a2.id])
+
+    // Unconfirmed outbox_* prompt must still be preserved at tail without swallowing
+    const unconfirmedOutbox: ChatMessage = { ...queuedPrompt, delivery: 'no-reply', deliveryUnconfirmed: true }
+    const sameTextRow = { ...history[2]!, text: '测试一下', createdAt: 36000 }
+    expect(refresh([unconfirmedOutbox, sameTextRow, a2], [sameTextRow, history[3]!]).map((m) => m.id))
+      .toEqual(['r_2', a2.id, 'outbox_out_2'])
+
+    // Non-Gemini platforms (timestamp fallback matching)
+    const fallbackRemote = msg('remote_q1', '测试一下', 36000, 'user')
+    expect(mergeHydratedMessages([queuedPrompt], [fallbackRemote]).map((m) => m.id))
+      .toEqual(['remote_q1'])
+  })
 })
