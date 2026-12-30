@@ -162,6 +162,42 @@ describe('Muse session lifecycle', () => {
     expect(onEvent).not.toHaveBeenCalled()
   })
 
+  it.each(['pin', 'unpin'] as const)('sends the Muse session.%s body and leaves the follow-up read to the caller', async (op) => {
+    const rpc = vi.spyOn(manager, 'rpc').mockResolvedValue({ success: true })
+    await manager.mutateSession('account', { op, sessionId: 'older' })
+    expect(rpc.mock.calls).toEqual([
+      ['account', `session.${op}`, { method: `/api/session/${op}`, session_id: 'older' }]
+    ])
+  })
+
+  it('reports a rejected pin instead of refreshing an unchanged list as a success', async () => {
+    const rpc = vi.spyOn(manager, 'rpc').mockResolvedValue({
+      success: false, error: { message: 'Fixture rejected session mutation' }
+    })
+    await expect(manager.mutateSession('account', { op: 'pin', sessionId: 'older' }))
+      .rejects.toThrow('Fixture rejected session mutation')
+    expect(rpc).toHaveBeenCalledOnce()
+  })
+
+  it('does not publish an older list over a refreshed pin or suppress another account', async () => {
+    const pending = deferred<unknown>()
+    const sessions = (pinned: boolean) => ({ sessions: [
+      { session_id: 'newer', updated_at: 200 },
+      { session_id: 'older', updated_at: 100, pinned }
+    ] })
+    vi.spyOn(manager, 'rpc').mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(sessions(true)).mockResolvedValueOnce(sessions(false))
+    const updates: string[] = []
+    manager.onEvent((event) => {
+      if (event.type === 'sessions') updates.push(`${event.accountId}:${event.sessions[0]?.id}`)
+    })
+    const stale = manager.listSessions('a')
+    await Promise.all([manager.listSessions('a'), manager.listSessions('b')])
+    pending.resolve(sessions(false))
+    await stale
+    expect(updates).toEqual(['a:older', 'b:newer'])
+  })
+
   it('keeps a newly allocated session separate from the selected direct session and rejects explicit DOM sends', async () => {
     vi.stubEnv('BOTHUB_MUSE_TRANSPORT', 'hook')
     mocks.getCookies.mockResolvedValue([hatch('signed-in')])

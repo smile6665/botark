@@ -455,6 +455,30 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     expect(container.textContent).not.toContain('Skill acc_a')
   })
 
+  it('SessionsSection refreshes once per pin or unpin and shows the returned order', async () => {
+    const newer = { id: 'newer', title: 'Newer', updatedAtMs: 2000, archived: false, pinned: false }
+    const older = { ...newer, id: 'older', title: 'Older', updatedAtMs: 1000 }
+    const listSessions = vi.fn().mockResolvedValue([newer, older])
+      .mockResolvedValueOnce([newer, older])
+      .mockResolvedValueOnce([{ ...older, pinned: true }, newer])
+    const mutateSession = vi.fn().mockResolvedValue({ success: true })
+    Object.assign(window, { electron: { muse: { listSessions, mutateSession } } })
+    await act(async () => {
+      root.render(createElement(SessionsSection, { accountId: 'acc_a' }))
+    })
+
+    const rows = () => allNodes(container).filter((node) => node.nodeName === 'LI')
+    await clickNode(findButton(rows()[1]!, 'Pin')!)
+    expect(mutateSession).toHaveBeenLastCalledWith('acc_a', { op: 'pin', sessionId: 'older' })
+    expect(listSessions).toHaveBeenCalledTimes(2)
+    expect(rows()[0]?.textContent).toContain('Older')
+    await clickNode(findButton(rows()[0]!, 'Unpin')!)
+    expect(mutateSession).toHaveBeenLastCalledWith('acc_a', { op: 'unpin', sessionId: 'older' })
+    expect(listSessions).toHaveBeenCalledTimes(3)
+    expect(rows()[0]?.textContent).toContain('Newer')
+    expect(findButton(rows()[1]!, 'Pin')).toBeDefined()
+  })
+
   it('SessionsSection dedups status flips and clears chat search hits when switching accounts', async () => {
     const listSessions = vi.fn(async (accountId: string) => [
       { id: `s_${accountId}`, title: `Session ${accountId}`, updatedAtMs: 1000, archived: false, pinned: false }

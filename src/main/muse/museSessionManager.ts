@@ -59,7 +59,8 @@ import {
 } from '../muse-native/artifacts'
 import { applyProxyToPartition, releaseProxyPoolAccount } from './accountProxy'
 import { abortable } from '../muse-native/lifecycle'
-import type { SubscriptionHandle } from '../muse-native/gateway'
+import { museErrorDetail, type SubscriptionHandle } from '../muse-native/gateway'
+import { MUSE_METHODS } from '../muse-native/methods'
 import { historyAssistantsAfterTurn } from '../muse-native/chat'
 import { applyMuseTextReplace, assistantMessageId, assistantTextFromPayload, chatParentMessageId, mergeMonotonic } from '../muse-native/chatExtractors'
 import {
@@ -188,6 +189,7 @@ interface AccountGeneration {
   openingLogin?: Promise<MuseSessionStatus>
   rebinding?: Promise<void>
   latestTurn?: ChatTurn
+  latestSessionList?: symbol
 }
 
 interface ChatTurn {
@@ -2017,10 +2019,14 @@ export class MuseSessionManager {
   }
 
   async listSessions(accountId: string): Promise<MuseChatSessionView[]> {
-    const { signal } = this.generationFor(accountId).controller
+    const generation = this.generationFor(accountId)
+    const request = Symbol()
+    generation.latestSessionList = request
     const raw = await this.rpc(accountId, 'sessions.list', {})
-    signal.throwIfAborted()
+    generation.controller.signal.throwIfAborted()
     const list = sessionsFromListResult(raw)
+    // The caller versions its reads, but a sessions event reaches every subscriber.
+    if (generation.latestSessionList !== request) return list
     const session = this.sessions.get(accountId)
     if (session) session.chatSessions = list
     this.emit({ type: 'sessions', accountId, sessions: list })
@@ -2028,22 +2034,29 @@ export class MuseSessionManager {
   }
 
   async mutateSession(accountId: string, mutation: MuseSessionMutation): Promise<unknown> {
-    const params = sessionIdParams(mutation.sessionId)
     let method = ''
     if (mutation.op === 'archive') method = 'session.archive'
     else if (mutation.op === 'unarchive') method = 'session.unarchive'
     else if (mutation.op === 'pin') method = 'session.pin'
     else if (mutation.op === 'unpin') method = 'session.unpin'
     else if (mutation.op === 'delete') method = 'session.delete'
-    else if (mutation.op === 'rename') {
-      method = 'session.rename'
+    else if (mutation.op === 'rename') method = 'session.rename'
+    else throw new TypeError('Unknown session mutation')
+
+    const params = mutation.op === 'pin' || mutation.op === 'unpin'
+      ? { method: MUSE_METHODS[method].path, session_id: mutation.sessionId }
+      : sessionIdParams(mutation.sessionId)
+    if (mutation.op === 'rename') {
       params['title'] = mutation.title
       params['name'] = mutation.title
-    } else {
-      throw new TypeError('Unknown session mutation')
     }
     const raw = await this.rpc(accountId, method, params)
-    void this.listSessions(accountId).catch(() => undefined)
+    const result = unwrapMuseResult(raw)
+    if (result && typeof result === 'object' &&
+      (('success' in result && result.success === false) || ('error' in result && result.error))) {
+      throw new Error(`Muse ${method}: ${museErrorDetail(result)}`)
+    }
+    // SessionsSection awaits one refresh after a successful mutation.
     return raw
   }
 
