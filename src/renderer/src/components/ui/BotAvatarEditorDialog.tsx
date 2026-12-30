@@ -1,6 +1,8 @@
 import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Sparkles } from 'lucide-react'
+import { MusePortrait } from './MusePortrait'
+import { rememberMotion, useMuseMotion } from '@/store/museMotion'
 import { Dialog } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/Button'
 import {
@@ -38,6 +40,8 @@ export function BotAvatarEditorDialog({ bot, open, onOpenChange }: BotAvatarEdit
   const setBotCharacter = useBotStore((s) => s.setBotCharacter)
   const renameBot = useBotStore((s) => s.renameBot)
   const [tab, setTab] = useState<'bot' | 'upload'>(bot.avatar ? 'upload' : 'bot')
+  const entry = useMuseMotion(s => s.entries.get(bot.id))
+  const motion = entry && entry.poster === bot.avatar && entry.accountId === bot.activeAccountId ? entry.clips : undefined
   const [poke, setPoke] = useState(0)
   const [syncingMuse, setSyncingMuse] = useState(false)
   const [museSyncHint, setMuseSyncHint] = useState<string>()
@@ -93,7 +97,8 @@ export function BotAvatarEditorDialog({ bot, open, onOpenChange }: BotAvatarEdit
       const identity = await muse.syncIdentity(bot.activeAccountId)
       if (selectionId.current !== selection) return
       if (identity.avatarDataUrl) {
-        setBotAvatar(bot.id, identity.avatarDataUrl)
+        rememberMotion(bot.id, bot.activeAccountId, identity)
+        setBotAvatar(bot.id, identity.avatarDataUrl, 'muse')
         setTab('upload')
       }
       if (identity.displayName && /^(?:Meta Muse|Muse)(?:\s+\d+)?$/i.test(bot.name.trim())) {
@@ -101,10 +106,20 @@ export function BotAvatarEditorDialog({ bot, open, onOpenChange }: BotAvatarEdit
       }
       if (identity.avatarDataUrl) {
         setMuseSyncHint(desktopCopy("已导入 Muse 虚拟形象{0}", "Imported Muse avatar{0}", [(identity.displayName ? `（${identity.displayName}）` : '')]))
+      } else if (identity.avatarIssue) {
+        const hints = {
+          denied: desktopCopy("Muse 拒绝读取形象，请检查 Gadget 身份读取权限", "Muse denied avatar access. Check Gadget identity permissions."),
+          identity: desktopCopy("读取 Muse Gadget 身份失败", "Could not read the Muse Gadget identity."),
+          download: desktopCopy("已找到 Muse 形象，但图片下载失败", "Found the Muse avatar but could not download it."),
+          size: desktopCopy("Muse 形象超过 512 KiB，未能获取小图", "The Muse avatar exceeds 512 KiB and no smaller image was available."),
+          format: desktopCopy("Muse 返回的图片为空或格式不支持", "The Muse image was empty or unsupported."),
+          url: desktopCopy("无法识别 Muse 形象图片地址", "Unrecognized Muse avatar URL.")
+        }
+        setMuseSyncHint(hints[identity.avatarIssue])
       } else if (identity.displayName) {
-        setMuseSyncHint(desktopCopy("已同步 Muse 角色名「{0}」（当前账号未设置自定义头像图片）", "Synced the Muse name “{0}”. This account has no custom avatar.", [(identity.displayName)]))
+        setMuseSyncHint(desktopCopy("已同步 Muse 角色名「{0}」，但 Muse 未返回可导入的形象图片", "Synced the Muse name “{0}”, but Muse did not return an importable avatar image.", [(identity.displayName)]))
       } else {
-        setMuseSyncHint(desktopCopy("当前 Muse 账号暂未配置自定义虚拟形象图片", "This Muse account has no custom avatar yet."))
+        setMuseSyncHint(desktopCopy("Muse 暂未返回可导入的形象图片", "Muse did not return an importable avatar image."))
       }
     } catch {
       if (selectionId.current === selection) setMuseSyncHint(desktopCopy("无法读取 Muse 虚拟形象，请确认账号在线后重试", "Couldn’t load the Muse avatar. Make sure the account is online and try again."))
@@ -247,10 +262,24 @@ export function BotAvatarEditorDialog({ bot, open, onOpenChange }: BotAvatarEdit
       ) : (
         <div className="flex flex-col items-center gap-3 py-4">
           {bot.avatar ? (
-            <img src={bot.avatar} alt="" className="size-24 rounded-full object-cover ring-1 ring-line" />
+            <MusePortrait id={bot.id} poster={bot.avatar} className="size-24 rounded-full object-cover ring-1 ring-line" />
           ) : (
             <div className="flex size-24 items-center justify-center rounded-full bg-hover">
               <GrokBotMark seed={bot.id} shape={currentShape} color={currentColor} sizePx={64} />
+            </div>
+          )}
+          {bot.avatar && (bot.avatarMode === 'muse' || bot.avatarMode === 'still') && (
+            <div className="flex items-center gap-2 text-xs">
+              <span>{motion?.idle
+                ? motion.working ? desktopCopy('待机和工作动画', 'Idle and working clips') : desktopCopy('待机动画', 'Idle clip')
+                : motion?.working ? desktopCopy('仅工作时播放', 'Working clip only') : desktopCopy('暂无可用动画，显示静态头像', 'No clip available. Showing photo.')}</span>
+              {(motion || bot.avatarMode === 'still') && (
+                <Button variant="secondary" size="sm" onClick={() =>
+                  setBotAvatar(bot.id, bot.avatar, bot.avatarMode === 'muse' ? 'still' : 'muse')
+                }>
+                  {bot.avatarMode === 'muse' ? desktopCopy('暂停动画', 'Pause animation') : desktopCopy('播放动画', 'Play animation')}
+                </Button>
+              )}
             </div>
           )}
           <input

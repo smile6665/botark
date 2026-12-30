@@ -1,5 +1,6 @@
 import type { MuseIdentityView } from '@shared/ipc'
 import { inferMediaMime } from '../mediaMime'
+import { fetchAvatarMotion } from './avatarMotion'
 import type { FetchFn } from './controlPlane'
 import { fetchFsRawPreview } from './fs'
 import type { MuseNativeGateway } from './gateway'
@@ -125,6 +126,32 @@ export function extractMuseIdentityFields(payloads: unknown[]): {
   return { displayName, emoji, museId, avatarSha256, photoSha256, avatarRef, avatarColor }
 }
 
+function gadgetAvatarRequest(raw: string, appearance: 'light' | 'dark'): Record<string, string> | undefined {
+  try {
+    const url = new URL(raw, 'https://muse.ai')
+    if (url.origin !== 'https://muse.ai' || url.pathname !== '/api/gadget/identity/avatar') return undefined
+    const variant = url.searchParams.get('variant')
+    if (variant && !/^[a-z0-9_-]{1,32}$/i.test(variant)) return undefined
+    const size = url.searchParams.get('size')
+    if (size && !/^\d{1,4}$/.test(size)) return undefined
+    const format = url.searchParams.get('format')
+    if (format && !/^(?:webp|jpeg|png)$/i.test(format)) return undefined
+    return { variant: variant || 'base', appearance, size: size || '', format: format || '' }
+  } catch {
+    return undefined
+  }
+}
+
+function gadgetAvatarUrls(payload: unknown): { light?: string; dark?: string } {
+  const root = asObj(payload)
+  const result = asObj(root?.['result']) ?? root
+  if (!result) return {}
+  const avatar = asObj(result['avatar'])
+  const image = asObj(avatar?.['image'])
+  const read = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
+  return { light: read(image?.['light']), dark: read(image?.['dark']) }
+}
+
 function bytesToImageDataUrl(bytes: Uint8Array, headerMime?: string, nameHint?: string): string | undefined {
   if (!bytes.byteLength || bytes.byteLength > MAX_AVATAR_BYTES) return undefined
   const mime = inferMediaMime({ headerMime, nameOrPath: nameHint, bytes })
@@ -136,14 +163,22 @@ export async function fetchMuseIdentitySnapshot(
   gateway: MuseNativeGateway,
   partitionFetch: FetchFn
 ): Promise<MuseIdentityView> {
-  const [idRaw, onboardRaw, peersRaw, identityMdRaw] = await Promise.all([
+  let avatarIssue: MuseIdentityView['avatarIssue']
+  const reportFailure = (error: unknown, stage: 'identity' | 'download') => {
+    const status = asObj(error)?.['status']
+    if (status === 401 || status === 403) avatarIssue = 'denied'
+    else if (avatarIssue !== 'denied') avatarIssue = stage
+    return null
+  }
+  const [idRaw, onboardRaw, peersRaw, identityMdRaw, gadgetIdentityRaw] = await Promise.all([
     gateway.request('identity', {}).then(unwrapMuseResult).catch(() => null),
     gateway.request('onboarding.identity', {}).then(unwrapMuseResult).catch(() => null),
     gateway.request('peers.status', {}).then(unwrapMuseResult).catch(() => null),
-    gateway.request('fs.read', { path: 'IDENTITY.md' }).then(unwrapMuseResult).catch(() => null)
+    gateway.request('fs.read', { path: 'IDENTITY.md' }).then(unwrapMuseResult).catch(() => null),
+    gateway.request('gadget.identity', {}).then(unwrapMuseResult).catch(error => reportFailure(error, 'identity'))
   ])
 
-  const fields = extractMuseIdentityFields([idRaw, onboardRaw, peersRaw])
+  const fields = extractMuseIdentityFields([idRaw, onboardRaw, peersRaw, gadgetIdentityRaw])
 
   if (identityMdRaw) {
     const mdObj = asObj(identityMdRaw)
@@ -165,7 +200,33 @@ export async function fetchMuseIdentitySnapshot(
 
   let avatarDataUrl: string | undefined
 
-  if (fields.avatarRef?.startsWith('data:image/')) {
+  if (gadgetIdentityRaw) {
+    const urls = gadgetAvatarUrls(gadgetIdentityRaw)
+    for (const appearance of ['light', 'dark'] as const) {
+      const request = urls[appearance] && gadgetAvatarRequest(urls[appearance], appearance)
+      if (!request) {
+        if (urls[appearance]) avatarIssue ??= 'url'
+        continue
+      }
+      try {
+        let image = await gateway.requestBinary('gadget.identity.avatar', request, 30_000, MAX_AVATAR_BYTES)
+        if (image.truncated || image.body.byteLength > MAX_AVATAR_BYTES) {
+          image = await gateway.requestBinary('gadget.identity.avatar', { ...request, size: '512', format: 'webp' }, 30_000, MAX_AVATAR_BYTES)
+        }
+        if (image.truncated || image.body.byteLength > MAX_AVATAR_BYTES) {
+          if (avatarIssue !== 'denied') avatarIssue = 'size'
+          continue
+        }
+        avatarDataUrl = bytesToImageDataUrl(image.body, image.contentType, 'muse-avatar')
+        if (avatarDataUrl) break
+        if (avatarIssue !== 'denied') avatarIssue = 'format'
+      } catch (error) {
+        reportFailure(error, 'download')
+      }
+    }
+  }
+
+  if (!avatarDataUrl && fields.avatarRef?.startsWith('data:image/')) {
     avatarDataUrl = fields.avatarRef
   }
 
@@ -227,6 +288,8 @@ export async function fetchMuseIdentitySnapshot(
     displayName: fields.displayName,
     emoji: fields.emoji,
     avatarDataUrl,
+    motion: avatarDataUrl ? await fetchAvatarMotion(gateway, gadgetIdentityRaw) : undefined,
+    ...(!avatarDataUrl && avatarIssue ? { avatarIssue } : {}),
     avatarColor: fields.avatarColor
   }
 }

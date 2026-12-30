@@ -1,4 +1,5 @@
 import { getEventBot } from './sessionEvents'
+import { rememberMotion } from '@/store/museMotion'
 import { adapterRegistry } from "@adapters/registry"
 import type { AdapterEvent, IncomingMessage, PlatformId } from "@adapters/types"
 import { useBotStore } from "@/store/botStore"
@@ -335,8 +336,14 @@ export function startAdapterBridge(): () => void {
           (b) => b.platformId === "meta-muse" && b.accountIds.includes(event.accountId)
         )
         for (const bot of museBots) {
-          if (avatarDataUrl && !bot.avatar) {
-            store.setBotAvatar(bot.id, avatarDataUrl)
+          if (avatarDataUrl && bot.activeAccountId === event.accountId &&
+              (bot.avatarMode === 'muse' || bot.avatarMode === 'still' ||
+                (!bot.avatarMode && (!bot.avatar || bot.avatar === avatarDataUrl)))) {
+            rememberMotion(bot.id, event.accountId, event.identity)
+            const mode = bot.avatarMode === 'still' ? 'still' : 'muse'
+            if (bot.avatar !== avatarDataUrl || bot.avatarMode !== mode) {
+              store.setBotAvatar(bot.id, avatarDataUrl, mode)
+            }
           }
           if (displayName && /^(?:Meta Muse|Muse)(?:\s+\d+)?$/i.test(bot.name.trim())) {
             store.renameBot(bot.id, `Muse · ${displayName}`, { lock: false })

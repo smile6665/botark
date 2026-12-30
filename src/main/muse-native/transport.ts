@@ -14,7 +14,7 @@ export class NoisePayloadTooLargeError extends Error {
   }
 }
 
-export const SERVICE = { daemon: 0, sentinel: 1, vault: 2, authd: 3, ssh_access: 4 } as const
+export const SERVICE = { daemon: 0, sentinel: 1, vault: 2, authd: 3, ssh_access: 4, gadget: 6 } as const
 export type ServiceName = keyof typeof SERVICE
 
 export interface HttpRequest {
