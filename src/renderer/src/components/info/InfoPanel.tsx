@@ -92,6 +92,7 @@ import { BotAvatarEditorDialog } from '@/components/ui/BotAvatarEditorDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { InlineEdit } from '@/components/ui/InlineEdit'
 import { useGlide } from '@/hooks/useGlide'
+import { useTransitionPresence } from '@/hooks/useTransitionPresence'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { getBotAccounts } from '@/lib/selectors'
@@ -298,12 +299,20 @@ function SignInRequiredSection({
 }
 
 export function InfoPanel() {
-  const bot = useBotStore((s) =>
-    s.infoPanelOpen && !s.settingsOpen ? s.bots.find((b) => b.id === s.selectedBotId) : undefined
-  )
+  const open = useBotStore((s) => s.infoPanelOpen && !s.settingsOpen)
+  const { ref, present } = useTransitionPresence(open)
+  const bot = useBotStore((s) => present ? s.bots.find((b) => b.id === s.selectedBotId) : undefined)
   const [requestedTab, setTab] = useState<InspectorTabId>('overview')
 
-  return bot ? <OpenInfoPanel bot={bot} requestedTab={requestedTab} setTab={setTab} /> : null
+  return bot ? (
+    <div
+      ref={ref}
+      inert={!open}
+      className={cn('flex min-h-0 flex-1 flex-col transition-opacity duration-150 motion-reduce:transition-none', !open && 'opacity-0')}
+    >
+      <OpenInfoPanel bot={bot} requestedTab={requestedTab} setTab={setTab} />
+    </div>
+  ) : null
 }
 
 function OpenInfoPanel({
@@ -428,7 +437,7 @@ function OpenInfoPanel({
           }}
         />
 
-        <div key={`${bot.id}:${activeTab}`} className="animate-veil-in">
+        <div key={`${bot.id}:${activeTab}`} className="animate-pane-in">
           {activeTab === 'overview' ? (
             <>
               <Section title={desktopCopy("协作调度", "Collaboration")}>

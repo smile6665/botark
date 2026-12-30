@@ -1,0 +1,40 @@
+/* Keep the title at its resting width. Only the menu button intercepts clicks. */
+.muse-session {
+  --row-hover: color-mix(in srgb, var(--color-surface) 94%, var(--color-ink));
+
+  &:has([aria-current='true']) {
+    background-color: var(--color-sunken);
+  }
+
+  &:is(:hover, :has(:focus-visible), :has([data-state='open'])) {
+    background-color: var(--row-hover);
+
+    .muse-session-tools {
+      opacity: 1;
+      transition-timing-function: ease-out;
+
+      > span {
+        opacity: 1;
+        transition-timing-function: ease-in;
+      }
+    }
+  }
+}
+
+@media (pointer: fine) {
+  .muse-session-tools {
+    position: absolute;
+    inset: 0 0 0 auto;
+    padding-left: 20px;
+    border-radius: inherit;
+    background: linear-gradient(to right, transparent, var(--row-hover) 16px);
+    opacity: 0;
+    transition: opacity 140ms ease-in;
+
+    /* Cover the end of a long title before fading the date over it. */
+    > span {
+      opacity: 0;
+      transition: opacity 140ms ease-out;
+    }
+  }
+}

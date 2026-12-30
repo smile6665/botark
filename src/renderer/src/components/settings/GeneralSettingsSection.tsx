@@ -15,7 +15,7 @@ import { useT, t } from '@/lib/i18n'
 import { clearVaultCredentials } from '@/lib/vaultClient'
 import { clearRoomPersistence, stopRoom, useRooms } from '@/rooms/roomStore'
 import { clearWorkspacePersistence, useBotStore } from '@/store/botStore'
-import { usePrefsStore, type Locale, type ThemePref } from '@/store/prefsStore'
+import { usePrefsStore, type Locale, type MotionPref, type ThemePref } from '@/store/prefsStore'
 import { errorMessage, PLATFORM_LABELS } from './PlatformAccountsSection'
 import type { SettingsActivity } from './SettingsView'
 
@@ -227,6 +227,8 @@ export function GeneralSettingsSection({
 
   const theme = usePrefsStore((s) => s.theme)
   const setTheme = usePrefsStore((s) => s.setTheme)
+  const motion = usePrefsStore((s) => s.motion)
+  const setMotion = usePrefsStore((s) => s.setMotion)
   const locale = usePrefsStore((s) => s.locale)
   const setLocale = usePrefsStore((s) => s.setLocale)
 
@@ -395,6 +397,21 @@ export function GeneralSettingsSection({
               { value: 'system', label: tr('Match system') },
               { value: 'light', label: tr('Light') },
               { value: 'dark', label: tr('Dark') }
+            ]}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+          <p className="text-[14px] font-medium text-ink">{tr('Interface motion')}</p>
+          <SegmentedControl<MotionPref>
+            aria-label={tr('Interface motion')}
+            size="sm"
+            value={motion}
+            onValueChange={setMotion}
+            options={[
+              { value: 'system', label: tr('Match system') },
+              { value: 'smooth', label: tr('Smooth') },
+              { value: 'reduced', label: tr('Reduced') }
             ]}
           />
         </div>

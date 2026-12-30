@@ -1,4 +1,4 @@
-import { act, createElement } from 'react'
+import { act, createContext, createElement, Fragment, useContext, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MuseProxyTestResult, MuseProxyView, MuseSchedule } from '@shared/ipc'
@@ -28,6 +28,46 @@ import { ProxySection, validateProxyDraft } from './ProxySection'
 import { SchedulesSection } from './SchedulesSection'
 import { SessionsSection } from './SessionsSection'
 import { SkillsSection } from './SkillsSection'
+
+const MenuContext = createContext<{ open: boolean; onOpenChange: (open: boolean) => void }>({
+  open: false,
+  onOpenChange: () => {}
+})
+
+vi.mock('@radix-ui/react-dropdown-menu', () => ({
+  Root: ({ open = false, onOpenChange = () => {}, children }: { open?: boolean; onOpenChange?: (open: boolean) => void; children?: ReactNode }) =>
+    createElement(MenuContext.Provider, { value: { open, onOpenChange } }, children),
+  Trigger: ({ children, ...props }: Record<string, unknown> & { children?: ReactNode }) => {
+    const ctx = useContext(MenuContext)
+    return createElement('button', {
+      type: 'button',
+      ...props,
+      'aria-expanded': ctx.open,
+      onClick: () => ctx.onOpenChange(!ctx.open)
+    }, children)
+  },
+  Portal: ({ children }: { children?: ReactNode }) => {
+    const ctx = useContext(MenuContext)
+    return ctx.open ? createElement(Fragment, null, children) : null
+  },
+  Content: ({ children, sideOffset: _so, side: _s, align: _a, collisionPadding: _cp, ...props }: Record<string, unknown> & { children?: ReactNode }) =>
+    createElement('div', props, children),
+  Item: ({ children, onSelect, disabled, ...props }: Record<string, unknown> & { children?: ReactNode; onSelect?: (event: Event) => void; disabled?: boolean }) => {
+    const ctx = useContext(MenuContext)
+    return createElement('button', {
+      type: 'button',
+      ...props,
+      onClick: () => {
+        if (disabled) return
+        const event = new Event('select', { cancelable: true })
+        onSelect?.(event)
+        if (!event.defaultPrevented) ctx.onOpenChange(false)
+      }
+    }, children)
+  },
+  Label: (props: Record<string, unknown>) => createElement('div', props),
+  Separator: (props: Record<string, unknown>) => createElement('hr', props)
+}))
 
 vi.hoisted(() => {
   class FakeEvent {
@@ -468,15 +508,50 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     })
 
     const rows = () => allNodes(container).filter((node) => node.nodeName === 'LI')
+    await clickNode(findByAriaLabel(rows()[1]!, 'More actions for Older')!)
     await clickNode(findButton(rows()[1]!, 'Pin')!)
     expect(mutateSession).toHaveBeenLastCalledWith('acc_a', { op: 'pin', sessionId: 'older' })
     expect(listSessions).toHaveBeenCalledTimes(2)
     expect(rows()[0]?.textContent).toContain('Older')
+    await clickNode(findByAriaLabel(rows()[0]!, 'More actions for Older')!)
     await clickNode(findButton(rows()[0]!, 'Unpin')!)
     expect(mutateSession).toHaveBeenLastCalledWith('acc_a', { op: 'unpin', sessionId: 'older' })
     expect(listSessions).toHaveBeenCalledTimes(3)
     expect(rows()[0]?.textContent).toContain('Newer')
+    await clickNode(findByAriaLabel(rows()[1]!, 'More actions for Older')!)
     expect(findButton(rows()[1]!, 'Pin')).toBeDefined()
+  })
+
+  it('opens a Muse chat from its title and keeps session actions in the collapsed menu', async () => {
+    const listSessions = async () => [
+      { id: 's1', title: 'Daily notes', pinned: true, archived: false, updatedAtMs: null, preview: 'Private preview' },
+      { id: 's2', title: 'Past notes', pinned: false, archived: true, updatedAtMs: null }
+    ]
+    Object.assign(window, { electron: { muse: { listSessions } } })
+    const originalSwitchSession = useBotStore.getState().switchMuseSession
+    const switchSession = vi.fn(async () => {})
+    try {
+      useBotStore.setState({
+        switchMuseSession: switchSession,
+        selectedBotId: 'muse',
+        bots: [{
+          id: 'muse', name: 'Muse', platformId: 'meta-muse', activeAccountId: 'acc_a', accountIds: ['acc_a'],
+          emoji: '', description: '', groupId: '', memory: [], notes: '', createdAt: 0, unread: 0
+        }]
+      })
+      await act(async () => { root.render(createElement(SessionsSection, { accountId: 'acc_a' })) })
+      const row = allNodes(container).find((node) => node.nodeName === 'LI')!
+      expect(row.textContent).toBe('Daily notes')
+      expect(allNodes(row).filter((node) => node.nodeName === 'BUTTON')).toHaveLength(2)
+      expect(findByAriaLabel(row, 'More actions for Daily notes')?.attributes['aria-expanded']).toBe('false')
+      expect(container.textContent).not.toContain('Past notes')
+      await clickNode(findButton(row, 'Daily notes')!)
+      expect(switchSession).toHaveBeenCalledWith('muse', 's1')
+      await clickNode(findByAriaLabel(container, 'Archived')!)
+      expect(findButton(container, 'Past notes')).toBeDefined()
+    } finally {
+      useBotStore.setState({ switchMuseSession: originalSwitchSession })
+    }
   })
 
   it('SessionsSection dedups status flips and clears chat search hits when switching accounts', async () => {
@@ -496,8 +571,19 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     })
     expect(listSessions).toHaveBeenCalledTimes(1)
 
+    await clickNode(findByAriaLabel(container, 'Search for chat content')!)
     await changeInput(findInputByPlaceholder(container, 'Search for chat content…')!, 'private')
     await clickNode(findButton(container, 'Search')!)
+    expect(container.textContent).toContain('Private A chat snippet')
+
+    const input = findInputByPlaceholder(container, 'Search for chat content…')!
+    await keyDown(input, 'Escape', { isComposing: true })
+    expect(findInputByPlaceholder(container, 'Search for chat content…')).toBe(input)
+    await keyDown(input, 'Escape')
+    expect(findInputByPlaceholder(container, 'Search for chat content…')).toBeUndefined()
+    expect(container.textContent).not.toContain('Private A chat snippet')
+    await clickNode(findByAriaLabel(container, 'Search for chat content')!)
+    expect(findInputByPlaceholder(container, 'Search for chat content…')!.value).toBe('private')
     expect(container.textContent).toContain('Private A chat snippet')
 
     await act(async () => {
@@ -505,6 +591,7 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
       await Promise.resolve()
     })
     expect(container.textContent).not.toContain('Private A chat snippet')
+    await clickNode(findByAriaLabel(container, 'Search for chat content')!)
     expect(findInputByPlaceholder(container, 'Search for chat content…')!.value).toBe('')
   })
 
@@ -650,6 +737,7 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     })
 
     const goalInput = findInputByPlaceholder(container, 'Add a long-term goal…')!
+    await clickNode(findByAriaLabel(container, 'Search for chat content')!)
     const searchInput = findInputByPlaceholder(container, 'Search for chat content…')!
 
     await changeInput(goalInput, '目標')

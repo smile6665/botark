@@ -918,7 +918,10 @@ describe('session navigation', () => {
   })
 
   it('keeps the latest request when the same Muse session is selected twice', async () => {
-    useBotStore.setState({ bots: [{ ...bot, platformId: 'meta-muse' }] })
+    useBotStore.setState({
+      bots: [{ ...bot, platformId: 'meta-muse' }],
+      messages: { [bot.id]: [chatMessage('previous')] }
+    })
     const first = deferred<ReturnType<typeof row>[]>()
     const second = deferred<ReturnType<typeof row>[]>()
     const loadSessionHistory = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
@@ -926,11 +929,14 @@ describe('session navigation', () => {
 
     const firstLoad = store().switchMuseSession(bot.id, 'session-a')
     const secondLoad = store().switchMuseSession(bot.id, 'session-a')
+    expect(store().isShowingPreviousTranscript(bot.id)).toBe(true)
     second.resolve([row('fresh')])
     await secondLoad
+    expect(store().isShowingPreviousTranscript(bot.id)).toBe(false)
     first.resolve([row('stale')])
     await firstLoad
 
+    expect(store().isShowingPreviousTranscript(bot.id)).toBe(false)
     expect(store().messages[bot.id]?.map((m) => m.id)).toEqual(['fresh'])
   })
 

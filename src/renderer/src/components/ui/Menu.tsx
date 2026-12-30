@@ -36,6 +36,7 @@ export function MenuContent({ className, sideOffset = 6, ...props }: ComponentPr
           'no-drag z-50 flex min-w-52 flex-col gap-0.5 origin-(--radix-dropdown-menu-content-transform-origin)',
           MENU_SURFACE,
           'data-[side=bottom]:animate-pop-drop data-[side=top]:animate-pop-lift data-[state=closed]:animate-pop-out',
+          'data-[state=open]:data-[side=left]:animate-pop-side data-[state=open]:data-[side=right]:animate-pop-side',
           className
         )}
         {...props}

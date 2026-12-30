@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
+import { Collapse } from '@/components/ui/Collapse'
 import { cn } from '@/lib/cn'
 
 /** Default open state for Sections below; rarely used panes wrap themselves in `<SectionsCollapsed>`. */
@@ -82,7 +83,7 @@ export function Section({
         >
           <ChevronRight
             aria-hidden
-            className={cn('size-3.5 shrink-0 text-ink-muted transition-transform duration-150', open && 'rotate-90')}
+            className={cn('size-3.5 shrink-0 text-ink-muted transition-transform duration-200 ease-flow', open && 'rotate-90')}
           />
           <h3 className="truncate text-[12px] font-semibold tracking-tight text-ink-secondary">{title}</h3>
           {count !== undefined && count > 0 && (
@@ -91,13 +92,13 @@ export function Section({
             </span>
           )}
         </button>
-        {action && open && <div className="flex shrink-0 items-center">{action}</div>}
+        {action && open && <div className="flex shrink-0 animate-fade-in items-center">{action}</div>}
       </header>
-      {open && (
+      <Collapse open={open}>
         <div className={cn('mt-1 overflow-hidden rounded-xl border border-line bg-surface', !flush && 'px-3 py-2.5')}>
           {children}
         </div>
-      )}
+      </Collapse>
     </section>
   )
 }

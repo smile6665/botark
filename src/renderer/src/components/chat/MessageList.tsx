@@ -8,6 +8,8 @@ import { revealTranscriptRow } from '@/lib/transcriptFocus'
 import { cn } from '@/lib/cn'
 import { formatDayLabel } from '@/lib/format'
 import { useDsBotSecretsStore } from '@/store/dsBotSecretsStore'
+import { prefersReducedMotion } from '@/store/prefsStore'
+import { useBotStore } from '@/store/botStore'
 import type { Bot, BotAccount, ChatMessage } from '@/types'
 import { MessageBubble } from './MessageBubble'
 import { TypingIndicator } from './TypingIndicator'
@@ -147,6 +149,7 @@ export const MessageList = memo(function MessageList(props: MessageListProps) {
 
 function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListProps) {
   const t = useT()
+  const showingPrevious = useBotStore((s) => bot.platformId === 'meta-muse' && s.isShowingPreviousTranscript(bot.id))
   const scrollRef = useRef<HTMLDivElement>(null)
   const transcriptRef = useRef<HTMLOListElement>(null)
   const scrollFrame = useRef<number | null>(null)
@@ -300,12 +303,12 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
     if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current)
     scrollFrame.current = null
     stickToBottom.current = false
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: prefersReducedMotion() ? 'instant' : 'smooth' })
     setUnseen(0)
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className={cn('relative flex min-h-0 flex-1 flex-col', !showingPrevious && 'animate-pane-in')}>
       <div
         ref={scrollRef}
         onScroll={(event) => updateScrollState(event.currentTarget)}

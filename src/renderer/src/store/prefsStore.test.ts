@@ -1,5 +1,33 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createLocaleSync, resolveInitialLocale, usePrefsStore } from './prefsStore'
+import { createLocaleSync, prefersReducedMotion, resolveInitialLocale, startPrefsSync, usePrefsStore } from './prefsStore'
+
+describe('interface motion', () => {
+  it('follows the OS by default and syncs explicit choices to the page and scrolling', () => {
+    const root = { dataset: { motion: '' }, lang: '' }
+    let reduced = true
+    vi.stubGlobal('document', { documentElement: root })
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: reduced }) })
+    const stop = startPrefsSync()
+    const { motion, setMotion } = usePrefsStore.getState()
+    try {
+      expect(root.dataset.motion).toBe('system')
+      expect(prefersReducedMotion()).toBe(true)
+      setMotion('smooth')
+      expect(root.dataset.motion).toBe('smooth')
+      expect(prefersReducedMotion()).toBe(false)
+      reduced = false
+      setMotion('reduced')
+      expect(root.dataset.motion).toBe('reduced')
+      expect(prefersReducedMotion()).toBe(true)
+      setMotion('system')
+      expect(prefersReducedMotion()).toBe(false)
+    } finally {
+      stop()
+      setMotion(motion)
+      vi.unstubAllGlobals()
+    }
+  })
+})
 
 describe('initial display language', () => {
   it('defaults usePrefsStore to English under Vitest regardless of host OS locale', () => {

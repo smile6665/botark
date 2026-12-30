@@ -1,24 +1,124 @@
-import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
+import { desktopCopy, desktopNotice } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import type { MuseChatSessionView } from "@shared/ipc"
+import { Archive, ArchiveRestore, Check, MoreHorizontal, Pencil, Pin, PinOff, Plus, Search, Trash2, X } from "lucide-react"
+import { IconButton } from "@/components/ui/IconButton"
+import { Collapse } from "@/components/ui/Collapse"
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/Menu"
+import type { MuseChatSessionView, MuseSessionMutation } from "@shared/ipc"
 import { EmptyLine, Section } from "@/components/info/Section"
 import { Button } from "@/components/ui/Button"
 import { TextInput } from "@/components/ui/Field"
 import { RefreshButton } from "@/components/muse/RefreshButton"
 import { getBridge } from "@/lib/bridge"
-import { cn } from "@/lib/cn"
+import { usePrefsStore } from "@/store/prefsStore"
 import { cleanSidebarError, isOnlineAccountStatus } from "@/lib/sidebarCompat"
 import { useBotStore } from "@/store/botStore"
+import "./SessionsSection.css"
 
-function formatTime(ms: number | null): string {
-  if (ms == null || ms <= 0) return "—"
-  try {
-    return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(
-      new Date(ms)
-    )
-  } catch {
-    return new Date(ms).toLocaleString()
+function SessionRow({ item, active, busy, onOpen, onMutate, dateFormat }: {
+  item: MuseChatSessionView
+  active: boolean
+  busy: boolean
+  onOpen?: () => void
+  onMutate: (mutation: MuseSessionMutation) => Promise<boolean>
+  dateFormat: Intl.DateTimeFormat
+}) {
+  const [draft, setDraft] = useState<string>()
+  const [confirm, setConfirm] = useState<"archive" | "delete">()
+  const { id: sessionId, title, updatedAtMs } = item
+  const save = async () => {
+    if (!draft?.trim() || busy) return
+    if (await onMutate({ op: "rename", sessionId, title: draft.trim() })) setDraft(undefined)
   }
+  const ask = (event: Event, op: "archive" | "delete") => {
+    if (confirm === op) void onMutate({ op, sessionId })
+    else {
+      event.preventDefault()
+      setConfirm(op)
+    }
+  }
+
+  if (draft !== undefined) {
+    return (
+      <li className="flex h-9 animate-fade-in items-center gap-1 px-1 pointer-coarse:h-11">
+        <TextInput
+          autoFocus
+          value={draft}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (e.key === "Enter") void save()
+            if (e.key === "Escape" && !busy) setDraft(undefined)
+          }}
+          disabled={busy}
+          aria-label={desktopCopy("会话标题", "Session Title")}
+          className="h-7 min-w-0 flex-1 px-2 text-[13px]"
+        />
+        <IconButton size="sm" label={desktopCopy("保存", "Save")} disabled={!draft.trim() || busy} onClick={() => void save()}><Check /></IconButton>
+        <IconButton size="sm" label={desktopCopy("取消", "Cancel")} disabled={busy} onClick={() => setDraft(undefined)}><X /></IconButton>
+      </li>
+    )
+  }
+
+  return (
+    <li className="muse-session relative flex h-9 items-center rounded-lg transition-colors pointer-coarse:h-11" aria-busy={busy || undefined}>
+      <button
+        type="button"
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pr-2 pl-2.5 text-left text-[14px] text-ink focus-visible:outline-offset-[-2px]"
+        title={title}
+        aria-current={active || undefined}
+        disabled={!onOpen || busy}
+        onClick={onOpen}
+      >
+        {item.pinned && <Pin aria-label={desktopCopy("置顶", "Pinned")} className="size-3.5 shrink-0 fill-current text-ink-secondary" />}
+        {item.archived && <Archive aria-label={desktopCopy("已归档", "Archived")} className="size-3.5 shrink-0 text-ink-secondary" />}
+        <span className="min-w-0 truncate">{title}</span>
+        {active && <span aria-hidden className="ml-auto size-2 shrink-0 animate-fade-in rounded-full bg-accent-600 pointer-fine:mr-1" />}
+      </button>
+      <div className="muse-session-tools pointer-events-none flex shrink-0 items-center pr-1">
+        {updatedAtMs != null && updatedAtMs > 0 && Number.isFinite(new Date(updatedAtMs).getTime()) && (
+          <span aria-hidden className="hidden text-[12px] text-ink-secondary pointer-fine:block">
+            {dateFormat.format(updatedAtMs)}
+          </span>
+        )}
+        <Menu onOpenChange={(open) => { if (!open) setConfirm(undefined) }}>
+          <MenuTrigger
+            aria-label={desktopCopy("更多操作，{0}", "More actions for {0}", [title])}
+            disabled={busy}
+            className="press-icon pointer-events-auto grid size-8 shrink-0 place-items-center rounded-full text-ink-secondary hover:bg-hover hover:text-ink focus-visible:outline-offset-[-2px] data-[state=open]:bg-hover pointer-coarse:size-10"
+          >
+            <MoreHorizontal className="size-4" />
+          </MenuTrigger>
+          <MenuContent side="right" align="start" collisionPadding={8} className="min-w-44">
+            <MenuItem onSelect={() => void onMutate({ op: item.pinned ? "unpin" : "pin", sessionId })}>
+              {item.pinned ? <PinOff /> : <Pin />}
+              {item.pinned ? desktopCopy("取消置顶", "Unpin") : desktopCopy("置顶", "Pin")}
+            </MenuItem>
+            <MenuItem onSelect={() => setDraft(item.title)}>
+              <Pencil />
+              {desktopCopy("重命名", "Rename")}
+            </MenuItem>
+            {item.archived ? (
+              <MenuItem onSelect={() => void onMutate({ op: "unarchive", sessionId })}>
+                <ArchiveRestore />
+                {desktopCopy("取消归档", "Unarchive")}
+              </MenuItem>
+            ) : (
+              <MenuItem onSelect={(event) => ask(event, "archive")}>
+                <Archive />
+                {confirm === "archive" ? desktopCopy("确认归档", "Confirm archive") : desktopCopy("归档", "Archive")}
+              </MenuItem>
+            )}
+            <MenuItem danger onSelect={(event) => ask(event, "delete")}>
+              <Trash2 />
+              {confirm === "delete" ? desktopCopy("确认删除", "Confirm deletion") : desktopCopy("删除", "Delete")}
+            </MenuItem>
+          </MenuContent>
+        </Menu>
+      </div>
+    </li>
+  )
 }
 
 export function SessionsSection({ accountId }: { accountId: string }) {
@@ -26,15 +126,13 @@ export function SessionsSection({ accountId }: { accountId: string }) {
 }
 
 function AccountSessionsSection({ accountId }: { accountId: string }) {
-  useDesktopLocale()
   const [items, setItems] = useState<MuseChatSessionView[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string>()
   const [busyId, setBusyId] = useState<string>()
-  const [confirmId, setConfirmId] = useState<string>()
-  const [confirmOp, setConfirmOp] = useState<"archive" | "delete">()
-  const [renameId, setRenameId] = useState<string>()
-  const [renameTitle, setRenameTitle] = useState("")
+  const locale = usePrefsStore((s) => s.locale)
+  const dateFormat = useMemo(() => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }), [locale])
+  const [showSearch, setShowSearch] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const [searchHits, setSearchHits] = useState<Array<{ id: string; sessionId?: string; text: string }> | null>(null)
@@ -47,6 +145,12 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
   const searchRequest = useRef(0)
   const mounted = useRef(false)
   const composing = useRef(false)
+  const searchButton = useRef<HTMLButtonElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
+
+  useLayoutEffect(() => {
+    if (showSearch) searchInput.current?.focus({ preventScroll: true })
+  }, [showSearch])
 
   useLayoutEffect(() => {
     mounted.current = true
@@ -90,37 +194,30 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
     return list
   }, [items, showArchived])
 
-  const mutate = async (
-    sessionId: string,
-    mutation:
-      | { op: "archive" | "unarchive" | "pin" | "unpin" | "delete"; sessionId: string }
-      | { op: "rename"; sessionId: string; title: string }
-  ) => {
+  const mutate = async (mutation: MuseSessionMutation) => {
     const muse = getBridge()?.muse
-    if (!muse?.mutateSession) return
-    setBusyId(sessionId)
+    if (!muse?.mutateSession) return false
+    setBusyId(mutation.sessionId)
     setError(undefined)
     try {
       await muse.mutateSession(accountId, mutation)
-      if (!mounted.current) return
-      setConfirmId(undefined)
-      setConfirmOp(undefined)
-      if (mutation.op === "rename") setRenameId(undefined)
+      if (!mounted.current) return false
       await refresh()
+      return true
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : String(err))
+      return false
     } finally {
       if (mounted.current) setBusyId(undefined)
     }
   }
 
-  const ask = (id: string, op: "archive" | "delete") => {
-    if (confirmId === id && confirmOp === op) {
-      void mutate(id, { op, sessionId: id })
-      return
-    }
-    setConfirmId(id)
-    setConfirmOp(op)
+  const openSession = (sessionId: string) => {
+    if (!bot) return
+    setBusyId(sessionId)
+    void switchMuseSession(bot.id, sessionId).finally(() => {
+      if (mounted.current) setBusyId(undefined)
+    })
   }
 
   const runChatSearch = async () => {
@@ -165,205 +262,120 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
 
   return (
     <Section
-      title={desktopCopy("会话", "Session")}
-      count={visible.length || undefined}
-      action={<RefreshButton loading={loading} onClick={() => void refresh()} />}
-    >
-      {error && <p className="pb-1 text-[12px] text-status-error">{desktopNotice(error)}</p>}
-      <div className="mb-2 flex gap-1.5">
-        <TextInput
-          value={searchQuery}
-          onChange={(e) => {
-            setSearchQuery(e.target.value)
-            if (!e.target.value.trim()) setSearchHits(null)
-          }}
-          onCompositionStart={() => { composing.current = true }}
-          onCompositionEnd={() => { composing.current = false }}
-          onKeyDown={(e) => {
-            if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return
-            if (e.key === "Enter") void runChatSearch()
-          }}
-          placeholder={desktopCopy("搜索聊天内容…", "Search for chat content…")}
-          aria-label={desktopCopy("搜索聊天内容", "Search for chat content")}
-          className="h-7 flex-1 text-[12px]"
-        />
-        <Button size="sm" variant="secondary" disabled={searching} onClick={() => void runChatSearch()}>{desktopCopy("搜索", "Search")}</Button>
-        {bot && (
-          <Button
+      title={desktopCopy("旁聊", "Side chats")}
+      flush
+      action={
+        <>
+          <IconButton
+            ref={searchButton}
             size="sm"
-            variant="secondary"
-            disabled={Boolean(busyId)}
-            onClick={() => {
-              setBusyId("__new__")
-              void startNewMuseSession(bot.id).finally(() => {
-                if (!mounted.current) return
-                setBusyId(undefined)
-                void refresh()
-              })
-            }}
-          >{desktopCopy("+ 新建", "+ New")}</Button>
-        )}
-        {items.some((s) => s.archived) && (
-          <Button size="sm" variant="ghost" onClick={() => setShowArchived((v) => !v)}>
-            {showArchived ? desktopCopy("隐藏归档", "Hide archived") : desktopCopy("已归档", "Archived")}
-          </Button>
-        )}
-      </div>
-      {searchHits && (
-        <div className="mb-2 rounded-lg border border-line bg-surface p-2 text-[12px]">
-          <div className="mb-1 flex items-center justify-between">
-            <span className="font-medium text-ink-secondary">{desktopCopy("搜索结果 (", "Search results (")}{searchHits.length})</span>
-            <button
-              type="button"
-              onClick={() => setSearchHits(null)}
-              className="text-[11px] text-ink-muted hover:text-ink"
-            >{desktopCopy("关闭", "Close")}</button>
-          </div>
-          {searchHits.length === 0 ? (
-            <p className="text-ink-muted">{desktopCopy("无匹配聊天记录", "No matching chat messages")}</p>
-          ) : (
-            <ul className="flex flex-col gap-1">
-              {searchHits.map((h) => (
-                <li key={h.id} className="flex items-center justify-between gap-2 rounded bg-hover px-2 py-1">
-                  <span className="min-w-0 truncate text-ink">{h.text}</span>
-                  {h.sessionId && bot && (
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setBusyId(h.sessionId!)
-                        void switchMuseSession(bot.id, h.sessionId!).finally(() => {
-                          if (mounted.current) setBusyId(undefined)
-                        })
-                      }}
-                    >{desktopCopy("打开", "Open")}</Button>
-                  )}
-                </li>
-              ))}
-            </ul>
+            label={desktopCopy("搜索聊天内容", "Search for chat content")}
+            active={showSearch}
+            aria-expanded={showSearch}
+            onClick={() => setShowSearch(!showSearch)}
+          ><Search /></IconButton>
+          {items.some((s) => s.archived) && (
+            <IconButton
+              size="sm"
+              label={showArchived ? desktopCopy("隐藏归档", "Hide archived") : desktopCopy("已归档", "Archived")}
+              active={showArchived}
+              onClick={() => setShowArchived(!showArchived)}
+            ><Archive /></IconButton>
           )}
+          <RefreshButton loading={loading} onClick={() => void refresh()} />
+          {bot && (
+            <IconButton
+              size="sm"
+              className="ml-1.5"
+              label={desktopCopy("新建旁聊", "New side chat")}
+              disabled={Boolean(busyId)}
+              onClick={() => {
+                setBusyId("__new__")
+                void startNewMuseSession(bot.id).finally(() => {
+                  if (!mounted.current) return
+                  setBusyId(undefined)
+                  void refresh()
+                })
+              }}
+            ><Plus /></IconButton>
+          )}
+        </>
+      }
+    >
+      {error && <p className="px-2 py-1 text-[12px] text-status-error">{desktopNotice(error)}</p>}
+      <Collapse open={showSearch}>
+        <div className="flex gap-1.5 p-2">
+          <TextInput
+            ref={searchInput}
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value)
+              if (!e.target.value.trim()) setSearchHits(null)
+            }}
+            onCompositionStart={() => { composing.current = true }}
+            onCompositionEnd={() => { composing.current = false }}
+            onKeyDown={(e) => {
+              if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (e.key === "Enter") void runChatSearch()
+              if (e.key === "Escape") {
+                e.preventDefault()
+                setShowSearch(false)
+                searchButton.current?.focus({ preventScroll: true })
+              }
+            }}
+            placeholder={desktopCopy("搜索聊天内容…", "Search for chat content…")}
+            aria-label={desktopCopy("搜索聊天内容", "Search for chat content")}
+            className="h-7 min-w-0 flex-1 text-[12px]"
+          />
+          <Button size="sm" variant="secondary" disabled={searching} onClick={() => void runChatSearch()}>{desktopCopy("搜索", "Search")}</Button>
         </div>
-      )}
+        {searchHits && (
+          <div className="mb-2 rounded-lg border border-line bg-surface p-2 text-[12px]">
+            <div className="mb-1 flex items-center justify-between">
+              <span className="font-medium text-ink-secondary">{desktopCopy("搜索结果 (", "Search results (")}{searchHits.length})</span>
+              <button
+                type="button"
+                onClick={() => setSearchHits(null)}
+                className="text-[11px] text-ink-muted hover:text-ink"
+              >{desktopCopy("关闭", "Close")}</button>
+            </div>
+            {searchHits.length === 0 ? (
+              <p className="text-ink-muted">{desktopCopy("无匹配聊天记录", "No matching chat messages")}</p>
+            ) : (
+              <ul className="flex flex-col gap-1">
+                {searchHits.map((h) => (
+                  <li key={h.id} className="flex items-center justify-between gap-2 rounded bg-hover px-2 py-1">
+                    <span className="min-w-0 truncate text-ink">{h.text}</span>
+                    {h.sessionId && bot && (
+                      <Button
+                        size="sm"
+                        onClick={() => h.sessionId && openSession(h.sessionId)}
+                      >{desktopCopy("打开", "Open")}</Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </Collapse>
       {visible.length === 0 ? (
-        <EmptyLine>{loading ? desktopCopy("加载会话…", "Loading sessions…") : desktopCopy("暂无会话", "No sessions yet")}</EmptyLine>
+        <div className="px-3 py-2">
+          <EmptyLine>{loading ? desktopCopy("加载会话…", "Loading sessions…") : desktopCopy("暂无会话", "No sessions yet")}</EmptyLine>
+        </div>
       ) : (
-        <ul className="flex flex-col gap-2">
-          {visible.map((item) => {
-            const confirmingArchive = confirmId === item.id && confirmOp === "archive"
-            const confirmingDelete = confirmId === item.id && confirmOp === "delete"
-            const renaming = renameId === item.id
-            const isActive = bot?.activeSessionId === item.id
-            return (
-              <li
-                key={item.id}
-                className={cn(
-                  "rounded-lg border p-2.5 transition-colors",
-                  isActive
-                    ? "border-accent-600/60 bg-accent-50/30"
-                    : "border-line/60 bg-surface/40"
-                )}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    {renaming ? (
-                      <div className="flex gap-1.5">
-                        <TextInput
-                          value={renameTitle}
-                          onChange={(e) => setRenameTitle(e.target.value)}
-                          aria-label={desktopCopy("会话标题", "Session Title")}
-                          className="h-7 text-[13px]"
-                        />
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={!renameTitle.trim() || busyId === item.id}
-                          onClick={() =>
-                            void mutate(item.id, {
-                              op: "rename",
-                              sessionId: item.id,
-                              title: renameTitle.trim()
-                            })
-                          }
-                        >{desktopCopy("保存", "Save")}</Button>
-                        <Button size="sm" onClick={() => setRenameId(undefined)}>{desktopCopy("取消", "Cancel")}</Button>
-                      </div>
-                    ) : (
-                      <p className="truncate text-[13px] font-medium text-ink">{item.title}</p>
-                    )}
-                    {item.preview && (
-                      <p className="mt-0.5 truncate text-[12px] text-ink-secondary">{item.preview}</p>
-                    )}
-                    <p className="mt-0.5 text-[11px] text-ink-muted">
-                      {formatTime(item.updatedAtMs)}
-                      {isActive ? desktopCopy(" · 当前会话", "• Current session") : ""}
-                      {item.pinned ? desktopCopy(" · 置顶", " · Pinned") : ""}
-                      {item.archived ? desktopCopy(" · 已归档", "• Archived") : ""}
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {bot && (
-                    <Button
-                      size="sm"
-                      variant={isActive ? "secondary" : "primary"}
-                      disabled={busyId === item.id}
-                      onClick={() => {
-                        setBusyId(item.id)
-                        void switchMuseSession(bot.id, item.id).finally(() => {
-                          if (mounted.current) setBusyId(undefined)
-                        })
-                      }}
-                    >
-                      {isActive ? desktopCopy("刷新历史", "Refresh History") : desktopCopy("打开对话", "Open conversation")}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    disabled={busyId === item.id}
-                    onClick={() =>
-                      void mutate(item.id, {
-                        op: item.pinned ? "unpin" : "pin",
-                        sessionId: item.id
-                      })
-                    }
-                  >
-                    {item.pinned ? desktopCopy("取消置顶", "Unpin") : desktopCopy("置顶", "Pin")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={busyId === item.id}
-                    onClick={() => {
-                      setRenameId(item.id)
-                      setRenameTitle(item.title)
-                    }}
-                  >{desktopCopy("重命名", "Rename")}</Button>
-                  <Button
-                    size="sm"
-                    variant={confirmingArchive ? "primary" : undefined}
-                    disabled={busyId === item.id}
-                    onClick={() =>
-                      item.archived
-                        ? void mutate(item.id, { op: "unarchive", sessionId: item.id })
-                        : ask(item.id, "archive")
-                    }
-                  >
-                    {item.archived
-                      ? desktopCopy("取消归档", "Unarchive")
-                      : confirmingArchive
-                        ? desktopCopy("再点一次确认归档", "Click again to archive")
-                        : desktopCopy("归档", "Archive")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={confirmingDelete ? "danger-confirm" : "danger"}
-                    disabled={busyId === item.id}
-                    onClick={() => ask(item.id, "delete")}
-                  >
-                    {confirmingDelete ? desktopCopy("再点一次确认删除", "Click again to confirm deletion") : desktopCopy("删除", "Delete")}
-                  </Button>
-                </div>
-              </li>
-            )
-          })}
+        <ul className="animate-fade-in p-1">
+          {visible.map((item) => (
+            <SessionRow
+              key={item.id}
+              item={item}
+              active={bot?.activeSessionId === item.id}
+              busy={busyId === item.id}
+              onOpen={bot ? () => openSession(item.id) : undefined}
+              onMutate={mutate}
+              dateFormat={dateFormat}
+            />
+          ))}
         </ul>
       )}
     </Section>

@@ -2,6 +2,7 @@ import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
 import { memo, useMemo, useRef, useState, type DragEvent } from 'react'
 import { ChevronRight, MoreHorizontal, Pencil, Plus, Trash2, UsersRound } from 'lucide-react'
 import { ArkProjectStackSvg, ArkRelayOrbSvg } from '@/components/ui/ArkGlyphs'
+import { Collapse } from '@/components/ui/Collapse'
 import { InlineEdit } from '@/components/ui/InlineEdit'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/Menu'
 import { cn } from '@/lib/cn'
@@ -96,7 +97,7 @@ function SectionHeader({
             <ChevronRight
               aria-hidden
               className={cn(
-                'size-3.5 shrink-0 transition-transform duration-150',
+                'size-3.5 shrink-0 transition-[rotate,opacity] duration-200 ease-flow',
                 !collapsed ? 'rotate-90 opacity-0 group-hover/section:opacity-80' : 'opacity-70'
               )}
             />
@@ -453,7 +454,7 @@ export function BotList() {
                     setGroupDrop(null)
                   }}
                 />
-                {!isCollapsed && itemCount > 0 && (
+                <Collapse open={!isCollapsed && itemCount > 0}>
                   <ul id={listId} className="mt-0.5 flex flex-col gap-0.5">
                     {groupBots.map((bot) => (
                       <li
@@ -525,7 +526,7 @@ export function BotList() {
                       </>
                     )}
                   </ul>
-                )}
+                </Collapse>
               </section>
             )
           })}

@@ -121,7 +121,7 @@ export function AppShell({ sidebar, main, aside, asideOpen }: AppShellProps) {
         ref={sidebarRef}
         aria-label={t('Bots')}
         style={{ width: sidebarCollapsed ? 68 : sidebarWidth }}
-        className="relative flex shrink-0 flex-col border-r border-ink/[0.12] bg-canvas transition-[width] duration-[300ms] ease-spring-shape"
+        className="relative flex shrink-0 flex-col border-r border-ink/[0.12] bg-canvas transition-[width] duration-[240ms] ease-flow motion-reduce:transition-none"
       >
         {sidebar}
         {!sidebarCollapsed && <SidebarGrip sidebarRef={sidebarRef} />}
@@ -130,21 +130,20 @@ export function AppShell({ sidebar, main, aside, asideOpen }: AppShellProps) {
       <div className="flex min-w-0 flex-1">
         <div className="flex min-w-0 flex-1 overflow-hidden bg-main">
           <main className="flex min-w-0 flex-1 flex-col">{main}</main>
-          {/* Only the panel's edge moves (shape spring); its content keeps
-              the final width so nothing inside reflows mid-animation. */}
+          {/* Keep the content at its final width while the edge moves. */}
           <aside
             aria-label={t('Bot details')}
             aria-hidden={!asideOpen}
             inert={!asideOpen}
             className={cn(
-              'flex shrink-0 flex-col overflow-hidden border-line bg-main transition-[width] duration-[420ms] ease-spring-shape motion-reduce:transition-none',
-              asideOpen ? 'w-[300px] border-l' : 'w-0'
+              'flex shrink-0 flex-col overflow-hidden border-line bg-main transition-[width] ease-flow motion-reduce:transition-none',
+              asideOpen ? 'w-[300px] border-l duration-[240ms]' : 'w-0 duration-200'
             )}
           >
             <div
               className={cn(
-                'flex h-full w-[300px] flex-col transition-opacity duration-200',
-                asideOpen ? 'opacity-100' : 'opacity-0'
+                'flex h-full w-[300px] flex-col transition-[opacity,translate] ease-flow motion-reduce:transition-none',
+                asideOpen ? 'translate-x-0 opacity-100 duration-200' : 'translate-x-2 opacity-0 duration-150'
               )}
             >
               {aside}

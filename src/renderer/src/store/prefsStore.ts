@@ -3,12 +3,15 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
 export type ThemePref = 'system' | 'light' | 'dark'
+export type MotionPref = 'system' | 'smooth' | 'reduced'
 export type Locale = DisplayLocale
 
 interface PrefsState {
   theme: ThemePref
+  motion: MotionPref
   locale: Locale
   setTheme: (theme: ThemePref) => void
+  setMotion: (motion: MotionPref) => void
   setLocale: (locale: Locale) => void
 }
 
@@ -22,13 +25,21 @@ export const usePrefsStore = create<PrefsState>()(
   persist(
     (set) => ({
       theme: 'light',
+      motion: 'system',
       locale: resolveInitialLocale(typeof navigator === 'undefined' ? [] : navigator.languages ?? [navigator.language]),
       setTheme: (theme) => set({ theme }),
+      setMotion: (motion) => set({ motion }),
       setLocale: (locale) => set({ locale })
     }),
     { name: 'bothub-prefs-v1' }
   )
 )
+
+/** Keep programmatic scrolling in sync with the CSS motion preference. */
+export function prefersReducedMotion(): boolean {
+  const { motion } = usePrefsStore.getState()
+  return motion === 'reduced' || (motion === 'system' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
+}
 
 function resolve(theme: ThemePref): 'light' | 'dark' {
   if (theme !== 'system') return theme
@@ -50,8 +61,9 @@ export function startPrefsSync(): () => void {
   const root = document.documentElement
   const syncLocale = createLocaleSync((locale) => window.electron?.setDisplayLocale?.(locale))
   const apply = () => {
-    const { theme, locale } = usePrefsStore.getState()
+    const { theme, motion, locale } = usePrefsStore.getState()
     root.dataset.theme = resolve(theme)
+    root.dataset.motion = motion
     root.lang = locale === 'zh' ? 'zh-CN' : locale === 'ja' ? 'ja' : locale === 'es' ? 'es-ES' : locale === 'ko' ? 'ko' : locale === 'ca' ? 'ca' : 'en'
     syncLocale(locale)
   }

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
+import { Collapse } from '@/components/ui/Collapse'
 import { IconButton } from '@/components/ui/IconButton'
 import { findMessageMatchIds, type SearchableMessage } from '@/lib/conversationSearch'
 import { useT } from '@/lib/i18n'
@@ -57,6 +58,10 @@ export function TranscriptSearchBar({ conversationId, messages, focusMessage }: 
   }, [open])
 
   useLayoutEffect(() => {
+    if (open) input.current?.focus({ preventScroll: true })
+  }, [open])
+
+  useLayoutEffect(() => {
     if (open && current) focusMessage(conversationId, current)
   }, [open, current, conversationId, focusMessage])
 
@@ -68,27 +73,28 @@ export function TranscriptSearchBar({ conversationId, messages, focusMessage }: 
     setSelected(next)
   }
 
-  if (!open) return null
   return (
-    <div role="search" className="no-drag flex shrink-0 items-center justify-end gap-1 border-b border-line bg-main px-3 py-1">
-      <Search aria-hidden className="size-3.5 text-ink-muted" />
-      <input ref={input} autoFocus data-transcript-search-input value={query} aria-label={t('Find in conversation')}
-        placeholder={t('Find in conversation')} className="w-48 min-w-0 bg-transparent px-1 text-[13px] text-ink outline-none"
-        onChange={(event) => {
-          setQuery(event.target.value)
-          setSelected(undefined)
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-            event.preventDefault()
-            step(event.shiftKey ? -1 : 1)
-          }
-        }}
-      />
-      <span role="status" className="px-1 text-[12px] text-ink-muted tabular-nums">{current ? index + 1 : 0} / {ids.length}</span>
-      <IconButton size="sm" label={t('Previous match')} shortcut="Shift+Enter" disabled={!current} onClick={() => step(-1)}><ChevronUp /></IconButton>
-      <IconButton size="sm" label={t('Next match')} shortcut="Enter" disabled={!current} onClick={() => step(1)}><ChevronDown /></IconButton>
-      <IconButton size="sm" label={t('Close search')} shortcut="Esc" onClick={close}><X /></IconButton>
-    </div>
+    <Collapse open={open}>
+      <div role="search" className="no-drag flex items-center justify-end gap-1 border-b border-line bg-main px-3 py-1">
+        <Search aria-hidden className="size-3.5 text-ink-muted" />
+        <input ref={input} data-transcript-search-input value={query} aria-label={t('Find in conversation')}
+          placeholder={t('Find in conversation')} className="w-48 min-w-0 bg-transparent px-1 text-[13px] text-ink outline-none"
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setSelected(undefined)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              step(event.shiftKey ? -1 : 1)
+            }
+          }}
+        />
+        <span role="status" className="px-1 text-[12px] text-ink-muted tabular-nums">{current ? index + 1 : 0} / {ids.length}</span>
+        <IconButton size="sm" label={t('Previous match')} shortcut="Shift+Enter" disabled={!current} onClick={() => step(-1)}><ChevronUp /></IconButton>
+        <IconButton size="sm" label={t('Next match')} shortcut="Enter" disabled={!current} onClick={() => step(1)}><ChevronDown /></IconButton>
+        <IconButton size="sm" label={t('Close search')} shortcut="Esc" onClick={close}><X /></IconButton>
+      </div>
+    </Collapse>
   )
 }

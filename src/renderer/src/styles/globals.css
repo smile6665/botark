@@ -71,9 +71,12 @@
   --ease-spring-tap: linear(0, 0.054, 0.178, 0.328, 0.478, 0.614, 0.728, 0.819, 0.887, 0.937, 0.971, 0.993, 1.006, 1.012, 1.015, 1.015, 1.013, 1.011, 1.009, 1.007, 1.005, 1.003, 1.002, 1.001, 1); /* ω=30 ζ=.8 ≈290ms */
   --ease-spring-pop: linear(0, 0.07, 0.239, 0.453, 0.669, 0.858, 1.004, 1.103, 1.156, 1.171, 1.159, 1.13, 1.093, 1.057, 1.024, 0.999, 0.982, 0.973, 0.971, 0.973, 0.978, 0.984, 0.99, 0.996, 1); /* ω=22.4 ζ=.49 ≈430ms */
   --ease-spring-glide: linear(0, 0.06, 0.188, 0.332, 0.469, 0.587, 0.685, 0.763, 0.824, 0.87, 0.905, 0.931, 0.95, 0.964, 0.974, 0.981, 0.987, 0.991, 0.993, 0.995, 0.997, 0.998, 0.998, 0.999, 1); /* ω=31.6 ζ=1 ≈300ms */
+  --ease-flow: cubic-bezier(0.22, 0.78, 0.22, 1);
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
 
   --animate-fade-in: fade-in 220ms ease-out;
+  --animate-pane-in: pane-in 180ms var(--ease-flow);
+  --animate-pop-side: pop-side 160ms var(--ease-flow);
   --animate-veil-in: veil-in 220ms ease-out both;
   --animate-pop-in: pop-drop 290ms var(--ease-spring-tap), veil-in 140ms ease-out;
   --animate-pop-drop: pop-drop 290ms var(--ease-spring-tap), veil-in 140ms ease-out;
@@ -104,6 +107,18 @@
   @keyframes fade-out {
     to {
       opacity: 0;
+    }
+  }
+  @keyframes pane-in {
+    from {
+      opacity: 0.4;
+      transform: translateY(4px);
+    }
+  }
+  @keyframes pop-side {
+    from {
+      opacity: 0;
+      transform: scale(0.96);
     }
   }
   @keyframes veil-in {
@@ -340,13 +355,25 @@
   app-region: no-drag;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+/* An explicit choice applies only to this renderer. Other windows follow the OS. */
+@custom-variant motion-reduce {
+  &:where([data-motion='reduced'], [data-motion='reduced'] *) {
+    @slot;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    &:where(:root:not([data-motion='smooth']), :root:not([data-motion='smooth']) *) {
+      @slot;
+    }
+  }
+}
+
+* {
+  @variant motion-reduce {
+    &, &::before, &::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 }
 

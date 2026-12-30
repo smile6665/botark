@@ -136,6 +136,8 @@ export interface BotHubState {
   accounts: Record<string, BotAccount>
   /** Conversation per bot, keyed by bot id. */
   messages: Record<string, ChatMessage[]>
+  /** The prior conversation is still on screen while the selected session loads. */
+  isShowingPreviousTranscript: (botId: string) => boolean
   /** Unresolved sends survive replacement of the visible transcript. */
   geminiWebPending?: ChatMessage[]
   /** Bot ids whose reply is currently being generated. */
@@ -1445,6 +1447,10 @@ export const useBotStore = create<BotHubState>()(
     typing: {},
     activity: {},
     conversationEpochs: {},
+    isShowingPreviousTranscript: (botId) => {
+      const pending = transcriptTransitions.get(botId)
+      return pending !== undefined && pending.previous === get().messages[botId]
+    },
     getConversationEpoch: (botId) => {
       const epochs = get().conversationEpochs
       return epochs && Object.hasOwn(epochs, botId) ? epochs[botId]! : 0
