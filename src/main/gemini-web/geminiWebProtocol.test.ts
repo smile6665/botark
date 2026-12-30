@@ -249,6 +249,11 @@ describe('batchexecute request encoding', () => {
     expect(carbonInner[98]).toBe(1)
     const wsNeon = buildStreamGeneratePayload({ text: 'WS', modelNumber: 3, noHangSlot: 0 })
     expect(wsNeon[49]).toBe(0)
+    // Paid web-default (modelNumber defaults to 1, capacityTail=2) sets inner[49]=40; free tiers (1 or null,1) do not.
+    expect(buildStreamGeneratePayload({ text: 'Paid default', capacityTail: 2 })[49]).toBe(40)
+    expect(buildStreamGeneratePayload({ text: 'Free default', capacityTail: 1 })[49]).toBeNull()
+    expect(buildStreamGeneratePayload({ text: 'WS free default', capacityTail: 'null,1' })[49]).toBeNull()
+    expect(buildStreamGeneratePayload({ text: 'WS paid default', capacityTail: 'null,2' })[49]).toBe(40)
     expect(inner[0]).toEqual(['Follow up', 0, null, null, null, null, 0])
     expect((inner[2] as unknown[]).slice(0, 3)).toEqual(['c_abc', 'r_def', 'rc_ghi'])
     expect(inner[19]).toBe('helper')

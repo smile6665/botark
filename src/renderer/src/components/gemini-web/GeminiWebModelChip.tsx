@@ -69,7 +69,9 @@ export function GeminiWebModelChip({
     setModels([])
     setError(null)
     void loadPrefs()
-  }, [accountId, loadPrefs])
+    // Warm otAQ7b so web-default sends know the account tier and bypass BotGuard stalls.
+    void loadModels(false)
+  }, [accountId, loadPrefs, loadModels])
 
   useEffect(() => {
     setReportedModel(undefined)

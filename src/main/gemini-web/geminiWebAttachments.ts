@@ -120,11 +120,20 @@ function isAllowedUploadedMediaUrl(rawUrl: string): boolean {
   }
 }
 
+export type GeminiWebUploadTokenKind = 'contrib-path' | 'media-url' | 'relative-path' | 'other'
+
+export function classifyGeminiWebUploadTokenKind(fileId: string): GeminiWebUploadTokenKind {
+  if (fileId.startsWith('/contrib')) return 'contrib-path'
+  if (/^https:\/\//i.test(fileId)) return 'media-url'
+  if (fileId.startsWith('/')) return 'relative-path'
+  return 'other'
+}
+
 function isValidGeminiWebUploadToken(token: string): boolean {
   if (!token || token.length > MAX_UPLOAD_TOKEN_CHARS) return false
   if (/[\u0000-\u001f\u007f<>\\]/.test(token)) return false
   if (/^https?:\/\//i.test(token)) return isAllowedUploadedMediaUrl(token)
-  return /^[\w/.:=+%~-]+$/.test(token)
+  return token.startsWith('/') && /^\/[\w/.:=+%~-]+$/.test(token)
 }
 
 /**
@@ -276,9 +285,34 @@ export function validateGeminiWebAttachments(
   return { ok: true, items }
 }
 
+const GEMINI_WEB_IMAGE_EXTENSIONS: Record<GeminiWebSupportedImageMime, readonly string[]> = {
+  'image/png': ['.png'],
+  'image/jpeg': ['.jpg', '.jpeg'],
+  'image/webp': ['.webp'],
+  'image/gif': ['.gif']
+}
+
+export function sanitizeGeminiWebAttachmentName(name: string, mimeType: GeminiWebSupportedImageMime): string {
+  const cleaned = name.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() || 'image'
+  const lower = cleaned.toLowerCase()
+  const allowedExts = GEMINI_WEB_IMAGE_EXTENSIONS[mimeType]
+  if (allowedExts.some((ext) => lower.endsWith(ext))) return cleaned
+  return `${cleaned}${allowedExts[0]}`
+}
+
 export function buildGeminiWebAttachmentTuple(
-  refs: ReadonlyArray<Pick<GeminiWebAttachmentRef, 'fileId'>> | undefined
+  refs: ReadonlyArray<Pick<GeminiWebAttachmentRef, 'fileId' | 'name' | 'mimeType'>> | undefined
 ): unknown[] | null {
   if (!refs?.length) return null
-  return refs.map((ref) => [[ref.fileId], 1])
+  return refs.map((ref) => [
+    [ref.fileId, 1, null, ref.mimeType],
+    sanitizeGeminiWebAttachmentName(ref.name, ref.mimeType),
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    [0]
+  ])
 }

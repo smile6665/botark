@@ -116,13 +116,18 @@ export function buildGeminiWebModelHeaders(
   }
 }
 
-export function parseGeminiWebModels(raw: unknown): GeminiWebModelOption[] {
-  const byId = new Map<string, GeminiWebModelOption>()
+export function extractGeminiWebCapacityTail(raw: unknown): string | number {
   const root = asArr(raw)
   const tierFlags = (root ? asArr(root[16]) : null) ?? []
   const capabilityFlags = (root ? asArr(root[17]) : null) ?? []
   const { capacity, capacityField } = computeGeminiWebCapacity(tierFlags, capabilityFlags)
-  const capacityTail: string | number = capacityField === 13 ? `null,${capacity}` : capacity
+  return capacityField === 13 ? `null,${capacity}` : capacity
+}
+
+export function parseGeminiWebModels(raw: unknown): GeminiWebModelOption[] {
+  const byId = new Map<string, GeminiWebModelOption>()
+  const root = asArr(raw)
+  const capacityTail = extractGeminiWebCapacityTail(raw)
 
   const addTuple = (item: unknown) => {
     const arr = asArr(item)
@@ -767,7 +772,7 @@ export function buildStreamGenerateBody(
 
 export function buildStreamGeneratePayload(opts: {
   text: string
-  attachments?: ReadonlyArray<Pick<GeminiWebAttachmentRef, 'fileId'>>
+  attachments?: ReadonlyArray<Pick<GeminiWebAttachmentRef, 'fileId' | 'name' | 'mimeType'>>
   conversationId?: string
   responseId?: string
   candidateId?: string
@@ -817,7 +822,8 @@ export function buildStreamGeneratePayload(opts: {
   // bypasses the stall on consumer paid accounts (Workspace accounts use 0).
   const isNeon = modelNumber === 3 || opts.modelId === 'e6fa609c3fa255c0'
   const isCarbon = modelNumber === 8 || opts.modelId === '95a4c0abcba24364'
-  const isPaid = opts.capacityTail !== undefined && opts.capacityTail !== 1 && opts.capacityTail !== '1'
+  const tailStr = opts.capacityTail === undefined ? undefined : String(opts.capacityTail).trim()
+  const isPaid = tailStr !== undefined && tailStr !== '1' && tailStr !== 'null,1'
   const slot49 = typeof opts.noHangSlot === 'number' ? opts.noHangSlot : 40
   if (isCarbon) {
     inner[6] = [1]

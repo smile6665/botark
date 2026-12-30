@@ -1402,7 +1402,9 @@ describe('Gemini Web attachment uploads', () => {
     expect(streamUrl).toContain('/StreamGenerate')
     const inner = JSON.parse(JSON.parse(new URLSearchParams(String(streamReq.body)).get('f.req')!)[1])
     expect(inner[0][0]).toBe('What is in this image?')
-    expect(inner[0][3]).toEqual([[['https://lh3.googleusercontent.com/uploaded-shot=png'], 1]])
+    expect(inner[0][3]).toEqual([
+      [['https://lh3.googleusercontent.com/uploaded-shot=png', 1, null, 'image/png'], 'shot.png', null, null, null, null, null, null, [0]]
+    ])
   })
 
   it('allows sending an image without prompt text', async () => {
@@ -1434,7 +1436,9 @@ describe('Gemini Web attachment uploads', () => {
     const [, streamReq] = fetchRpc.mock.calls[3]!
     const inner = JSON.parse(JSON.parse(new URLSearchParams(String(streamReq.body)).get('f.req')!)[1])
     expect(inner[0][0]).toBe('')
-    expect(inner[0][3]).toEqual([[['/contrib/gemini/img-only'], 1]])
+    expect(inner[0][3]).toEqual([
+      [['/contrib/gemini/img-only', 1, null, 'image/png'], 'square.png', null, null, null, null, null, null, [0]]
+    ])
   })
 
   it('aborts an in-flight upload on cancelGeminiWebRun without calling StreamGenerate or emitting accepted', async () => {
@@ -1952,6 +1956,36 @@ describe('Gemini Web attachment uploads', () => {
     const streamCall = fetchRpc.mock.calls.find(([url]) => String(url).includes('/StreamGenerate'))!
     expect(new Headers(streamCall[1].headers).get('x-goog-ext-525001261-jspb')).toContain('"e6fa609c3fa255c0"')
     expect(await fetchGeminiWebModels('acct')).toHaveLength(2)
+  })
+
+  it('reuses cached otAQ7b capacityTail on web-default turns so paid accounts still set inner[49]=40', async () => {
+    const { fetchGeminiWebModels } = await import('./geminiWebClient')
+    const modelPayload = Array.from({ length: 18 }, () => null as unknown)
+    modelPayload[15] = [['e6fa609c3fa255c0', 'Neon', 'Deep analysis', null, null, null, null, null, null, null, null, null, null, null, null, null, null, 3]]
+    modelPayload[16] = [8]
+    fetchRpc
+      .mockResolvedValueOnce(htmlResponse(APP_HTML))
+      .mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('otAQ7b', modelPayload)}`, { status: 200 }))
+      .mockResolvedValueOnce(streamResponse([
+        ")]}'\n\n" + wrb('hNvQHb', [[[['c_defpaid123456', 'r_dp', 'rc_dp']], ['Fast default reply.']]])
+      ]))
+
+    expect(await fetchGeminiWebModels('acct')).toHaveLength(1)
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-web-default-paid',
+      text: 'Hi default',
+      onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    const streamCall = fetchRpc.mock.calls.find(([url]) => String(url).includes('/StreamGenerate'))!
+    const inner = JSON.parse(JSON.parse(new URLSearchParams(String(streamCall[1].body)).get('f.req')!)[1])
+    expect(inner[49]).toBe(40)
+    expect(inner[79]).toBe(1)
+    expect(new Headers(streamCall[1].headers).get('x-goog-ext-525001261-jspb')).toContain('[1,null,null,null,null,')
   })
 
   it('invalidates cached models and page handles on invalidateGeminiWebBootstrap', async () => {
@@ -2822,7 +2856,9 @@ describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regre
     expect(uploadCalls).toHaveLength(image ? 2 : 0)
     if (image) {
       const inner = JSON.parse(JSON.parse(form.get('f.req')!)[1])
-      expect(inner[0][3]).toEqual([[['/contrib/gemini/refresh-once'], 1]])
+      expect(inner[0][3]).toEqual([
+        [['/contrib/gemini/refresh-once', 1, null, 'image/png'], 'shot.png', null, null, null, null, null, null, [0]]
+      ])
     }
   })
 
@@ -3094,5 +3130,49 @@ describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regre
     }).catch((err) => { uploadErr = err })
     expect(uploadErr).toMatchObject({ status: 504, code: 'NETWORK' })
     expect((uploadErr as { deliveryUnconfirmed?: boolean }).deliveryUnconfirmed).toBeUndefined()
+  })
+
+  it('logs redacted attachment diagnostics and content-type when StreamGenerate rejects an image turn with HTTP 400', async () => {
+    const sessionUrl = 'https://content-push.googleapis.com/upload/?upload_id=bad-400&upload_protocol=resumable'
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    fetchRpc
+      .mockResolvedValueOnce(htmlResponse(APP_HTML))
+      .mockResolvedValueOnce(new Response(null, {
+        status: 200,
+        headers: { 'x-goog-upload-status': 'active', 'x-goog-upload-url': sessionUrl }
+      }))
+      .mockResolvedValueOnce(new Response('/contrib_service/ttl_1d/tok-400', {
+        status: 200,
+        headers: { 'x-goog-upload-status': 'final' }
+      }))
+      .mockResolvedValueOnce(new Response('bad', {
+        status: 400,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'content-length': '3' }
+      }))
+
+    try {
+      await expect(sendAndStreamGeminiWebMessage({
+        accountId: 'acct',
+        conversationId: 'bot-1',
+        clientMessageId: 'msg-img-400',
+        text: 'Describe',
+        attachments: [{ name: 'shot.png', mimeType: 'image/png', size: pngBytes.length, dataBase64: pngBase64 }],
+        onEvent: () => undefined
+      })).rejects.toMatchObject({ status: 400, message: 'Gemini Web StreamGenerate HTTP 400 (with 1 attachment)' })
+
+      const streamLog = warnSpy.mock.calls.find((call) => call[0] === '[gemini-web-stream]')
+      expect(streamLog).toBeDefined()
+      const entry = JSON.parse(String(streamLog![1]))
+      expect(entry).toMatchObject({
+        httpStatus: 400,
+        attachmentCount: 1,
+        uploadTokenKind: 'contrib-path',
+        httpErrorContentType: 'text/html',
+        httpErrorContentLength: 3
+      })
+      expect(String(streamLog![1])).not.toContain('tok-400')
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

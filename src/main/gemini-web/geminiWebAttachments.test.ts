@@ -106,6 +106,8 @@ describe('Gemini Web attachment upload protocol', () => {
     expect(parseGeminiWebUploadResponse('<html><body>Bad request</body></html>', 'final')).toBeNull()
     expect(parseGeminiWebUploadResponse('https://evil.com/steal-token', 'final')).toBeNull()
     expect(parseGeminiWebUploadResponse('{"error":{"code":500}}', 'final')).toBeNull()
+    expect(parseGeminiWebUploadResponse('{"error":"invalid_argument"}', 'final')).toBeNull()
+    expect(parseGeminiWebUploadResponse('bad_request', 'final')).toBeNull()
     expect(parseGeminiWebUploadResponse('x'.repeat(65 * 1024), 'final')).toBeNull()
   })
 
@@ -212,14 +214,20 @@ describe('Gemini Web attachment upload protocol', () => {
 
     const refs = [
       { fileId: '/contrib/gemini/upload-1', name: 'one.png', mimeType: 'image/png' as const },
-      { fileId: 'https://lh3.googleusercontent.com/upload-2', name: 'two.webp', mimeType: 'image/webp' as const }
+      { fileId: 'https://lh3.googleusercontent.com/upload-2', name: 'two', mimeType: 'image/webp' as const },
+      { fileId: '/contrib_service/ttl_1d/upload-3', name: 'three\r\n.jpeg', mimeType: 'image/jpeg' as const }
+    ]
+    const expectedTuples = [
+      [['/contrib/gemini/upload-1', 1, null, 'image/png'], 'one.png', null, null, null, null, null, null, [0]],
+      [['https://lh3.googleusercontent.com/upload-2', 1, null, 'image/webp'], 'two.webp', null, null, null, null, null, null, [0]],
+      [['/contrib_service/ttl_1d/upload-3', 1, null, 'image/jpeg'], 'three .jpeg', null, null, null, null, null, null, [0]]
     ]
     const payload = buildStreamGeneratePayload({ text: 'Compare these', attachments: refs, conversationId: 'c_1' })
     expect(payload[0]).toEqual([
       'Compare these',
       0,
       null,
-      [[['/contrib/gemini/upload-1'], 1], [['https://lh3.googleusercontent.com/upload-2'], 1]],
+      expectedTuples,
       null,
       null,
       0
@@ -228,6 +236,6 @@ describe('Gemini Web attachment upload protocol', () => {
     const params = new URLSearchParams(body)
     expect(params.get('at')).toBe('at-tok')
     const inner = JSON.parse(JSON.parse(params.get('f.req')!)[1])
-    expect(inner[0][3]).toEqual([[['/contrib/gemini/upload-1'], 1], [['https://lh3.googleusercontent.com/upload-2'], 1]])
+    expect(inner[0][3]).toEqual(expectedTuples)
   })
 })

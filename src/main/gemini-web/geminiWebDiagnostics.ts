@@ -254,6 +254,10 @@ export interface GeminiWebStreamDiagnostic {
   cursorMs?: number
   bootstrapMs?: number
   uploadMs?: number
+  attachmentCount?: number
+  uploadTokenKind?: 'contrib-path' | 'media-url' | 'relative-path' | 'other'
+  httpErrorContentType?: string
+  httpErrorContentLength?: number
   headersMs?: number
   firstByteMs?: number
   lastByteMs?: number
@@ -294,6 +298,13 @@ export interface GeminiWebStreamDiagnostic {
   bufferTailLen?: number
 }
 
+const VALID_UPLOAD_TOKEN_KINDS = new Set(['contrib-path', 'media-url', 'relative-path', 'other'])
+
+function sanitizeContentType(value: string | undefined): string | undefined {
+  const bare = value?.split(';')[0]?.trim().toLowerCase()
+  return bare && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(bare) && bare.length <= 64 ? bare : undefined
+}
+
 const VALID_FRAME_LENGTH_UNITS = new Set(['utf16-chars', 'utf8-bytes', 'utf16-lf-inclusive', 'line-fallback'])
 const VALID_ENVELOPE_KINDS = new Set([
   'wrb.fr', 'wrb.fr-empty', 'wrb.fr-error', 'wrb.fr-control',
@@ -318,7 +329,7 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
   if (code) entry.errorCode = code
   if (event.redirectKind && REDIRECT_KINDS.has(event.redirectKind)) entry.redirectKind = event.redirectKind
   const timingFields = [
-    'prepareMs', 'cursorMs', 'bootstrapMs', 'uploadMs',
+    'prepareMs', 'cursorMs', 'bootstrapMs', 'uploadMs', 'attachmentCount', 'httpErrorContentLength',
     'headersMs', 'firstByteMs', 'lastByteMs', 'bytesReceived', 'chunkCount', 'firstDecodedFrameMs', 'firstRpcMs',
     'firstFrameMs', 'firstTextMs', 'streamEmitMs', 'totalMs'
   ] as const
@@ -326,6 +337,11 @@ export function logGeminiWebStreamDiagnostic(event: GeminiWebStreamDiagnostic): 
     const val = event[field]
     if (typeof val === 'number' && Number.isFinite(val)) entry[field] = Math.max(0, Math.round(val))
   }
+  if (event.uploadTokenKind && VALID_UPLOAD_TOKEN_KINDS.has(event.uploadTokenKind)) {
+    entry.uploadTokenKind = event.uploadTokenKind
+  }
+  const httpErrorContentType = sanitizeContentType(event.httpErrorContentType)
+  if (httpErrorContentType) entry.httpErrorContentType = httpErrorContentType
   if (typeof event.bootstrapCacheHit === 'boolean') entry.bootstrapCacheHit = event.bootstrapCacheHit
   if (typeof event.cursorCacheHit === 'boolean') entry.cursorCacheHit = event.cursorCacheHit
   const historyCheck = sanitizeReason(event.historyCheck)

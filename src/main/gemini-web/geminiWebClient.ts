@@ -52,7 +52,9 @@ import {
   buildRenameConversationPayload,
   buildStreamGenerateBody,
   buildStreamGeneratePayload,
+  classifyGeminiWebUploadTokenKind,
   extractGeminiWebBootstrap,
+  extractGeminiWebCapacityTail,
   GEMINI_WEB_APP_URL,
   GEMINI_WEB_BATCH_EXTENSION_HEADERS,
   GEMINI_WEB_COOKIE_ORIGINS,
@@ -81,6 +83,7 @@ import {
   type GeminiWebSupportedImageMime,
   type GeminiWebTurnCursor,
   type GeminiWebTurnEvent,
+  type GeminiWebUploadTokenKind,
   type GeminiWebUserProfile
 } from './geminiWebProtocol'
 
@@ -92,6 +95,8 @@ export interface GeminiWebAccountPrefs {
 }
 
 const modelCatalogCache = new Map<string, { generation: number; models: GeminiWebModelOption[]; fetchedAt: number }>()
+const accountCapacityCache = new Map<string, { generation: number; capacityTail: string | number }>()
+const modelCatalogInFlight = new Map<string, Promise<GeminiWebModelOption[]>>()
 const MODEL_CATALOG_TTL_MS = 5 * 60_000
 
 interface ActiveRun {
@@ -330,6 +335,12 @@ export function setGeminiWebAccountPrefs(accountId: string, patch: Partial<Gemin
   return next
 }
 
+function getCachedGeminiWebCapacityTail(accountId: string): string | number | undefined {
+  const cached = accountCapacityCache.get(accountId)
+  if (!cached || cached.generation !== getAccountGeneration(accountId)) return undefined
+  return cached.capacityTail
+}
+
 export async function fetchGeminiWebModels(
   accountId: string,
   opts?: { forceRefresh?: boolean }
@@ -339,27 +350,38 @@ export async function fetchGeminiWebModels(
   if (!opts?.forceRefresh && cached && cached.generation === generation && Date.now() - cached.fetchedAt < MODEL_CATALOG_TTL_MS) {
     return cached.models
   }
-  try {
-    const raw = await callGeminiWebRpc(accountId, {
-      rpcId: GEMINI_WEB_RPC_IDS.GET_USER_STATUS,
-      payload: []
-    })
-    const models = parseGeminiWebModels(raw)
-    if (getAccountGeneration(accountId) === generation) {
-      modelCatalogCache.set(accountId, { generation, models, fetchedAt: Date.now() })
+  const inFlight = !opts?.forceRefresh ? modelCatalogInFlight.get(accountId) : undefined
+  if (inFlight) return inFlight
+  let task!: Promise<GeminiWebModelOption[]>
+  task = (async (): Promise<GeminiWebModelOption[]> => {
+    try {
+      const raw = await callGeminiWebRpc(accountId, {
+        rpcId: GEMINI_WEB_RPC_IDS.GET_USER_STATUS,
+        payload: []
+      })
+      const models = parseGeminiWebModels(raw)
+      const capacityTail = extractGeminiWebCapacityTail(raw)
+      if (getAccountGeneration(accountId) === generation) {
+        modelCatalogCache.set(accountId, { generation, models, fetchedAt: Date.now() })
+        accountCapacityCache.set(accountId, { generation, capacityTail })
+      }
+      return models
+    } catch (error) {
+      if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
+        throw error
+      }
+      const stillFresh = Boolean(
+        cached &&
+        cached.generation === generation &&
+        Date.now() - cached.fetchedAt < MODEL_CATALOG_TTL_MS
+      )
+      return stillFresh ? cached!.models : []
+    } finally {
+      if (modelCatalogInFlight.get(accountId) === task) modelCatalogInFlight.delete(accountId)
     }
-    return models
-  } catch (error) {
-    if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
-      throw error
-    }
-    const stillFresh = Boolean(
-      cached &&
-      cached.generation === generation &&
-      Date.now() - cached.fetchedAt < MODEL_CATALOG_TTL_MS
-    )
-    return stillFresh ? cached!.models : []
-  }
+  })()
+  modelCatalogInFlight.set(accountId, task)
+  return task
 }
 
 export function listGeminiWebAccounts(): string[] {
@@ -373,6 +395,8 @@ export function clearGeminiWebAccountState(accountId: string): void {
   accountPrefs.delete(accountId)
   accountSessionUuids.delete(accountId)
   modelCatalogCache.delete(accountId)
+  accountCapacityCache.delete(accountId)
+  modelCatalogInFlight.delete(accountId)
   knownAccounts.delete(accountId)
   for (const key of [...bootstrapCache.keys()]) {
     if (key.startsWith(`${accountId}:`)) bootstrapCache.delete(key)
@@ -422,6 +446,8 @@ export function cancelAllGeminiWebRuns(target: string): void {
 export function invalidateGeminiWebBootstrap(accountId: string): void {
   bumpBootstrapEpoch(accountId)
   modelCatalogCache.delete(accountId)
+  accountCapacityCache.delete(accountId)
+  modelCatalogInFlight.delete(accountId)
   for (const key of [...bootstrapCache.keys()]) {
     if (key.startsWith(`${accountId}:`)) bootstrapCache.delete(key)
   }
@@ -1858,6 +1884,10 @@ export async function sendAndStreamGeminiWebMessage(
       })
       : []
     timings.uploadMs = preflight.items.length > 0 ? Date.now() - uploadStart : 0
+    if (uploadedAttachments.length > 0) {
+      timings.attachmentCount = uploadedAttachments.length
+      timings.uploadTokenKind = classifyGeminiWebUploadTokenKind(uploadedAttachments[0]!.fileId)
+    }
 
     const clientTurnId = randomUUID().toUpperCase()
     const requestedModelId = frozenModelId
@@ -1910,6 +1940,10 @@ export async function sendAndStreamGeminiWebMessage(
           candidateId: safeCandidateId
         }
       : undefined
+    const effectiveCapacityTail = selectedModel?.capacityTail ?? getCachedGeminiWebCapacityTail(accountId)
+    if (effectiveCapacityTail !== undefined && timings.modelCapacity === undefined) {
+      timings.modelCapacity = String(effectiveCapacityTail)
+    }
     const payload = buildStreamGeneratePayload({
       text,
       attachments: uploadedAttachments,
@@ -1921,7 +1955,7 @@ export async function sendAndStreamGeminiWebMessage(
       clientTurnId,
       modelId: selectedModel?.id,
       modelNumber: selectedModel?.modelNumber,
-      capacityTail: selectedModel?.capacityTail
+      capacityTail: effectiveCapacityTail
     })
 
     onEvent({
@@ -2023,16 +2057,26 @@ export async function sendAndStreamGeminiWebMessage(
       throw redirectErr
     }
     if (!response.ok) {
+      const errContentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+      const errContentLenRaw = response.headers.get('content-length')
+      const errContentLen = errContentLenRaw && /^\d+$/.test(errContentLenRaw.trim())
+        ? Number(errContentLenRaw.trim())
+        : undefined
       void response.body?.cancel().catch(() => undefined)
       if (response.status === 401 || response.status === 403) invalidateGeminiWebBootstrap(accountId)
+      const attachmentSuffix = uploadedAttachments.length > 0
+        ? ` (with ${uploadedAttachments.length} attachment${uploadedAttachments.length === 1 ? '' : 's'})`
+        : ''
       const httpErr = response.status === 429
         ? new GeminiWebRpcError(429, 'Gemini Web rate limit reached (HTTP 429)', 'RATE_LIMITED')
-        : new GeminiWebRpcError(response.status, `Gemini Web StreamGenerate HTTP ${response.status}`)
+        : new GeminiWebRpcError(response.status, `Gemini Web StreamGenerate HTTP ${response.status}${attachmentSuffix}`)
       logGeminiWebStreamDiagnostic({
         phase: 'headers',
         outcome: response.status === 429 ? 'rate-limited' : response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden' : 'error',
         httpStatus: response.status,
         errorCode: httpErr.code,
+        ...(errContentType ? { httpErrorContentType: errContentType } : {}),
+        ...(errContentLen !== undefined ? { httpErrorContentLength: errContentLen } : {}),
         elapsedMs: timings.headersMs,
         headersReceived: true,
         firstFrameReceived: false,
@@ -2160,6 +2204,10 @@ interface GeminiWebStreamTimings {
   cursorMs?: number
   bootstrapMs?: number
   uploadMs?: number
+  attachmentCount?: number
+  uploadTokenKind?: GeminiWebUploadTokenKind
+  httpErrorContentType?: string
+  httpErrorContentLength?: number
   headersMs?: number
   firstByteMs?: number
   lastByteMs?: number

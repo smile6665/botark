@@ -75,7 +75,8 @@ Gemini Web's frontend (`BardChatUi`) uses Google's Wiz bootstrap + `batchexecute
    - `StreamGenerate` (`POST /_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate`):
      `f.req=JSON.stringify([null, JSON.stringify(inner)])&at=<SNlM0e>`, with `inner[0]` prompt,
      `inner[1]` language, `inner[2]` `[c_id, r_id, rc_id, ...]` cursor, and `inner[19]` optional Gem ID.
-     When outgoing image attachments are present, `inner[0][3]` carries one `[[<uploadedFileRef>], 1]`
+     When outgoing image attachments are present, `inner[0][3]` carries one
+     `[[<uploadedFileRef>, 1, null, <mimeType>], <filename>, null, null, null, null, null, null, [0]]`
      tuple per uploaded image (text-only turns keep `inner[0][3] = null`).
      Streamed candidate snapshots are reassembled by `GeminiWebStreamAccumulator`.
    - `MaZiqc`: conversation list (falls back to `/app` bootstrap conversations if empty or rotated).
@@ -104,7 +105,8 @@ Gemini Web's frontend (`BardChatUi`) uses Google's Wiz bootstrap + `batchexecute
      `x-goog-upload-offset: 0` with the raw image bytes.
    - The finalize body (`x-goog-upload-status: final`) returns the file token (bare `/contrib/...`
      token, `lh3.googleusercontent.com` URL, or XSSI/JSON-wrapped token), which is validated and
-     inserted into `StreamGenerate` `inner[0][3]` as `[[<fileRef>], 1]`.
+     inserted into `StreamGenerate` `inner[0][3]` as
+     `[[<fileRef>, 1, null, <mimeType>], <filename>, null, null, null, null, null, null, [0]]`.
    - Uploading emits a neutral `uploading` busy activity but **does not** fire `onAccepted`;
      acceptance still happens only when `StreamGenerate` acknowledges the turn, so failed or
      cancelled uploads remain safe to retry. `cancelRun` aborts any in-flight upload `fetch`.
