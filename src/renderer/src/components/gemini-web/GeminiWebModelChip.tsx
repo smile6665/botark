@@ -81,12 +81,17 @@ export function GeminiWebModelChip({
     const b = gwBridge()
     if (!b?.onEvent || !accountId) return
     return b.onEvent((event) => {
-      if (event.type !== 'stream' || event.accountId !== accountId || !event.reportedModel) return
+      if (event.accountId !== accountId) return
+      if (event.type === 'login' && event.signedIn) {
+        void loadModels(false)
+        return
+      }
+      if (event.type !== 'stream' || !event.reportedModel) return
       // Scope reported model strictly to the currently viewed session when known.
       if (activeSessionId && event.sessionId && event.sessionId !== activeSessionId) return
       setReportedModel(event.reportedModel)
     })
-  }, [accountId, activeSessionId])
+  }, [accountId, activeSessionId, loadModels])
 
   useEffect(() => {
     if (!open) return

@@ -123,6 +123,7 @@ function isAllowedUploadedMediaUrl(rawUrl: string): boolean {
 export type GeminiWebUploadTokenKind = 'contrib-path' | 'media-url' | 'relative-path' | 'other'
 
 export function classifyGeminiWebUploadTokenKind(fileId: string): GeminiWebUploadTokenKind {
+  if (fileId.startsWith('//')) return 'other'
   if (fileId.startsWith('/contrib')) return 'contrib-path'
   if (/^https:\/\//i.test(fileId)) return 'media-url'
   if (fileId.startsWith('/')) return 'relative-path'
@@ -133,6 +134,8 @@ function isValidGeminiWebUploadToken(token: string): boolean {
   if (!token || token.length > MAX_UPLOAD_TOKEN_CHARS) return false
   if (/[\u0000-\u001f\u007f<>\\]/.test(token)) return false
   if (/^https?:\/\//i.test(token)) return isAllowedUploadedMediaUrl(token)
+  if (token.startsWith('//')) return false
+  if (/(?:^|\/)(?:\.\.|%2e%2e)(?:\/|$)/i.test(token)) return false
   return token.startsWith('/') && /^\/[\w/.:=+%~-]+$/.test(token)
 }
 
@@ -167,6 +170,9 @@ export function parseGeminiWebUploadResponse(rawBody: string, uploadStatusHeader
       }
       if (typeof node === 'object') {
         const record = node as Record<string, unknown>
+        if (record.error !== undefined && record.error !== null && record.error !== false) {
+          return
+        }
         for (const key of ['fileId', 'file_id', 'id', 'token', 'url', 'mediaKey']) {
           const value = record[key]
           if (typeof value === 'string' && value.trim()) candidates.push(value.trim())

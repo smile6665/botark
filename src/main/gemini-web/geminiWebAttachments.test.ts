@@ -107,8 +107,22 @@ describe('Gemini Web attachment upload protocol', () => {
     expect(parseGeminiWebUploadResponse('https://evil.com/steal-token', 'final')).toBeNull()
     expect(parseGeminiWebUploadResponse('{"error":{"code":500}}', 'final')).toBeNull()
     expect(parseGeminiWebUploadResponse('{"error":"invalid_argument"}', 'final')).toBeNull()
+    expect(parseGeminiWebUploadResponse('{"error":"/rpc/invalid_argument"}', 'final')).toBeNull()
+    expect(parseGeminiWebUploadResponse('{"error":{"code":400,"message":"bad request","path":"/v1/upload"}}', 'final')).toBeNull()
+    expect(parseGeminiWebUploadResponse('{"error":"invalid_argument","detail":"/bad_request"}', 'final')).toBeNull()
+    expect(parseGeminiWebUploadResponse('//evil.com/steal-token', 'final')).toBeNull()
+    expect(parseGeminiWebUploadResponse('/contrib/../../etc/passwd', 'final')).toBeNull()
+    expect(parseGeminiWebUploadResponse('/contrib/%2e%2e/secret', 'final')).toBeNull()
     expect(parseGeminiWebUploadResponse('bad_request', 'final')).toBeNull()
     expect(parseGeminiWebUploadResponse('x'.repeat(65 * 1024), 'final')).toBeNull()
+  })
+
+  it('does not classify protocol-relative URLs as relative-path tokens', async () => {
+    const { classifyGeminiWebUploadTokenKind } = await import('./geminiWebAttachments')
+    expect(classifyGeminiWebUploadTokenKind('//evil.com/steal-token')).toBe('other')
+    expect(classifyGeminiWebUploadTokenKind('/contrib_service/ttl_1d/tok')).toBe('contrib-path')
+    expect(classifyGeminiWebUploadTokenKind('https://lh3.googleusercontent.com/x')).toBe('media-url')
+    expect(classifyGeminiWebUploadTokenKind('/file-d/token-1')).toBe('relative-path')
   })
 
   it('validates supported image types, magic bytes, count, and size limits before upload', () => {

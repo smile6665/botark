@@ -116,12 +116,30 @@ export function buildGeminiWebModelHeaders(
   }
 }
 
+export function hasGeminiWebCapacityInfo(raw: unknown): boolean {
+  const root = asArr(raw)
+  if (!root) return false
+  return Boolean(asArr(root[16]) || asArr(root[17]))
+}
+
 export function extractGeminiWebCapacityTail(raw: unknown): string | number {
   const root = asArr(raw)
   const tierFlags = (root ? asArr(root[16]) : null) ?? []
   const capabilityFlags = (root ? asArr(root[17]) : null) ?? []
   const { capacity, capacityField } = computeGeminiWebCapacity(tierFlags, capabilityFlags)
   return capacityField === 13 ? `null,${capacity}` : capacity
+}
+
+function isPaidGeminiWebCapacityTail(tail: string | number | undefined): boolean {
+  if (tail === undefined) return false
+  const normalized = typeof tail === 'number' && Number.isFinite(tail)
+    ? String(Math.trunc(tail))
+    : typeof tail === 'string'
+      ? tail.trim().replace(/\s+/g, '')
+      : ''
+  if (!/^(?:null,)?\d+$/.test(normalized)) return false
+  const numeric = Number(normalized.replace(/^null,/, ''))
+  return Number.isFinite(numeric) && numeric >= 2
 }
 
 export function parseGeminiWebModels(raw: unknown): GeminiWebModelOption[] {
@@ -822,8 +840,7 @@ export function buildStreamGeneratePayload(opts: {
   // bypasses the stall on consumer paid accounts (Workspace accounts use 0).
   const isNeon = modelNumber === 3 || opts.modelId === 'e6fa609c3fa255c0'
   const isCarbon = modelNumber === 8 || opts.modelId === '95a4c0abcba24364'
-  const tailStr = opts.capacityTail === undefined ? undefined : String(opts.capacityTail).trim()
-  const isPaid = tailStr !== undefined && tailStr !== '1' && tailStr !== 'null,1'
+  const isPaid = isPaidGeminiWebCapacityTail(opts.capacityTail)
   const slot49 = typeof opts.noHangSlot === 'number' ? opts.noHangSlot : 40
   if (isCarbon) {
     inner[6] = [1]

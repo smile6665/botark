@@ -3175,4 +3175,174 @@ describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regre
       warnSpy.mockRestore()
     }
   })
+
+  function buildOtPayload(id: string, label: string, tierFlag: number | null): unknown[] {
+    const payload = Array.from({ length: 18 }, () => null as unknown)
+    payload[15] = [[id, label, 'desc', null, null, null, null, null, null, null, null, null, null, null, null, null, null, 3]]
+    if (tierFlag !== null) payload[16] = [tierFlag]
+    return payload
+  }
+
+  function makeDeferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((res) => { resolve = res })
+    return { promise, resolve }
+  }
+
+  async function sendWebDefaultAndGetInner(accountId: string, clientMessageId: string): Promise<unknown[]> {
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId,
+      conversationId: 'bot-1',
+      clientMessageId,
+      text: 'Hi default',
+      onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+    const streamCalls = fetchRpc.mock.calls.filter(([url]) => String(url).includes('/StreamGenerate'))
+    const lastStream = streamCalls[streamCalls.length - 1]!
+    return JSON.parse(JSON.parse(new URLSearchParams(String(lastStream[1].body)).get('f.req')!)[1])
+  }
+
+  it('drops stale in-flight otAQ7b responses after invalidateGeminiWebBootstrap', async () => {
+    const { fetchGeminiWebModels, invalidateGeminiWebBootstrap } = await import('./geminiWebClient')
+    const staleOt = makeDeferred<Response>()
+    fetchRpc.mockImplementation(async (url) => {
+      const s = String(url)
+      if (s.includes('/app')) return htmlResponse(APP_HTML)
+      if (s.includes('otAQ7b')) return staleOt.promise
+      return streamResponse([")]}\'\n\n" + wrb('hNvQHb', [[[['c_inv123456789', 'r_inv', 'rc_inv']], ['ok']]])])
+    })
+
+    const pending = fetchGeminiWebModels('acct')
+    await vi.waitFor(() => expect(fetchRpc.mock.calls.some(([u]) => String(u).includes('otAQ7b'))).toBe(true))
+    invalidateGeminiWebBootstrap('acct')
+    staleOt.resolve(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'StalePaid', 8))}`, { status: 200 }))
+    await pending
+
+    fetchRpc.mockImplementation(async (url) => {
+      const s = String(url)
+      if (s.includes('/app')) return htmlResponse(APP_HTML)
+      if (s.includes('otAQ7b')) return new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('2222222222222222', 'FreshFree', null))}`, { status: 200 })
+      return streamResponse([")]}\'\n\n" + wrb('hNvQHb', [[[['c_inv123456789', 'r_inv2', 'rc_inv2']], ['ok']]])])
+    })
+    const refreshed = await fetchGeminiWebModels('acct')
+    expect(refreshed.map((m) => m.id)).toEqual(['2222222222222222'])
+    const inner = await sendWebDefaultAndGetInner('acct', 'msg-inv-stale')
+    expect(inner[49]).toBeNull()
+  })
+
+  it('prevents an older otAQ7b request from overwriting a newer forceRefresh result', async () => {
+    const { fetchGeminiWebModels } = await import('./geminiWebClient')
+    const olderOt = makeDeferred<Response>()
+    const newerOt = makeDeferred<Response>()
+    let otCall = 0
+    fetchRpc.mockImplementation(async (url) => {
+      const s = String(url)
+      if (s.includes('/app')) return htmlResponse(APP_HTML)
+      if (s.includes('otAQ7b')) return ++otCall === 1 ? olderOt.promise : newerOt.promise
+      return streamResponse([")]}\'\n\n" + wrb('hNvQHb', [[[['c_race12345678', 'r_rc', 'rc_rc']], ['ok']]])])
+    })
+
+    const older = fetchGeminiWebModels('acct')
+    await vi.waitFor(() => expect(otCall).toBe(1))
+    const newer = fetchGeminiWebModels('acct', { forceRefresh: true })
+    await vi.waitFor(() => expect(otCall).toBe(2))
+
+    newerOt.resolve(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('2222222222222222', 'FreshFree', null))}`, { status: 200 }))
+    await newer
+    olderOt.resolve(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'StalePaid', 8))}`, { status: 200 }))
+    await older
+
+    expect((await fetchGeminiWebModels('acct')).map((m) => m.id)).toEqual(['2222222222222222'])
+    const inner = await sendWebDefaultAndGetInner('acct', 'msg-race')
+    expect(inner[49]).toBeNull()
+  })
+
+  it('keeps otAQ7b deduplicated across its own 401 retry', async () => {
+    const { fetchGeminiWebModels } = await import('./geminiWebClient')
+    const retryOt = makeDeferred<Response>()
+    let otCount = 0
+    fetchRpc.mockImplementation(async (url) => {
+      const s = String(url)
+      if (s.includes('/app')) return htmlResponse(APP_HTML)
+      if (s.includes('otAQ7b')) {
+        otCount += 1
+        if (otCount === 1) return new Response('unauthorized', { status: 401 })
+        return retryOt.promise
+      }
+      return new Response('', { status: 200 })
+    })
+
+    const p1 = fetchGeminiWebModels('acct')
+    await vi.waitFor(() => expect(otCount).toBe(2))
+    const p2 = fetchGeminiWebModels('acct')
+    retryOt.resolve(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'Paid', 8))}`, { status: 200 }))
+    const [m1, m2] = await Promise.all([p1, p2])
+    expect(otCount).toBe(2)
+    expect(m1.map((m) => m.id)).toEqual(['1111111111111111'])
+    expect(m2.map((m) => m.id)).toEqual(['1111111111111111'])
+  })
+
+  it('expires accountCapacityCache after MODEL_CATALOG_TTL_MS', async () => {
+    vi.useFakeTimers()
+    try {
+      const { fetchGeminiWebModels } = await import('./geminiWebClient')
+      fetchRpc
+        .mockResolvedValueOnce(htmlResponse(APP_HTML))
+        .mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'Paid', 8))}`, { status: 200 }))
+        .mockResolvedValueOnce(htmlResponse(APP_HTML))
+        .mockResolvedValueOnce(streamResponse([")]}\'\n\n" + wrb('hNvQHb', [[[['c_ttl123456789', 'r_ttl', 'rc_ttl']], ['ok']]])]))
+
+      expect(await fetchGeminiWebModels('acct')).toHaveLength(1)
+      vi.advanceTimersByTime(5 * 60_000 + 1)
+      const inner = await sendWebDefaultAndGetInner('acct', 'msg-ttl')
+      expect(inner[49]).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('awaits in-flight otAQ7b prefetch on web-default turns and re-warms after invalidation', async () => {
+    const { fetchGeminiWebModels, invalidateGeminiWebBootstrap } = await import('./geminiWebClient')
+    const otDeferred = makeDeferred<Response>()
+    fetchRpc.mockImplementation(async (url) => {
+      const s = String(url)
+      if (s.includes('/app')) return htmlResponse(APP_HTML)
+      if (s.includes('otAQ7b')) return otDeferred.promise
+      return streamResponse([")]}\'\n\n" + wrb('hNvQHb', [[[['c_wait12345678', 'r_w', 'rc_w']], ['ok']]])])
+    })
+
+    const prefetch = fetchGeminiWebModels('acct')
+    await vi.waitFor(() => expect(fetchRpc.mock.calls.some(([u]) => String(u).includes('otAQ7b'))).toBe(true))
+    const sendPromise = sendWebDefaultAndGetInner('acct', 'msg-wait')
+    await Promise.resolve()
+    otDeferred.resolve(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'Paid', 8))}`, { status: 200 }))
+    const [innerWhileInFlight] = await Promise.all([sendPromise, prefetch])
+    expect(innerWhileInFlight[49]).toBe(40)
+
+    fetchRpc.mockImplementation(async (url) => {
+      const s = String(url)
+      if (s.includes('/app')) return htmlResponse(APP_HTML)
+      if (s.includes('otAQ7b')) return new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'Paid', 8))}`, { status: 200 })
+      return streamResponse([")]}\'\n\n" + wrb('hNvQHb', [[[['c_wait12345678', 'r_w2', 'rc_w2']], ['ok']]])])
+    })
+    invalidateGeminiWebBootstrap('acct')
+    const innerAfterInv = await sendWebDefaultAndGetInner('acct', 'msg-after-inv')
+    expect(innerAfterInv[49]).toBe(40)
+  })
+
+  it('does not overwrite cached paid capacityTail on empty otAQ7b responses', async () => {
+    const { fetchGeminiWebModels } = await import('./geminiWebClient')
+    fetchRpc
+      .mockResolvedValueOnce(htmlResponse(APP_HTML))
+      .mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'Paid', 8))}`, { status: 200 }))
+      .mockResolvedValueOnce(new Response(")]}'\n\n", { status: 200 }))
+      .mockResolvedValueOnce(streamResponse([")]}\'\n\n" + wrb('hNvQHb', [[[['c_emp123456789', 'r_e', 'rc_e']], ['ok']]])]))
+
+    expect(await fetchGeminiWebModels('acct')).toHaveLength(1)
+    expect(await fetchGeminiWebModels('acct', { forceRefresh: true })).toEqual([])
+    const inner = await sendWebDefaultAndGetInner('acct', 'msg-empty-ot')
+    expect(inner[49]).toBe(40)
+  })
 })

@@ -55,6 +55,7 @@ import {
   classifyGeminiWebUploadTokenKind,
   extractGeminiWebBootstrap,
   extractGeminiWebCapacityTail,
+  hasGeminiWebCapacityInfo,
   GEMINI_WEB_APP_URL,
   GEMINI_WEB_BATCH_EXTENSION_HEADERS,
   GEMINI_WEB_COOKIE_ORIGINS,
@@ -95,7 +96,9 @@ export interface GeminiWebAccountPrefs {
 }
 
 const modelCatalogCache = new Map<string, { generation: number; models: GeminiWebModelOption[]; fetchedAt: number }>()
-const accountCapacityCache = new Map<string, { generation: number; capacityTail: string | number }>()
+const accountCapacityCache = new Map<string, { generation: number; capacityTail: string | number; fetchedAt: number }>()
+const accountCapacityNeedsRefresh = new Set<string>()
+const modelCatalogEpochs = new Map<string, number>()
 const modelCatalogInFlight = new Map<string, Promise<GeminiWebModelOption[]>>()
 const MODEL_CATALOG_TTL_MS = 5 * 60_000
 
@@ -335,10 +338,54 @@ export function setGeminiWebAccountPrefs(accountId: string, patch: Partial<Gemin
   return next
 }
 
+function getModelCatalogEpoch(accountId: string): number {
+  return modelCatalogEpochs.get(accountId) ?? 0
+}
+
+function bumpModelCatalogEpoch(accountId: string): number {
+  const next = getModelCatalogEpoch(accountId) + 1
+  modelCatalogEpochs.set(accountId, next)
+  return next
+}
+
 function getCachedGeminiWebCapacityTail(accountId: string): string | number | undefined {
   const cached = accountCapacityCache.get(accountId)
   if (!cached || cached.generation !== getAccountGeneration(accountId)) return undefined
+  if (Date.now() - cached.fetchedAt >= MODEL_CATALOG_TTL_MS) {
+    accountCapacityCache.delete(accountId)
+    return undefined
+  }
   return cached.capacityTail
+}
+
+async function resolveWebDefaultCapacityTail(
+  accountId: string,
+  signal: AbortSignal
+): Promise<string | number | undefined> {
+  const cached = getCachedGeminiWebCapacityTail(accountId)
+  if (cached !== undefined) return cached
+  const pending = modelCatalogInFlight.get(accountId)
+    ?? (accountCapacityNeedsRefresh.has(accountId) ? fetchGeminiWebModels(accountId) : undefined)
+  if (!pending) return undefined
+  await new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    pending.then(
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      },
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      }
+    )
+  })
+  return getCachedGeminiWebCapacityTail(accountId)
 }
 
 export async function fetchGeminiWebModels(
@@ -352,18 +399,50 @@ export async function fetchGeminiWebModels(
   }
   const inFlight = !opts?.forceRefresh ? modelCatalogInFlight.get(accountId) : undefined
   if (inFlight) return inFlight
+  const requestEpoch = bumpModelCatalogEpoch(accountId)
+  let taskBootstrapEpoch = getBootstrapEpoch(accountId)
   let task!: Promise<GeminiWebModelOption[]>
   task = (async (): Promise<GeminiWebModelOption[]> => {
     try {
       const raw = await callGeminiWebRpc(accountId, {
         rpcId: GEMINI_WEB_RPC_IDS.GET_USER_STATUS,
-        payload: []
+        payload: [],
+        onAuthRetry: () => {
+          if (
+            getAccountGeneration(accountId) !== generation ||
+            getModelCatalogEpoch(accountId) !== requestEpoch ||
+            getBootstrapEpoch(accountId) !== taskBootstrapEpoch
+          ) {
+            return false
+          }
+          // Preserve this task's dedup entry across its own 401/403 retry while still
+          // advancing bootstrapEpoch so other pre-retry bootstrap caches are cleared.
+          return true
+        },
+        afterAuthRetry: () => {
+          if (
+            getAccountGeneration(accountId) === generation &&
+            getModelCatalogEpoch(accountId) === requestEpoch
+          ) {
+            taskBootstrapEpoch = getBootstrapEpoch(accountId)
+            modelCatalogInFlight.set(accountId, task)
+          }
+        }
       })
       const models = parseGeminiWebModels(raw)
+      const hasCapacity = hasGeminiWebCapacityInfo(raw)
       const capacityTail = extractGeminiWebCapacityTail(raw)
-      if (getAccountGeneration(accountId) === generation) {
-        modelCatalogCache.set(accountId, { generation, models, fetchedAt: Date.now() })
-        accountCapacityCache.set(accountId, { generation, capacityTail })
+      if (
+        getAccountGeneration(accountId) === generation &&
+        getModelCatalogEpoch(accountId) === requestEpoch &&
+        getBootstrapEpoch(accountId) === taskBootstrapEpoch
+      ) {
+        if (models.length > 0 || hasCapacity) {
+          const now = Date.now()
+          modelCatalogCache.set(accountId, { generation, models, fetchedAt: now })
+          accountCapacityCache.set(accountId, { generation, capacityTail, fetchedAt: now })
+          accountCapacityNeedsRefresh.delete(accountId)
+        }
       }
       return models
     } catch (error) {
@@ -391,11 +470,13 @@ export function listGeminiWebAccounts(): string[] {
 export function clearGeminiWebAccountState(accountId: string): void {
   accountGenerations.set(accountId, getAccountGeneration(accountId) + 1)
   bumpBootstrapEpoch(accountId)
+  bumpModelCatalogEpoch(accountId)
   cancelGeminiWebRun(accountId)
   accountPrefs.delete(accountId)
   accountSessionUuids.delete(accountId)
   modelCatalogCache.delete(accountId)
   accountCapacityCache.delete(accountId)
+  accountCapacityNeedsRefresh.delete(accountId)
   modelCatalogInFlight.delete(accountId)
   knownAccounts.delete(accountId)
   for (const key of [...bootstrapCache.keys()]) {
@@ -443,11 +524,13 @@ export function cancelAllGeminiWebRuns(target: string): void {
   }
 }
 
-export function invalidateGeminiWebBootstrap(accountId: string): void {
+function invalidateGeminiWebBootstrapInternal(accountId: string, preserveCatalogInFlight: boolean): void {
   bumpBootstrapEpoch(accountId)
+  if (!preserveCatalogInFlight) bumpModelCatalogEpoch(accountId)
+  if (accountCapacityCache.has(accountId)) accountCapacityNeedsRefresh.add(accountId)
   modelCatalogCache.delete(accountId)
   accountCapacityCache.delete(accountId)
-  modelCatalogInFlight.delete(accountId)
+  if (!preserveCatalogInFlight) modelCatalogInFlight.delete(accountId)
   for (const key of [...bootstrapCache.keys()]) {
     if (key.startsWith(`${accountId}:`)) bootstrapCache.delete(key)
   }
@@ -463,6 +546,10 @@ export function invalidateGeminiWebBootstrap(accountId: string): void {
   for (const [handle, entry] of [...listPageHandles.entries()]) {
     if (entry.accountId === accountId) listPageHandles.delete(handle)
   }
+}
+
+export function invalidateGeminiWebBootstrap(accountId: string): void {
+  invalidateGeminiWebBootstrapInternal(accountId, false)
 }
 
 export class GeminiWebRpcError extends Error {
@@ -834,6 +921,8 @@ async function callGeminiWebRpcPayloads(
     bootstrapResult?: { bootstrap: GeminiWebBootstrap; authUser: string }
     signal?: AbortSignal
     retryOnAuth?: boolean
+    onAuthRetry?: () => boolean
+    afterAuthRetry?: () => void
   }
 ): Promise<unknown[]> {
   opts.signal?.throwIfAborted()
@@ -879,7 +968,9 @@ async function callGeminiWebRpcPayloads(
   signal.throwIfAborted()
   if (!res.ok) {
     if ((res.status === 401 || res.status === 403) && opts.retryOnAuth !== false) {
-      invalidateGeminiWebBootstrap(accountId)
+      const preserveCatalogInFlight = opts.onAuthRetry?.() === true
+      invalidateGeminiWebBootstrapInternal(accountId, preserveCatalogInFlight)
+      if (preserveCatalogInFlight) opts.afterAuthRetry?.()
       return callGeminiWebRpcPayloads(accountId, { ...opts, bootstrapResult: undefined, retryOnAuth: false })
     }
     if (res.status === 429) throw new GeminiWebRpcError(429, 'Gemini Web rate limit reached (HTTP 429)', 'RATE_LIMITED')
@@ -892,7 +983,9 @@ async function callGeminiWebRpcPayloads(
   for (const event of events) {
     if (event.kind === 'error') {
       if ((event.code === 16 || event.code === 401 || event.code === 403) && opts.retryOnAuth !== false) {
-        invalidateGeminiWebBootstrap(accountId)
+        const preserveCatalogInFlight = opts.onAuthRetry?.() === true
+        invalidateGeminiWebBootstrapInternal(accountId, preserveCatalogInFlight)
+        if (preserveCatalogInFlight) opts.afterAuthRetry?.()
         return callGeminiWebRpcPayloads(accountId, { ...opts, bootstrapResult: undefined, retryOnAuth: false })
       }
       if (event.code < 0) {
@@ -919,6 +1012,8 @@ async function callGeminiWebRpc(
     bootstrapResult?: { bootstrap: GeminiWebBootstrap; authUser: string }
     signal?: AbortSignal
     retryOnAuth?: boolean
+    onAuthRetry?: () => boolean
+    afterAuthRetry?: () => void
   }
 ): Promise<unknown> {
   const matched = await callGeminiWebRpcPayloads(accountId, opts)
@@ -1907,6 +2002,11 @@ export async function sendAndStreamGeminiWebMessage(
       if (selectedModel.capacityTail !== undefined) timings.modelCapacity = String(selectedModel.capacityTail)
       if (typeof selectedModel.modelNumber === 'number') timings.modelNumber = selectedModel.modelNumber
     }
+    const effectiveCapacityTail = selectedModel?.capacityTail
+      ?? await resolveWebDefaultCapacityTail(accountId, controller.signal)
+    if (effectiveCapacityTail !== undefined && timings.modelCapacity === undefined) {
+      timings.modelCapacity = String(effectiveCapacityTail)
+    }
     if (getBootstrapEpoch(accountId) !== bootstrapEpochAtFetch) {
       // History or model RPC refreshed auth/bootstrap mid-flight; re-read before POST so
       // URL (f.sid, bl, authUser) and body (at, language) match while reusing uploadedAttachments.
@@ -1940,10 +2040,6 @@ export async function sendAndStreamGeminiWebMessage(
           candidateId: safeCandidateId
         }
       : undefined
-    const effectiveCapacityTail = selectedModel?.capacityTail ?? getCachedGeminiWebCapacityTail(accountId)
-    if (effectiveCapacityTail !== undefined && timings.modelCapacity === undefined) {
-      timings.modelCapacity = String(effectiveCapacityTail)
-    }
     const payload = buildStreamGeneratePayload({
       text,
       attachments: uploadedAttachments,
