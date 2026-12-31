@@ -194,6 +194,15 @@ describe('parseMediaParts', () => {
       })
     })
 
+    it('uses voice audio URLs instead of a placeholder artifact', () => {
+      const url = 'https://muse.ai/audio/clip.mp3?sig=test'
+      expect(parseMediaParts({ type: 'voice', audio_url: url })).toMatchObject([{ kind: 'file', path: url }])
+      for (const data of [{ audio_url: url }, { audioUrl: url }]) {
+        expect(parseMediaParts({ type: 'audio', display_text: 'Voice message', data }))
+          .toMatchObject([{ kind: 'file', path: url }])
+      }
+    })
+
     it('preserves mime-typed video kind when inline markdown uses an extensionless workspace path', () => {
       const parts = parseMediaParts({
         type: 'video',

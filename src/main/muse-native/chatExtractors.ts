@@ -1140,7 +1140,8 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
     const c = asObj(raw)
     if (!c) return
 
-    const typ = (museString(c['type'] || c['kind'] || c['widget_kind'] || c['widgetKind']) || inheritedType).toLowerCase()
+    const rawType = (museString(c['type'] || c['kind'] || c['widget_kind'] || c['widgetKind']) || inheritedType).toLowerCase()
+    const typ = rawType === 'voice' ? 'audio' : rawType
     // Rich widgets that render their own images in RichWidgets shouldn't duplicate as standalone MediaParts.
     if (
       typ === 'shopping_results' ||
@@ -1200,6 +1201,7 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
     const directPath =
       field('path', 'file_path', 'filePath', 'image_path', 'imagePath', 'output_path', 'outputPath', 'artifact_path') ||
       fileRefPath ||
+      (typ === 'audio' ? field('audio_url', 'audioUrl') : '') ||
       field('image_url', 'imageUrl', 'download_url', 'downloadUrl', 'signed_url', 'signedUrl', 'url', 'uri', 'src') ||
       museString(artifactObj?.['path'] || artifactObj?.['file_path'] || artifactObj?.['download_url'] || artifactObj?.['url']) ||
       sourcePath ||
