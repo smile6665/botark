@@ -704,6 +704,7 @@ export class MuseSessionManager {
       session.status.phaseDetail = undefined
       this.ensureChatWatch(accountId)
     } else if (phase === 'reconnecting' || phase === 'error') {
+      if (phase === 'error' && error) console.warn(`[muse-native] ${accountId} error: ${error}`)
       const gateway = this.native.peek(accountId)?.gateway
       if (phase === 'error' && gateway?.lastErrorCode === 'signed_out') {
         this.confirmNativeSignedOut(session, gateway)
@@ -1616,7 +1617,9 @@ export class MuseSessionManager {
     }
     if (session.status.hook !== 'sendRequest') {
       if (method === 'chat.stream') return sendDom()
-      throw new Error(`Muse sendRequest unavailable (hook=${session.status.hook}); method ${method} needs gateway`)
+      const gatewayError = this.native.peek(accountId)?.gateway.lastError
+      const detail = gatewayError ? ` (${gatewayError})` : ''
+      throw new Error(`Muse sendRequest unavailable (hook=${session.status.hook}); method ${method} needs gateway${detail}`)
     }
 
     try {

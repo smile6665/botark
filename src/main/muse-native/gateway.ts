@@ -391,7 +391,7 @@ export class MuseNativeGateway extends EventEmitter {
         const onAbort = () => finish(signal.reason as Error)
         const onResponse = (_req: ClientRequest, res: IncomingMessage) => {
           const status = res.statusCode ?? 0
-          if (status === 401 || status === 403) this.forceRefresh = true
+          if (status === 401 || status === 403 || status === 502 || status === 503 || status === 504) this.forceRefresh = true
           finish(new MuseGatewayError(`websocket rejected: HTTP ${status}`, status === 401 || status === 403 ? 'signed_out' : 'handshake_failed', status))
         }
         ws.once('open', onOpen)

@@ -72,6 +72,18 @@ describe('MuseNativeGateway WSS handshake headers and error codes', () => {
     gw.close()
   })
 
+  it('sets forceRefresh on transient 502/503/504 WSS upgrade rejections so reconnect re-leases the VM', async () => {
+    for (const status of [502, 503, 504]) {
+      wsMock.onCreate = (ws) => {
+        ws.emit('unexpected-response', {}, { statusCode: status })
+      }
+      const gw = new MuseNativeGateway({ fetch: controlPlaneFetch(), userAgent: WIN_UA })
+      await expect(gw.connect()).rejects.toMatchObject({ code: 'handshake_failed', status })
+      expect((gw as unknown as { forceRefresh: boolean }).forceRefresh).toBe(true)
+      gw.close()
+    }
+  })
+
   it('preserves coded MuseGatewayError codes such as cvm_required from the Noise handshake', async () => {
     const { MuseGatewayError } = await import('./gateway')
     wsMock.onCreate = (ws) => ws.emit('open')
