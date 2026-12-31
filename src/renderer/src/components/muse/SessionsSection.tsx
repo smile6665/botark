@@ -194,6 +194,20 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
     return list
   }, [items, showArchived])
 
+  const openMinHeightClassName = showSearch
+    ? searchHits
+      ? searchHits.length > 0
+        ? 'min-h-[296px]'
+        : 'min-h-[188px]'
+      : visible.length >= 4
+        ? 'min-h-[240px]'
+        : visible.length > 0
+          ? 'min-h-[132px]'
+          : undefined
+    : visible.length >= 4
+      ? 'min-h-[196px]'
+      : undefined
+
   const mutate = async (mutation: MuseSessionMutation) => {
     const muse = getBridge()?.muse
     if (!muse?.mutateSession) return false
@@ -264,6 +278,8 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
     <Section
       title={desktopCopy("旁聊", "Side chats")}
       flush
+      constrainHeight
+      openMinHeightClassName={openMinHeightClassName}
       action={
         <>
           <IconButton
@@ -302,7 +318,7 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
         </>
       }
     >
-      {error && <p className="px-2 py-1 text-[12px] text-status-error">{desktopNotice(error)}</p>}
+      {error && <p className="shrink-0 px-2 py-1 text-[12px] text-status-error">{desktopNotice(error)}</p>}
       <Collapse open={showSearch}>
         <div className="flex gap-1.5 p-2">
           <TextInput
@@ -330,8 +346,8 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
           <Button size="sm" variant="secondary" disabled={searching} onClick={() => void runChatSearch()}>{desktopCopy("搜索", "Search")}</Button>
         </div>
         {searchHits && (
-          <div className="mb-2 rounded-lg border border-line bg-surface p-2 text-[12px]">
-            <div className="mb-1 flex items-center justify-between">
+          <div className="mx-2 mb-2 flex max-h-40 min-h-0 flex-col rounded-lg border border-line bg-surface p-2 text-[12px]">
+            <div className="mb-1 flex shrink-0 items-center justify-between">
               <span className="font-medium text-ink-secondary">{desktopCopy("搜索结果 (", "Search results (")}{searchHits.length})</span>
               <button
                 type="button"
@@ -342,9 +358,9 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
             {searchHits.length === 0 ? (
               <p className="text-ink-muted">{desktopCopy("无匹配聊天记录", "No matching chat messages")}</p>
             ) : (
-              <ul className="flex flex-col gap-1">
+              <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
                 {searchHits.map((h) => (
-                  <li key={h.id} className="flex items-center justify-between gap-2 rounded bg-hover px-2 py-1">
+                  <li key={h.id} className="flex shrink-0 items-center justify-between gap-2 rounded bg-hover px-2 py-1">
                     <span className="min-w-0 truncate text-ink">{h.text}</span>
                     {h.sessionId && bot && (
                       <Button
@@ -360,11 +376,11 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
         )}
       </Collapse>
       {visible.length === 0 ? (
-        <div className="px-3 py-2">
+        <div className="shrink-0 px-3 py-2">
           <EmptyLine>{loading ? desktopCopy("加载会话…", "Loading sessions…") : desktopCopy("暂无会话", "No sessions yet")}</EmptyLine>
         </div>
       ) : (
-        <ul className="animate-fade-in p-1">
+        <ul className="min-h-0 flex-initial animate-fade-in overflow-y-auto overscroll-contain p-1">
           {visible.map((item) => (
             <SessionRow
               key={item.id}

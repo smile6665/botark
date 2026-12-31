@@ -45,6 +45,10 @@ interface SectionProps {
   revealKey?: number
   /** Notified whenever the user toggles the section. */
   onOpenChange?: (open: boolean) => void
+  /** Cap expanded height to remaining flex-column space so inner content scrolls instead of the panel. */
+  constrainHeight?: boolean
+  /** Minimum height class applied only while expanded under constrainHeight. */
+  openMinHeightClassName?: string
 }
 
 /** Collapsible titled card — the details panel's only building block. Open state persists per title. */
@@ -57,7 +61,9 @@ export function Section({
   className,
   defaultOpen,
   revealKey,
-  onOpenChange
+  onOpenChange,
+  constrainHeight = false,
+  openMinHeightClassName
 }: SectionProps) {
   const inherited = useContext(DefaultOpen)
   const [open, setOpen] = useState(() => readOpen(title, defaultOpen ?? inherited))
@@ -69,8 +75,16 @@ export function Section({
     writeOpen(title, true)
   }, [revealKey])
   return (
-    <section className={cn('px-3 pt-2.5', className)}>
-      <header className="group flex h-7 items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-hover/60">
+    <section
+      data-section-constrain={constrainHeight || undefined}
+      className={cn(
+        'px-3 pt-2.5',
+        constrainHeight && 'flex min-h-0 flex-col',
+        constrainHeight && open && openMinHeightClassName,
+        className
+      )}
+    >
+      <header className="group flex h-7 shrink-0 items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-hover/60">
         <button
           type="button"
           aria-expanded={open}
@@ -94,8 +108,14 @@ export function Section({
         </button>
         {action && open && <div className="flex shrink-0 animate-fade-in items-center">{action}</div>}
       </header>
-      <Collapse open={open}>
-        <div className={cn('mt-1 overflow-hidden rounded-xl border border-line bg-surface', !flush && 'px-3 py-2.5')}>
+      <Collapse open={open} constrainHeight={constrainHeight}>
+        <div
+          className={cn(
+            'mt-1 overflow-hidden rounded-xl border border-line bg-surface',
+            !flush && 'px-3 py-2.5',
+            constrainHeight && 'flex min-h-0 flex-col'
+          )}
+        >
           {children}
         </div>
       </Collapse>

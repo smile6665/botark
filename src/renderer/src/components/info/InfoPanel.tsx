@@ -143,7 +143,7 @@ function BotHero({ bot, account }: { bot: Bot; account?: BotAccount }) {
   const status = account?.status ?? 'offline'
 
   return (
-    <div className="flex items-center gap-3 px-4 pb-3">
+    <div className="flex shrink-0 items-center gap-3 px-4 pb-3">
       <button
         type="button"
         onClick={() => setAvatarEditorOpen(true)}
@@ -210,7 +210,7 @@ function Tabs({
       ref={glide.ref}
       role="tablist"
       aria-label={t('Details panels')}
-      className="relative mx-4 flex rounded-[10px] bg-hover p-0.5"
+      className="relative mx-4 flex shrink-0 rounded-[10px] bg-hover p-0.5"
       onKeyDown={(event) => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
         event.preventDefault()
@@ -411,6 +411,7 @@ function OpenInfoPanel({
   )
 
   const collapsedMuseEntries = (['goals', 'suggestions', 'museMemory', 'museSkills'] as const).filter(showEntry)
+  const isMuseOverview = activeTab === 'overview' && bot.platformId === 'meta-muse' && Boolean(bot.activeAccountId)
 
   return (
     <>
@@ -425,7 +426,7 @@ function OpenInfoPanel({
         </IconButton>
       </PaneHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto pb-4">
+      <div className={cn('min-h-0 flex-1 overflow-y-auto', isMuseOverview ? 'flex flex-col' : 'pb-4')}>
         <BotHero key={bot.id} bot={bot} account={activeAccount} />
         <Tabs
           tabs={inspector.tabs}
@@ -437,7 +438,13 @@ function OpenInfoPanel({
           }}
         />
 
-        <div key={`${bot.id}:${activeTab}`} className="animate-pane-in">
+        <div
+          key={`${bot.id}:${activeTab}`}
+          className={cn(
+            'animate-pane-in',
+            isMuseOverview && 'flex min-h-0 flex-1 flex-col [&>*:not([data-section-constrain])]:shrink-0'
+          )}
+        >
           {activeTab === 'overview' ? (
             <>
               <Section title={desktopCopy("协作调度", "Collaboration")}>
@@ -739,6 +746,7 @@ function OpenInfoPanel({
               )}
             </>
           )}
+          {isMuseOverview && <div aria-hidden className="h-4 shrink-0" />}
         </div>
       </div>
     </>

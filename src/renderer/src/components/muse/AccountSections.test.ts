@@ -595,6 +595,55 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     expect(findInputByPlaceholder(container, 'Search for chat content…')!.value).toBe('')
   })
 
+  it('SessionsSection constrains side chat list and search results to internal scroll areas', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      id: `s_${i}`,
+      title: `Session ${i}`,
+      updatedAtMs: 2000 - i,
+      archived: false,
+      pinned: i < 8
+    }))
+    const listSessions = vi.fn(async () => many)
+    const rpc = vi.fn(async () => ({
+      results: Array.from({ length: 10 }, (_, i) => ({ id: `h_${i}`, sessionId: `s_${i}`, text: `Hit ${i}` }))
+    }))
+    Object.assign(window, { electron: { muse: { listSessions, rpc } } })
+
+    await act(async () => {
+      root.render(createElement(SessionsSection, { accountId: 'acc_a' }))
+      await Promise.resolve()
+    })
+
+    const section = allNodes(container).find((node) => node.nodeName === 'SECTION')!
+    const classOf = (node?: TestNode) => node?.attributes.class ?? ''
+    const lists = () => allNodes(container).filter((node) => node.nodeName === 'UL')
+    expect(section.attributes['data-section-constrain']).toBe('true')
+    expect(classOf(section)).toContain('min-h-[196px]')
+    expect(classOf(lists()[0])).toContain('overflow-y-auto')
+    expect(classOf(lists()[0])).toContain('overscroll-contain')
+    expect(classOf(lists()[0])).toContain('min-h-0')
+
+    await clickNode(findByAriaLabel(container, 'Search for chat content')!)
+    expect(classOf(section)).toContain('min-h-[240px]')
+    await changeInput(findInputByPlaceholder(container, 'Search for chat content…')!, 'hit')
+    await clickNode(findButton(container, 'Search')!)
+
+    expect(classOf(section)).toContain('min-h-[296px]')
+    expect(lists()).toHaveLength(2)
+    expect(classOf(lists()[0])).toContain('overflow-y-auto')
+    expect(classOf(lists()[0])).toContain('overscroll-contain')
+    expect(classOf(lists()[0]?.parentNode ?? undefined)).toContain('max-h-40')
+    expect(classOf(lists()[1])).toContain('overflow-y-auto')
+    expect(classOf(lists()[1])).toContain('overscroll-contain')
+
+    // Collapsing the section drops the expanded minimum height floor.
+    await clickNode(allNodes(section).find((node) => node.nodeName === 'BUTTON' && node.attributes['aria-expanded'] !== undefined)!)
+    expect(classOf(section)).not.toContain('min-h-[296px]')
+    expect(classOf(section)).not.toContain('min-h-[196px]')
+    // Restore default expanded state so later tests in this file are unaffected.
+    localStorage.removeItem('bothub.info.sections')
+  })
+
   it('ProxySection clears previous account credentials on switch, ignores stale reads, validates port, and localizes test errors', async () => {
     const slowA = deferred<MuseProxyView>()
     const getProxy = vi.fn(async (accountId: string): Promise<MuseProxyView> => {
