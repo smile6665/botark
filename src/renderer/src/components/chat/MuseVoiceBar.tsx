@@ -16,7 +16,10 @@ const panel = 'muse-voice-menu z-[200] rounded-2xl border border-line bg-surface
 const row = 'flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 outline-none data-[highlighted]:bg-hover'
 const peaks = [44, 24, 68, 91, 53, 38, 72, 96, 56, 88, 64, 40, 27, 48, 78, 62, 37, 70, 95, 36, 65]
 
-export function MuseVoiceBar({ src, title, createdAt, onError, download }: {
+const durations = new Map<string, number>()
+
+export function MuseVoiceBar({ src, title, createdAt, onError, download, cacheKey }: {
+  cacheKey?: string
   src: string
   title: string
   createdAt: number
@@ -24,7 +27,7 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download }: {
   download: () => void
 }) {
   const player = useRef<HTMLAudioElement>(null)
-  const [duration, setDuration] = useState(0)
+  const [duration, setDuration] = useState(() => durations.get(cacheKey ?? '') ?? 0)
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [rate, setRate] = useState(1)
@@ -75,7 +78,13 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download }: {
       style={{ width }} title={title}>
       <audio ref={player} src={src} preload="metadata" onError={onError}
         onDurationChange={e => {
-          if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration)
+          const seconds = e.currentTarget.duration
+          if (!Number.isFinite(seconds) || seconds <= 0) return
+          setDuration(seconds)
+          if (cacheKey) {
+            durations.set(cacheKey, seconds)
+            if (durations.size > 128) durations.delete(durations.keys().next().value!)
+          }
         }}
         onTimeUpdate={e => setTime(e.currentTarget.currentTime)}
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}

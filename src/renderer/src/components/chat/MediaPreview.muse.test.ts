@@ -10,6 +10,23 @@ import { MessageBubble } from './MessageBubble'
 import { forgetUpload, loadUpload } from './museUploadPreview'
 import { voiceWidth } from './MuseVoiceBar'
 
+it('renders cached Muse voice on the first frame only in the original account and session', async () => {
+  const path = 'workspace/messages/voice.mp3'
+  const key = JSON.stringify(['voice', 'muse-a', 'agent', 'session', path])
+  const render = (accountId: string, sessionId: string) => renderToStaticMarkup(createElement(MediaPreview, {
+    parts: [{ kind: 'file', path, mimeType: 'audio/mpeg' }], voiceTime: 123, accountId,
+    scope: { agentId: 'agent', sessionId }
+  }))
+  await loadUpload(key, async () => 'data:audio/mpeg;base64,AA==')
+  try {
+    expect(render('muse-a', 'session')).toContain('<audio')
+    expect(render('muse-a', 'other')).not.toContain('<audio')
+    expect(render('muse-b', 'session')).not.toContain('<audio')
+  } finally {
+    forgetUpload(key)
+  }
+})
+
 it('sizes incoming Muse voice bars by duration with a bounded width', () => {
   expect(voiceWidth(2)).toBeLessThan(voiceWidth(16))
   expect(voiceWidth(16)).toBeLessThan(voiceWidth(75))

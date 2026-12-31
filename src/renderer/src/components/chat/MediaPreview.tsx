@@ -923,15 +923,32 @@ function WorkspaceAV({
   const [failedSource, setFailedSource] = useState<typeof source>()
   const [proxySource, setProxySource] = useState<typeof source>()
   const useProxy = !directSrc || proxySource === source
+  const voiceKey = voiceTime !== undefined && kind === 'audio' && accountId && !path.startsWith('data:')
+    ? JSON.stringify(['voice', accountId, agentId, sessionId, path]) : ''
+  const cachedVoice = useMemo(() => voiceKey ? peekUpload(voiceKey) : undefined, [voiceKey, retryNonce])
   const failed = failedSource === source || (useProxy && !accountId)
-  const src = failed ? null : useProxy
+  const src = failed ? null : cachedVoice ?? (useProxy
     ? (proxySrc?.source === source ? proxySrc.url : null)
-    : directSrc
+    : directSrc)
 
   useEffect(() => {
     const { accountId: owner, part: media, kind: mediaType } = source
-    if (!useProxy || !owner) return
+    if (cachedVoice || !useProxy || !owner) return
     let cancelled = false
+    if (voiceKey) {
+      void loadUpload(voiceKey, async () => {
+        const fetched = await fetchPlatformMediaBytes(owner, media, source.scope)
+        if (!fetched?.dataBase64) return ''
+        const mt = fetched.mimeType || media.mimeType || ''
+        const mime = /^audio\/[\w.+-]+$/i.test(mt) ? mt : 'audio/mpeg'
+        return `data:${mime};base64,${fetched.dataBase64}`
+      }).then(url => {
+        if (cancelled) return
+        if (url) setProxySrc({ source, url })
+        else setFailedSource(source)
+      }).catch(() => { if (!cancelled) setFailedSource(source) })
+      return () => { cancelled = true }
+    }
     let objectUrl: string | null = null
     void (async () => {
       try {
@@ -955,7 +972,7 @@ function WorkspaceAV({
       cancelled = true
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [source, useProxy])
+  }, [source, useProxy, voiceKey, cachedVoice])
 
   const filename =
     part.name ||
@@ -963,6 +980,7 @@ function WorkspaceAV({
     (kind === 'audio' ? 'audio.mp3' : 'video.mp4')
 
   const handleMediaError = () => {
+    if (voiceKey) forgetUpload(voiceKey)
     if (src && isHttp(src) && !useProxy && accountId) {
       setProxySource(source)
     } else {
@@ -971,7 +989,7 @@ function WorkspaceAV({
   }
 
   if (src && voiceTime !== undefined && kind === 'audio') {
-    return <MuseVoiceBar key={src} src={src} title={filename} createdAt={voiceTime}
+    return <MuseVoiceBar key={voiceKey || src} cacheKey={voiceKey} src={src} title={filename} createdAt={voiceTime}
       onError={handleMediaError} download={() => saveDataOrUrlToDisk(src, filename, part.mimeType)} />
   }
   if (src) {
