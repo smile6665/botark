@@ -248,27 +248,24 @@ function MuseAccountsSection({
               </div>
               <ul className="divide-y divide-line">
                 {museAccounts.map((acc) => {
-                  const owners = botsByAccountId.get(acc.id)?.filter(b => b.platformId === 'meta-muse')
-                  const activeBot = owners?.find(b => b.activeAccountId === acc.id)
-                  const ownerBot = activeBot ?? owners?.[0]
+                  const ownerBot = botsByAccountId.get(acc.id)?.[0]
                   const px = accountProxies[acc.id]
                   const hasProxy = px && px.mode !== 'direct' && px.host && px.port
                   return (
                     <li key={acc.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-hover/30">
                       <div className="flex min-w-0 items-center gap-3">
                         <BotAvatar
-                          seed={activeBot?.id ?? acc.id}
-                          avatar={activeBot?.avatar}
-                          avatarShape={activeBot?.avatarShape}
-                          avatarColor={activeBot?.avatarColor}
-                          platformId="meta-muse"
+                          seed={ownerBot?.id ?? acc.id}
+                          avatar={ownerBot?.avatar}
+                          avatarShape={ownerBot?.avatarShape}
+                          avatarColor={ownerBot?.avatarColor}
                           status={acc.status}
                           size="md"
                         />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="truncate text-[14px] font-medium text-ink">
-                              {activeBot?.name || acc.displayName}
+                              {ownerBot?.name || acc.displayName}
                             </span>
                             <StatusBadge status={acc.status} />
                           </div>
@@ -497,7 +494,7 @@ function DotAccountsSection({
         })
       } else {
         renameAccount(accountId, label)
-        const ownerBot = botsByAccountId.get(accountId)?.find(b => b.platformId === 'dot')
+        const ownerBot = botsByAccountId.get(accountId)?.[0]
         if (ownerBot && ownerBot.name.startsWith('Dot')) {
           renameBot(ownerBot.id, `Dot · ${label}`, { lock: false })
         }
@@ -570,7 +567,7 @@ function DotAccountsSection({
               options={[
                 { value: '__new__', label: desktopCopy("+ 新建独立 Dot Bot（支持多行批量导入）", "+ New Independent Dot Bot (supports multi-line batch import)") },
                 ...dotAccounts.map((acc) => {
-                  const ownerBot = botsByAccountId.get(acc.id)?.find(b => b.platformId === 'dot')
+                  const ownerBot = botsByAccountId.get(acc.id)?.[0]
                   return {
                     value: acc.id,
                     label: desktopCopy("替换凭据：{0} ({1})", "Replace credentials: {0} ({1})", [(ownerBot?.name || acc.displayName), (acc.handle || acc.id)])
@@ -643,7 +640,7 @@ function DotAccountsSection({
           </div>
           <ul className="divide-y divide-line">
             {dotAccounts.map((acc) => {
-              const ownerBot = botsByAccountId.get(acc.id)?.find(b => b.platformId === 'dot')
+              const ownerBot = botsByAccountId.get(acc.id)?.[0]
               const meta = dotMetaMap[acc.id]
               return (
                 <li key={acc.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-hover/30">
@@ -1108,7 +1105,7 @@ function HarkAccountsSection({
             options={[
               { value: '__new__', label: desktopCopy("+ 新建独立 Hark Bot", "+ New Independent Hark Bot") },
               ...harkAccounts.map((acc) => {
-                const ownerBot = botsByAccountId.get(acc.id)?.find(b => b.platformId === 'hark')
+                const ownerBot = botsByAccountId.get(acc.id)?.[0]
                 return {
                   value: acc.id,
                   label: desktopCopy("更新会话：{0} ({1})", "Update session: {0} ({1})", [(ownerBot?.name || acc.displayName), (acc.handle || acc.id)])
@@ -1152,7 +1149,7 @@ function HarkAccountsSection({
         <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-soft">
           <ul className="divide-y divide-line">
             {harkAccounts.map((acc) => {
-              const ownerBot = botsByAccountId.get(acc.id)?.find(b => b.platformId === 'hark')
+              const ownerBot = botsByAccountId.get(acc.id)?.[0]
               return (
                 <li key={acc.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-hover/30">
                   <div className="flex min-w-0 items-center gap-3">
@@ -1161,7 +1158,6 @@ function HarkAccountsSection({
                       avatar={ownerBot?.avatar}
                       avatarShape={ownerBot?.avatarShape}
                       avatarColor={ownerBot?.avatarColor}
-                      platformId="hark"
                       status={acc.status}
                       size="md"
                     />

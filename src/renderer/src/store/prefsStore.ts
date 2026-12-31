@@ -1,15 +1,10 @@
 import { resolveDisplayLocale, type DisplayLocale } from '@shared/displayLocale'
-import { useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
 export type ThemePref = 'system' | 'light' | 'dark'
 export type MotionPref = 'system' | 'smooth' | 'reduced'
 export type Locale = DisplayLocale
-
-function normalizeMotion(motion: unknown): MotionPref {
-  return motion === 'smooth' || motion === 'reduced' ? motion : 'system'
-}
 
 interface PrefsState {
   theme: ThemePref
@@ -36,52 +31,19 @@ export const usePrefsStore = create<PrefsState>()(
       setMotion: (motion) => set({ motion }),
       setLocale: (locale) => set({ locale })
     }),
-    {
-      name: 'bothub-prefs-v1',
-      merge(saved, current) {
-        if (!saved || typeof saved !== 'object') return current
-        const motion = 'motion' in saved ? saved.motion : undefined
-        return { ...current, ...saved, motion: normalizeMotion(motion) }
-      }
-    }
+    { name: 'bothub-prefs-v1' }
   )
 )
 
-const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
-
-function mediaQuery(query: string) {
-  try {
-    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') return window.matchMedia(query)
-  } catch { /* A restricted webview can deny media queries. */ }
-  return undefined
-}
-
+/** Keep programmatic scrolling in sync with the CSS motion preference. */
 export function prefersReducedMotion(): boolean {
-  const motion = normalizeMotion(usePrefsStore.getState().motion)
-  return motion === 'reduced' || (motion === 'system' && mediaQuery(REDUCED_MOTION_QUERY)?.matches === true)
-}
-
-function watchMedia(query: MediaQueryList | undefined, onChange: () => void) {
-  if (typeof query?.addEventListener !== 'function' || typeof query.removeEventListener !== 'function') return () => {}
-  query.addEventListener('change', onChange)
-  return () => query.removeEventListener('change', onChange)
-}
-
-export function usePrefersReducedMotion(): boolean {
-  const motion = usePrefsStore(s => normalizeMotion(s.motion))
-  const media = useMemo(() => {
-    const query = motion === 'system' ? mediaQuery(REDUCED_MOTION_QUERY) : undefined
-    return {
-      subscribe: (notify: () => void) => watchMedia(query, notify),
-      snapshot: () => motion === 'reduced' || query?.matches === true
-    }
-  }, [motion])
-  return useSyncExternalStore(media.subscribe, media.snapshot, () => motion === 'reduced')
+  const { motion } = usePrefsStore.getState()
+  return motion === 'reduced' || (motion === 'system' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
 }
 
 function resolve(theme: ThemePref): 'light' | 'dark' {
   if (theme !== 'system') return theme
-  return mediaQuery('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light'
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
 /** Report the hydrated preference and real language changes, not theme changes. */
@@ -118,10 +80,11 @@ export function startPrefsSync(): () => void {
     syncLocale(locale)
   }
   apply()
-  const unwatch = watchMedia(mediaQuery('(prefers-color-scheme: dark)'), apply)
+  const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+  mq?.addEventListener?.('change', apply)
   const unsub = usePrefsStore.subscribe(apply)
   return () => {
-    unwatch()
+    mq?.removeEventListener?.('change', apply)
     unsub()
   }
 }

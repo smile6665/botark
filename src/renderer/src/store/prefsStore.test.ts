@@ -3,23 +3,6 @@ import { isDisplayTheme, windowBackgroundColor } from '@shared/displayTheme'
 import { createLocaleSync, createThemeSync, prefersReducedMotion, resolveInitialLocale, startPrefsSync, usePrefsStore } from './prefsStore'
 
 describe('interface motion', () => {
-  it('tolerates missing or restricted media queries', () => {
-    const { motion, setMotion } = usePrefsStore.getState()
-    try {
-      setMotion('system')
-      for (const win of [undefined, { matchMedia: {} }, { matchMedia: () => undefined },
-        { matchMedia: () => { throw new Error('SecurityError') } }]) {
-        vi.stubGlobal('window', win)
-        expect(prefersReducedMotion()).toBe(false)
-      }
-      vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) })
-      expect(prefersReducedMotion()).toBe(true)
-    } finally {
-      vi.unstubAllGlobals()
-      setMotion(motion)
-    }
-  })
-
   it('follows the OS by default and syncs explicit choices to the page and scrolling', () => {
     const root = { dataset: { motion: '' }, lang: '' }
     let reduced = true

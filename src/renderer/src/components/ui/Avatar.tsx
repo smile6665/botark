@@ -3,7 +3,6 @@ import { cn } from '@/lib/cn'
 import { initials } from '@/lib/format'
 import { GrokBotMark } from './GrokBotMark'
 import { StatusDot } from './Status'
-import { MusePortrait } from './MusePortrait'
 
 const BOT_SIZES = {
   xs: 'size-6 rounded-full text-xs',
@@ -36,7 +35,7 @@ interface BotAvatarProps {
   avatar?: string
   avatarShape?: string
   avatarColor?: string
-  platformId: PlatformId | undefined
+  platformId?: PlatformId
   size?: keyof typeof BOT_SIZES
   status?: ConnectionStatus
   isWorking?: boolean
@@ -51,7 +50,6 @@ interface BotAvatarProps {
 export function BotAvatar({
   seed,
   avatar,
-  platformId,
   avatarShape,
   avatarColor,
   size = 'md',
@@ -65,10 +63,7 @@ export function BotAvatar({
 }: BotAvatarProps) {
   return (
     <span className={cn('relative inline-flex shrink-0 items-center justify-center', className)}>
-      {avatar && platformId === 'meta-muse' ? (
-        <MusePortrait id={seed} poster={avatar} working={isWorking || status === 'busy'}
-          className={cn('object-cover ring-1 ring-line select-none', BOT_SIZES[size])} />
-      ) : avatar ? (
+      {avatar ? (
         <img
           src={avatar}
           alt=""

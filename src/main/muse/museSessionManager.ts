@@ -1,5 +1,4 @@
 import { nativeDisplayCopy } from '../nativeDisplayCopy'
-import { updateMuseNotificationPortrait } from './notificationPortrait'
 import { BrowserWindow, dialog, session as electronSession, shell, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
@@ -246,7 +245,6 @@ interface AccountSession {
   connectors?: MuseConnectorView[]
   identitySynced?: boolean
   identity?: MuseIdentityView
-  identityRequest?: symbol
   authChecked?: boolean
   viewerId?: string
   confirmingAuth?: Promise<void>
@@ -534,8 +532,6 @@ export class MuseSessionManager {
   private async refreshSessionState(session: AccountSession, signal: AbortSignal): Promise<MuseSessionStatus> {
     const { accountId } = session
     const signedIn = await this.hasSessionCookie(accountId, signal)
-    signal.throwIfAborted()
-    if (this.sessions.get(accountId) !== session) return session.status
     if (signedIn && !session.authChecked) {
       const check = await this.confirmAuthRejection(accountId, signal)
       signal.throwIfAborted()
@@ -559,8 +555,6 @@ export class MuseSessionManager {
       this.ensureQuotaPolling(accountId)
     }
     if (!signedIn) {
-      this.clearIdentity(session)
-      session.authChecked = false
       clearInterval(session.quotaTimer)
       session.quotaTimer = undefined
       if (signInChanged) {
@@ -773,18 +767,10 @@ export class MuseSessionManager {
     }
   }
 
-  private clearIdentity(session: AccountSession): void {
-    session.identityRequest = undefined
-    session.identity = undefined
-    session.identitySynced = false
-    updateMuseNotificationPortrait(session.accountId)
-  }
-
   private markSessionSignedOut(session: AccountSession, opts: { status?: number; clearCookie?: boolean } = {}): void {
     const { accountId } = session
     if (this.sessions.get(accountId) !== session) return
     const wasSignedIn = session.status.signedIn
-    this.clearIdentity(session)
     session.status.signedIn = false
     session.status.ready = false
     session.status.phase = 'signed-out'
@@ -901,7 +887,7 @@ export class MuseSessionManager {
       if (!signal.aborted && this.native.peek(accountId) === client) this.onChatWatchEvent(accountId, event)
     }
     const onResumed = () => {
-      if (signal.aborted || session.identitySynced || !session.status.signedIn || this.native.peek(accountId) !== client) return
+      if (signal.aborted || session.identitySynced) return
       session.identitySynced = true
       void this.syncIdentity(accountId).catch(() => {
         if (!signal.aborted) session.identitySynced = false
@@ -920,17 +906,14 @@ export class MuseSessionManager {
     const { signal } = this.generationFor(accountId).controller
     await this.ensure('muse', accountId)
     signal.throwIfAborted()
-    const session = this.sessions.get(accountId)
-    if (!session?.status.signedIn) return {}
     const client = this.native.peek(accountId)
     if (!client) throw new Error('Muse native client is unavailable')
-    const request = Symbol()
-    session.identityRequest = request
     const identity = await abortable(signal, () => fetchMuseIdentitySnapshot(client.gateway, this.partitionFetch(accountId, signal)))
-    if (this.sessions.get(accountId) !== session || !session.status.signedIn || session.identityRequest !== request) return {}
-    session.identity = identity
-    session.identitySynced = true
-    updateMuseNotificationPortrait(accountId, identity.avatarDataUrl)
+    const session = this.sessions.get(accountId)
+    if (session) {
+      session.identity = identity
+      session.identitySynced = true
+    }
     if (identity.displayName || identity.avatarDataUrl || identity.emoji) {
       this.emit({ type: 'identity', accountId, identity })
     }
@@ -1713,7 +1696,6 @@ export class MuseSessionManager {
     const session = this.sessions.get(accountId)
     this.sessions.delete(accountId)
     if (session) {
-      this.clearIdentity(session)
       clearInterval(session.pollTimer)
       clearInterval(session.quotaTimer)
       this.disposeNative(session)

@@ -1,5 +1,4 @@
 import { getEventBot } from './sessionEvents'
-import { evictMotion, rememberMotion } from '@/store/museMotion'
 import { adapterRegistry } from "@adapters/registry"
 import type { AdapterEvent, IncomingMessage, PlatformId } from "@adapters/types"
 import { useBotStore } from "@/store/botStore"
@@ -326,7 +325,6 @@ export function startAdapterBridge(): () => void {
   if (museBridge?.onEvent) {
     unsubscribers.push(
       museBridge.onEvent((event) => {
-        if (event.type === 'login' && !event.signedIn) evictMotion({ accountId: event.accountId })
         if (event.type !== "identity") return
         const store = useBotStore.getState()
         const { displayName, avatarDataUrl } = event.identity
@@ -337,14 +335,8 @@ export function startAdapterBridge(): () => void {
           (b) => b.platformId === "meta-muse" && b.accountIds.includes(event.accountId)
         )
         for (const bot of museBots) {
-          if (avatarDataUrl && bot.activeAccountId === event.accountId &&
-              (bot.avatarMode === 'muse' || bot.avatarMode === 'still' ||
-                (!bot.avatarMode && (!bot.avatar || bot.avatar === avatarDataUrl)))) {
-            rememberMotion(bot.id, event.accountId, event.identity)
-            const mode = bot.avatarMode === 'still' ? 'still' : 'muse'
-            if (bot.avatar !== avatarDataUrl || bot.avatarMode !== mode) {
-              store.setBotAvatar(bot.id, avatarDataUrl, mode)
-            }
+          if (avatarDataUrl && !bot.avatar) {
+            store.setBotAvatar(bot.id, avatarDataUrl)
           }
           if (displayName && /^(?:Meta Muse|Muse)(?:\s+\d+)?$/i.test(bot.name.trim())) {
             store.renameBot(bot.id, `Muse · ${displayName}`, { lock: false })

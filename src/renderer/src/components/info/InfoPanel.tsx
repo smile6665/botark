@@ -136,7 +136,7 @@ const STATUS_DOT: Record<string, string> = {
 /** Compact header row: avatar (click: appearance editor), name (click: rename), status, platform & protocol badge. */
 function BotHero({ bot, account }: { bot: Bot; account?: BotAccount }) {
   const renameBot = useBotStore((s) => s.renameBot)
-  const isWorking = useBotStore((s) => s.typing[bot.id] === true || s.activity[bot.activeAccountId]?.busy === true)
+  const typing = useBotStore((s) => s.typing[bot.id] === true)
   const [editing, setEditing] = useState(false)
   const [avatarEditorOpen, setAvatarEditorOpen] = useState(false)
   const inspector = getPlatformInspector(bot.platformId)
@@ -160,7 +160,7 @@ function BotHero({ bot, account }: { bot: Bot; account?: BotAccount }) {
             avatarColor={bot.avatarColor}
             platformId={bot.platformId}
             status={status}
-            isWorking={isWorking}
+            isWorking={typing}
             followPointer
             size="md"
             ringClassName="ring-main"

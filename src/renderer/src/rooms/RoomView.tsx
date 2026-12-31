@@ -689,7 +689,7 @@ export const RoomMessageRow = memo(function RoomMessageRow({
           avatar={bot?.avatar}
           avatarShape={bot?.avatarShape}
           avatarColor={bot?.avatarColor}
-          platformId={bot?.platformId ?? member?.platform}
+          platformId={member?.platform}
           size="sm"
         />
       </div>
@@ -1264,7 +1264,7 @@ export function RoomView({ id }: { id: string }) {
                   avatar={speakingBot?.avatar}
                   avatarShape={speakingBot?.avatarShape}
                   avatarColor={speakingBot?.avatarColor}
-                  platformId={speakingBot?.platformId ?? speakingMember?.platform}
+                  platformId={speakingMember?.platform}
                   isWorking
                   size="sm"
                 />
@@ -1320,7 +1320,7 @@ export function RoomView({ id }: { id: string }) {
                       avatar={bot?.avatar}
                       avatarShape={bot?.avatarShape}
                       avatarColor={bot?.avatarColor}
-                      platformId={bot?.platformId ?? m.platform}
+                      platformId={m.platform}
                       size="xs"
                     />
                     <span className="min-w-0 flex-1 truncate font-medium text-ink">

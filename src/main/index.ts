@@ -41,7 +41,6 @@ import { registerPeerSyncIpc, stopPeerSync } from './peersync/ipc'
 import { registerTodayIpc } from './today/todayIpc'
 import { registerTranscriptExportIpc } from './transcriptExportIpc'
 import { clearNotificationBadge, registerNotificationsIpc } from './notifications/notificationsIpc'
-import { registerMuseNotificationPortraits } from './muse/notificationPortrait'
 import { notifyOutboxRendererUnavailable, registerOutboxIpc } from './outbox/outboxIpc'
 import { registerPromptTemplatesIpc } from './promptTemplates/promptTemplatesIpc'
 import { TRAY_OPEN_DECISION_INBOX_CHANNEL } from '@shared/tray'
@@ -488,7 +487,6 @@ app.whenReady().then(async () => {
       /* older Windows / dev builds continue without an explicit AppUserModelID */
     }
   }
-  registerMuseNotificationPortraits(app)
   registerNotificationsIpc(() => mainWindow)
   registerSchedulesIpc(() => mainWindow)
   registerOutboxIpc(() => mainWindow)

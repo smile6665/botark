@@ -40,7 +40,6 @@ export interface Bot {
   emoji: string
   /** Optional photo (data URL); replaces the animated bot character. */
   avatar?: string
-  avatarMode?: 'muse' | 'still' | 'character' | 'photo'
   /** Grok Bot-style animated character shape (`blob`, `squircle`, `sparkle`, …). */
   avatarShape?: string
   /** Grok Bot-style animated character color (`blue`, `violet`, `green`, …). */

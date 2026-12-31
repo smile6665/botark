@@ -230,7 +230,7 @@ function RoomTaskRow({
           avatar={bot?.avatar}
           avatarShape={bot?.avatarShape}
           avatarColor={bot?.avatarColor}
-          platformId={bot?.platformId ?? member?.platform}
+          platformId={member?.platform ?? bot?.platformId}
           status={status}
           isWorking={task.state === 'working'}
           size="xs"

@@ -242,8 +242,7 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                   {room.members.map((m) => {
                     const bot = bots.find((b) => b.id === m.botId)
                     const acc = accounts[m.accountId]
-                    const platformId = bot?.platformId ?? m.platform
-                    const adapterStatus = adapterRegistry.get(platformId)?.getStatus(m.accountId)
+                    const adapterStatus = adapterRegistry.get(m.platform)?.getStatus(m.accountId)
                     const status =
                       acc?.status && acc.status !== 'offline'
                         ? acc.status
@@ -251,7 +250,7 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                           ? adapterStatus
                           : (acc?.status ?? 'offline')
                     const isSpeaking = speaker === m.name
-                    const platform = getPlatform(platformId)
+                    const platform = getPlatform(m.platform)
                     const memberTaskStatus = memberStatusByBot.get(m.botId)
                     const liveStatusText = memberTaskStatus ? memberLiveStatusText(memberTaskStatus) : undefined
                     const isMoving = movingBotId === m.botId
@@ -287,7 +286,7 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                             avatar={bot?.avatar}
                             avatarShape={bot?.avatarShape}
                             avatarColor={bot?.avatarColor}
-                            platformId={platformId}
+                            platformId={m.platform}
                             status={status}
                             isWorking={isSpeaking}
                             size="xs"
