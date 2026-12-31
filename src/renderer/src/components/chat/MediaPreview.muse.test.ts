@@ -24,6 +24,11 @@ describe('Muse generated image deduplication & card layout (#169)', () => {
     })
     expect(parts.map((p) => p.path)).toEqual(['workspace/generated/park.png', 'workspace/generated/park-2.png'])
     expect(getMessageMedia({ role: 'user', media, text: '' })).toEqual([])
+    const upload = { role: 'user' as const, media: media.slice(0, 1), text: '' }
+    expect(getMessageMedia(upload, true)).toEqual(upload.media)
+    expect(getMessageMedia({ ...upload, attachments: [
+      { id: 'a', name: 'park.png', mimeType: 'image/png', dataBase64: 'AAAA', size: 3 }
+    ] }, true)).toEqual([])
   })
 
   it('preserves video/audio kind when inline workspace markdown repeats an AV path', () => {

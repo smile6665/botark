@@ -950,13 +950,18 @@ export const MessageBubble = memo(function MessageBubble({
       })
     : []
   const tools = secretRequests.length > 0 ? allTools.filter((tool) => tool.name !== 'request_secret') : allTools
-  const media = useMemo(() => getMessageMedia(message), [message])
   const rich = (!mine && message.richWidgets) || []
   const setActiveDocument = useBotStore((s) => s.setActiveDocument)
   const setReplyTarget = useBotStore((s) => s.setReplyTarget)
   const openWebSessionAt = useBotStore((s) => s.openWebSessionAt)
   const fallbackBot = useBotStore((s) => (bot ? undefined : s.bots.find((b) => b.id === message.botId)))
   const botMeta = bot ?? fallbackBot
+  const isMuse = botMeta?.platformId === 'meta-muse'
+  const media = useMemo(() => getMessageMedia(message, isMuse), [message, isMuse])
+  const attachments = mine && isMuse && media.length
+    ? message.attachments?.filter(file => !file.mimeType.startsWith('image/') ||
+        !media.some(part => part.name === file.name || part.path.split(/[?#]/)[0]?.split('/').pop() === file.name))
+    : message.attachments
   // Quiet intermediate Gemini Web receipts while keeping failed / no-reply / unconfirmed states visible.
   const isGeminiWeb = botMeta?.platformId === 'gemini-web'
   const delivery = isGeminiWeb && message.delivery !== 'failed' && message.delivery !== 'no-reply'
@@ -1103,9 +1108,9 @@ export const MessageBubble = memo(function MessageBubble({
       {!mine && tools.length > 0 && <ToolChips tools={tools} />}
 
       {/* 2. User uploaded attachment chips / image & video previews */}
-      {message.attachments && message.attachments.length > 0 && (
+      {attachments && attachments.length > 0 && (
         <ul className={cn('mb-1.5 flex max-w-[78%] flex-wrap gap-1.5', mine && 'justify-end')}>
-          {message.attachments.map((file) => (
+          {attachments.map((file) => (
             <UserAttachmentItem key={file.id} file={file} />
           ))}
         </ul>
@@ -1247,8 +1252,8 @@ export const MessageBubble = memo(function MessageBubble({
       )}
 
       {/* 4. Media / File / Artifact cards below message text */}
-      {!mine && media.length > 0 && (
-        <div className={cn('w-full', message.text && 'mt-2')}>
+      {media.length > 0 && (
+        <div className={cn('w-full', mine && 'flex justify-end', message.text && 'mt-2')}>
           <MediaPreview
             parts={media}
             accountId={message.accountId}

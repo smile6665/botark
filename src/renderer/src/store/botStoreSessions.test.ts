@@ -1266,6 +1266,39 @@ describe('session navigation', () => {
     ])
   })
 
+  it('pairs live Muse image uploads one-to-one even for repeated filenames and empty captions', () => {
+    const now = Date.now()
+    const local = [0, 1].map(i => chatMessage('msg_' + i, {
+      text: '', createdAt: now + i * 5000, delivery: 'accepted',
+      attachments: [{ id: String(i), name: 'photo.png', mimeType: 'image/png', dataBase64: 'AAAA', size: 3 }]
+    }))
+    const history = [0, 1].map(i => chatMessage('muse_user_' + i, {
+      text: '', createdAt: now + i * 5000 + 100,
+      media: [{ kind: 'image', path: 'workspace/' + i + '/photo.png' }]
+    }))
+    const first = mergeHydratedMessages(local, history, [])
+    expect(first).toMatchObject(local.map((m, i) => ({ id: m.id, media: history[i]!.media, attachments: m.attachments })))
+    expect(mergeHydratedMessages(first, history)).toHaveLength(2)
+    const persisted = { ...local[0]!, attachments: [{ ...local[0]!.attachments![0]!, dataBase64: undefined }] }
+    expect(mergeHydratedMessages([persisted], history.slice(0, 1))).toMatchObject([
+      { text: '', media: history[0]!.media }
+    ])
+    const unrelated = chatMessage('muse_user_other', {
+      text: '', createdAt: now, media: [{ kind: 'image', path: 'workspace/other.png' }]
+    })
+    expect(mergeHydratedMessages([persisted], [unrelated], [])).toHaveLength(2)
+  })
+
+  it('retains an image-only upload across repeated Muse filename echoes', () => {
+    const now = Date.now()
+    const attachments = [{ id: 'img', name: 'photo.png', mimeType: 'image/png', dataBase64: 'AAAA', size: 3 }]
+    const local = chatMessage('msg_upload', { text: '', attachments, createdAt: now, delivery: 'sent' })
+    const history = [chatMessage('muse_user_echo', { text: '[photo.png]', createdAt: now + 3000 })]
+    const first = mergeHydratedMessages([local], history)
+    expect(first).toMatchObject([{ id: 'muse_user_echo', text: '', attachments }])
+    expect(mergeHydratedMessages(first, history)).toMatchObject([{ text: '', attachments }])
+  })
+
   it('does not collapse a fallback Muse prefix bubble across different user turns (#255 review)', () => {
     const now = Date.now()
     const u1 = chatMessage('msg_1', { text: 'Thanks', createdAt: now, delivery: 'sent' })

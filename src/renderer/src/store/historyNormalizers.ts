@@ -658,6 +658,21 @@ function isLocalOptimisticUserId(id: string): boolean {
   return id.startsWith('msg_') || id.startsWith('opt_') || id.startsWith('outbox_')
 }
 
+function museUploadLabel(message: ChatMessage): string | undefined {
+  if (message.role !== 'user' || message.text.trim() || !message.attachments?.length ||
+      !message.attachments.every(file => file.mimeType.startsWith('image/') && file.name)) return
+  return message.attachments.map(file => `[${file.name}]`).join(' ')
+}
+
+function museImageLabel(message: ChatMessage): string | undefined {
+  if (message.role !== 'user' || !message.id.startsWith('muse_user_') || message.text.trim() ||
+      !message.media?.length || !message.media.every(part => part.kind === 'image')) return
+  return message.media.map(part => {
+    const basename = canonicalMediaPath(part.path).split(/[?#]/)[0]?.split('/').pop()
+    return `[${part.name && /\.\w+$/.test(part.name) ? part.name : basename}]`
+  }).join(' ')
+}
+
 /** Merge history while preserving turns that arrived or changed after the request began. */
 export function mergeHydratedMessages(
   existing: ChatMessage[],
@@ -695,8 +710,8 @@ export function mergeHydratedMessages(
   for (const message of hydratedById.values()) {
     earliestHydratedTs = Math.min(earliestHydratedTs, message.createdAt)
     latestHydratedTs = Math.max(latestHydratedTs, message.createdAt)
-    if (!message.text || existingById.has(message.id)) continue
-    const trimmed = message.text.trim()
+    if (existingById.has(message.id)) continue
+    const trimmed = message.text.trim() || museImageLabel(message)
     if (!trimmed) continue
     if (message.role === 'bot') fallbackBotRows.push(message)
     let byText = fallbackRows.get(message.role)
@@ -759,6 +774,18 @@ export function mergeHydratedMessages(
   for (const localMsg of normalizedExisting) {
     if (hydratedById.has(localMsg.id) || historyIdByLocal.has(localMsg)) continue
     const live = liveIds.has(localMsg.id)
+    const label = museUploadLabel(localMsg)
+    if (label && localMsg.delivery !== 'failed' && isLocalOptimisticUserId(localMsg.id)) {
+      const candidates = fallbackRows.get('user')?.get(label)?.filter(remote =>
+        remote.id.startsWith('muse_user_') && !localByHistoryId.has(remote.id) &&
+        Math.abs(remote.createdAt - localMsg.createdAt) < 120_000).sort((a, b) =>
+          Math.abs(a.createdAt - localMsg.createdAt) - Math.abs(b.createdAt - localMsg.createdAt))
+      if (candidates?.length) {
+        localByHistoryId.set(candidates[0]!.id, localMsg)
+        historyIdByLocal.set(localMsg, candidates[0]!.id)
+        continue
+      }
+    }
     const geminiCandidate = options?.geminiWeb && localMsg.role === 'bot' && localMsg.id.startsWith('geminiweb_rc_')
     const geminiUnconfirmed = Boolean(options?.geminiWeb && localMsg.role === 'user' && localMsg.delivery === 'no-reply')
     if (!geminiCandidate && !geminiUnconfirmed &&
@@ -766,7 +793,7 @@ export function mergeHydratedMessages(
       (live || (localMsg.role === 'user' && isLocalOptimisticUserId(localMsg.id)))
     ) {
       const candidates = findFallbackRows(localMsg)
-      const match = candidates?.find((remote) => !localByHistoryId.has(remote.id) &&
+      const match = candidates?.find((remote) => remote.text.trim() && !localByHistoryId.has(remote.id) &&
         Math.abs(remote.createdAt - localMsg.createdAt) < 120_000)
       if (match) {
         localByHistoryId.set(match.id, localMsg)
@@ -848,7 +875,8 @@ export function mergeHydratedMessages(
       ...local,
       ...remote,
       id,
-      text: preferRemoteText ? remote.text : live && localText ? local.text : remote.text,
+      text: remote.id.startsWith('muse_user_') && remote.text === museUploadLabel(local)
+        ? '' : preferRemoteText ? remote.text : live && localText ? local.text : remote.text,
       createdAt,
       widgets: live ? local.widgets ?? remote.widgets : remote.widgets ?? local.widgets,
       richWidgets: live ? local.richWidgets ?? remote.richWidgets : remote.richWidgets ?? local.richWidgets,

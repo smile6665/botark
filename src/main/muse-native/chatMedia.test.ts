@@ -10,6 +10,35 @@ import {
 import { normalizeMuseFsPath, sniffImageMimeFromBytes } from './fs'
 import { cleanSidebarError, isIncompatibleApiError } from '../../renderer/src/lib/sidebarCompat'
 
+it('extracts individual workspace images, preserving inline captions and clearing old labels', () => {
+  const event = (message_id: string, display_text: string) => ({
+    event_name: 'message.user', message_id, payload: { display_text }
+  })
+  const rows = parseHistoryTranscript({ events: [
+    event('a', '![a](workspace/a.png) ![b](workspace/b.png)'),
+    event('b', '看图 ![a](workspace/a.png)'),
+    event('c', '[photo.png]'),
+    event('c', 'https://muse.ai/fs/raw/workspace/photo.png?sig=123')
+  ] })
+  expect(rows.map(row => [row.text, row.media?.map(image => image.path)])).toEqual([
+    ['', ['workspace/a.png', 'workspace/b.png']], ['看图', ['workspace/a.png']], ['', ['workspace/photo.png']]
+  ])
+})
+
+it('keeps Muse user uploads as images across history refresh without losing captions', () => {
+  const path = 'workspace/user/files/photo.png'
+  const items = [{ type: 'image', filename: 'photo.png', path }]
+  const rows = parseHistoryTranscript({ events: [
+    { event_name: 'message.user', message_id: 'a', payload: { display_text: path } },
+    { event_name: 'message.user', message_id: 'b', payload: { items, display_text: '看看这个' } },
+    { event_name: 'message.user', message_id: 'c', payload: { items } },
+    { event_name: 'message.user', message_id: 'd', payload: { display_text: '解释一下 ' + path } }
+  ] })
+  expect(rows.map(row => [row.text, row.media?.map(image => image.path)])).toEqual([
+    ['', [path]], ['看看这个', [path]], ['', [path]], ['解释一下 ' + path, undefined]
+  ])
+})
+
 describe('normalizeMuseFsPath', () => {
   it('normalizes raw, prefixed, URL, and VM home paths', () => {
     expect(normalizeMuseFsPath('workspace/out.png')).toBe('workspace/out.png')

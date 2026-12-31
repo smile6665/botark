@@ -425,8 +425,14 @@ function extractWorkspaceMarkdownImages(text: string): ChatMediaPart[] {
   return out
 }
 
-export function getMessageMedia({ role, media, text }: Pick<ChatMessage, 'role' | 'media' | 'text'>): ChatMediaPart[] {
-  if (role === 'user') return []
+export function getMessageMedia(
+  { role, media, text, attachments }: Pick<ChatMessage, 'role' | 'media' | 'text' | 'attachments'>,
+  museUser = false
+): ChatMediaPart[] {
+  if (role === 'user') {
+    if (!museUser || attachments?.some(file => file.mimeType.startsWith('image/') && file.dataBase64)) return []
+    return media?.filter(part => part.kind === 'image') ?? []
+  }
   const out: ChatMediaPart[] = []
   const candidates = [...(media ?? []), ...extractWorkspaceMarkdownImages(text)]
   for (const part of candidates) {

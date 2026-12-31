@@ -1774,7 +1774,7 @@ function userTextFromPayload(p: Record<string, unknown>, e: Record<string, unkno
   return ''
 }
 
-function userAttachmentSummary(p: Record<string, unknown>, e: Record<string, unknown>): string {
+function userAttachmentSummary(p: Record<string, unknown>, e: Record<string, unknown>, hideImages = false): string {
   const bags: unknown[] = []
   for (const key of ['items', 'attachments', 'resources', 'files', 'content']) {
     const v = p[key] ?? e[key]
@@ -1794,6 +1794,7 @@ function userAttachmentSummary(p: Record<string, unknown>, e: Record<string, unk
     const name = rawName.split('/').pop() || ''
     const mime = museString(o['mime_type'] || o['mimeType']).toLowerCase()
     const isImage = kind === 'image' || mime.startsWith('image/') || IMAGE_EXT_RE.test(name)
+    if (hideImages && isImage) continue
     labels.push(name ? `[${name}]` : isImage ? '[Image]' : '[File]')
   }
   return labels.join(' ')
@@ -1891,13 +1892,37 @@ export function parseHistoryTranscript(raw: unknown): MuseHistoryMessage[] {
       }
       pendingToolMedia = []
       turnMediaById.clear()
-      const text = userTextFromPayload(p, e) || userAttachmentSummary(p, e)
-      if (!text) continue
       const prev = byId.get(id)
+      // Only inspect this user's upload fields. A transcript may include previous assistant images.
+      const { items, attachments, files, resources, content, images } = mergedPayload
+      const rawText = userTextFromPayload(p, e)
+      const uploads = parseMediaParts({
+        items, attachments, files, resources, images,
+        content: Array.isArray(content) ? content : undefined,
+        display_text: rawText
+      }).filter(part => part.kind === 'image')
+      const takeImage = (path: string): boolean => {
+        if (/^(?:(?:https:\/\/(?:[\w-]+\.)*muse\.ai)?\/fs\/raw\/|sandbox:\/\/|\/home\/muse\/|\/)?workspace\/[^\r\n]+$/i.test(path) &&
+            IMAGE_EXT_RE.test(path) && !path.includes('![')) {
+          uploads.push({ kind: 'image', path: canonicalMediaPath(path) })
+          return true
+        }
+        return uploads.some(image => canonicalMediaPath(image.path) === canonicalMediaPath(path))
+      }
+      const caption = rawText.split(/\r?\n/).map(line =>
+        line.replace(/!\[[^\]\r\n]*\]\(([^)\r\n]+)\)/g, (markup, path: string) =>
+          takeImage(path.trim()) ? '' : markup)
+      ).filter(line => !takeImage(line.trim())).join('\n').trim()
+      const media = mergeMediaPartsDedup(prev?.media, uploads)
+      const isLabel = (value: string) => media?.length && value === media.map(part =>
+        `[${part.path.split('/').pop()?.split(/[?#]/)[0]}]`).join(' ')
+      const text = (isLabel(caption) ? '' : caption) || userAttachmentSummary(p, e, Boolean(media?.length))
+      if (!text && !media?.length) continue
       byId.set(id, {
         id,
         role: 'user',
-        text: prev ? mergeMonotonic(prev.text, text) : text,
+        ...(media?.length ? { media } : {}),
+        text: prev && !isLabel(prev.text) ? mergeMonotonic(prev.text, text) : text,
         createdAt: prev?.hasRealTs ? prev.createdAt : hasRealTs ? at : prev?.createdAt ?? at,
         hasRealTs: Boolean(prev?.hasRealTs || hasRealTs),
         seq: prev?.seq ?? seq
