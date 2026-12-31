@@ -409,6 +409,7 @@ export interface BotHubBridge {
   /** Node-style platform string, e.g. "darwin", "win32", "linux". */
   readonly platform: string
   readonly setDisplayLocale?: (locale: import('./displayLocale').DisplayLocale) => void
+  readonly setDisplayTheme?: (theme: import('./displayTheme').DisplayTheme) => void
   readonly onOpenSettings?: (listener: () => void) => () => void
   readonly versions: {
     readonly electron: string

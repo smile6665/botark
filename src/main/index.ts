@@ -1,4 +1,6 @@
 import { DISPLAY_LOCALE_CHANNEL } from '@shared/displayLocale'
+import { DISPLAY_THEME_CHANNEL, isDisplayTheme, windowBackgroundColor, type DisplayTheme } from '@shared/displayTheme'
+import { readJsonFile, writeJsonAtomic } from './jsonFile'
 import { getNativeDisplayLocale, setNativeDisplayLocale } from './nativeDisplayCopy'
 import { registerSlackIpc, stopSlack } from './slack/slackIpc'
 import { registerWorkspaceIpc, stopWorkspaces } from './mcp/hub'
@@ -6,7 +8,7 @@ import { registerWorkspacePortalIpc, stopWorkspacePortals } from './mcp/workspac
 import { disposeCredentialBroker, registerCredentialVaultIpc } from './credentials/credentialIpc'
 import { maybeStartDispatchConnectorFromEnv, registerDispatchMcpIpc, setDispatchConnectorStateListener, stopDispatchConnector } from './mcp/dispatchIpc'
 import { join } from 'node:path'
-import { app, autoUpdater, BrowserWindow, ipcMain, Menu, shell } from 'electron'
+import { app, autoUpdater, BrowserWindow, ipcMain, Menu, nativeTheme, shell } from 'electron'
 import { SETTINGS_MENU_CHANNEL } from '@shared/settingsMenu'
 import { createSettingsRequestQueue, settingsMenuTemplate } from './settingsMenu'
 import { attachWebViewManager, registerWebViewIpc } from './webViewIpc'
@@ -133,6 +135,36 @@ function updateSettingsMenu(): void {
   }, getNativeDisplayLocale())))
 }
 
+function displayThemePath(): string {
+  return join(app.getPath('userData'), 'display-theme.json')
+}
+
+function restorePersistedDisplayTheme(): void {
+  try {
+    const saved = readJsonFile<{ theme?: DisplayTheme }>(
+      displayThemePath(),
+      {},
+      (raw) => typeof raw === 'object' && raw !== null && (!('theme' in raw) || isDisplayTheme((raw as { theme?: unknown }).theme))
+    )
+    if (saved.theme) nativeTheme.themeSource = saved.theme
+  } catch {
+    /* ignore unreadable preference file and fall back to default theme */
+  }
+}
+
+function persistDisplayTheme(theme: DisplayTheme): void {
+  try {
+    writeJsonAtomic(displayThemePath(), { theme })
+  } catch {
+    /* best effort */
+  }
+}
+
+function syncMainWindowBackground(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.setBackgroundColor(windowBackgroundColor(nativeTheme.shouldUseDarkColors))
+}
+
 function registerDisplayIpc(): void {
   ipcMain.on(DISPLAY_LOCALE_CHANNEL, (event, locale: unknown) => {
     const contents = mainWindow?.webContents
@@ -142,6 +174,17 @@ function registerDisplayIpc(): void {
       trayManager?.refreshMenu()
     }
   })
+  ipcMain.on(DISPLAY_THEME_CHANNEL, (event, theme: unknown) => {
+    const contents = mainWindow?.webContents
+    if (!contents || !event.senderFrame || event.sender !== contents || event.senderFrame !== contents.mainFrame) return
+    if (!isDisplayTheme(theme)) return
+    if (nativeTheme.themeSource !== theme) {
+      nativeTheme.themeSource = theme
+      persistDisplayTheme(theme)
+    }
+    syncMainWindowBackground()
+  })
+  nativeTheme.on('updated', syncMainWindowBackground)
   if (isMac) {
     ipcMain.on(SETTINGS_MENU_CHANNEL.ready, (event) => {
       const contents = mainWindow?.webContents
@@ -233,7 +276,7 @@ function createMainWindow(): BrowserWindow {
     minHeight: 620,
     show: false,
     title: 'BotArk',
-    backgroundColor: '#f7f7f8',
+    backgroundColor: windowBackgroundColor(nativeTheme.shouldUseDarkColors),
     autoHideMenuBar: true,
     ...(windowIcon ? { icon: windowIcon } : {}),
     ...(isMac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 18, y: 28 } } : {}),
@@ -478,6 +521,7 @@ app.whenReady().then(async () => {
   startSchedules()
   trayManager.updateStatus({ services: { scheduler: true } })
   startHiddenInTray = trayManager.shouldStartHidden()
+  restorePersistedDisplayTheme()
   mainWindow = createMainWindow()
   if (startHiddenInTray) trayManager.onWindowHiddenToTray()
   readyForDeepLinks = true

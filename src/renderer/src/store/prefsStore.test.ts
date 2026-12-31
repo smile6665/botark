@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createLocaleSync, prefersReducedMotion, resolveInitialLocale, startPrefsSync, usePrefsStore } from './prefsStore'
+import { isDisplayTheme, windowBackgroundColor } from '@shared/displayTheme'
+import { createLocaleSync, createThemeSync, prefersReducedMotion, resolveInitialLocale, startPrefsSync, usePrefsStore } from './prefsStore'
 
 describe('interface motion', () => {
   it('follows the OS by default and syncs explicit choices to the page and scrolling', () => {
@@ -65,5 +66,52 @@ describe('native locale synchronization', () => {
     sync('en')
     sync('zh')
     expect(send.mock.calls).toEqual([['zh'], ['en'], ['zh']])
+  })
+})
+
+describe('native theme synchronization', () => {
+  it('validates display theme values and maps window backing colors', () => {
+    expect(isDisplayTheme('system')).toBe(true)
+    expect(isDisplayTheme('light')).toBe(true)
+    expect(isDisplayTheme('dark')).toBe(true)
+    expect(isDisplayTheme('sepia')).toBe(false)
+    expect(isDisplayTheme(undefined)).toBe(false)
+    expect(windowBackgroundColor(true)).toBe('#0e0e0e')
+    expect(windowBackgroundColor(false)).toBe('#f5f5f5')
+  })
+
+  it('sends the raw theme preference once per change so system fallback resets nativeTheme', () => {
+    const send = vi.fn()
+    const sync = createThemeSync(send)
+    sync('dark')
+    sync('dark')
+    sync('system')
+    sync('system')
+    sync('light')
+    expect(send.mock.calls).toEqual([['dark'], ['system'], ['light']])
+  })
+
+  it('syncs theme changes to the native bridge from startPrefsSync', () => {
+    const root = { dataset: { motion: '', theme: '' }, lang: '' }
+    const setDisplayTheme = vi.fn()
+    vi.stubGlobal('document', { documentElement: root })
+    vi.stubGlobal('window', {
+      matchMedia: () => ({ matches: false }),
+      electron: { setDisplayTheme }
+    })
+    const originalTheme = usePrefsStore.getState().theme
+    const stop = startPrefsSync()
+    try {
+      expect(setDisplayTheme).toHaveBeenLastCalledWith(originalTheme)
+      usePrefsStore.getState().setTheme('dark')
+      expect(root.dataset.theme).toBe('dark')
+      expect(setDisplayTheme).toHaveBeenLastCalledWith('dark')
+      usePrefsStore.getState().setTheme('system')
+      expect(setDisplayTheme).toHaveBeenLastCalledWith('system')
+    } finally {
+      stop()
+      usePrefsStore.getState().setTheme(originalTheme)
+      vi.unstubAllGlobals()
+    }
   })
 })

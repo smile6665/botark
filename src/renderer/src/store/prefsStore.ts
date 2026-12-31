@@ -56,12 +56,24 @@ export function createLocaleSync(send: (locale: Locale) => void): (locale: Local
   }
 }
 
-/** Keep HTML and the native application UI in sync with the same language. */
+/** Report the hydrated preference and real theme changes without spamming IPC. */
+export function createThemeSync(send: (theme: ThemePref) => void): (theme: ThemePref) => void {
+  let last: ThemePref | undefined
+  return (theme) => {
+    if (theme === last) return
+    last = theme
+    send(theme)
+  }
+}
+
+/** Keep HTML and the native application UI in sync with the same theme, motion, and language. */
 export function startPrefsSync(): () => void {
   const root = document.documentElement
   const syncLocale = createLocaleSync((locale) => window.electron?.setDisplayLocale?.(locale))
+  const syncTheme = createThemeSync((theme) => window.electron?.setDisplayTheme?.(theme))
   const apply = () => {
     const { theme, motion, locale } = usePrefsStore.getState()
+    syncTheme(theme)
     root.dataset.theme = resolve(theme)
     root.dataset.motion = motion
     root.lang = locale === 'zh' ? 'zh-CN' : locale === 'ja' ? 'ja' : locale === 'es' ? 'es-ES' : locale === 'ko' ? 'ko' : locale === 'ca' ? 'ca' : 'en'

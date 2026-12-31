@@ -5,6 +5,7 @@ import {
   type CredentialOpenWebSessionEvent
 } from '@shared/credentialVault'
 import { DISPLAY_LOCALE_CHANNEL, isDisplayLocale } from '@shared/displayLocale'
+import { DISPLAY_THEME_CHANNEL, isDisplayTheme } from '@shared/displayTheme'
 import {
   DISPATCH_MCP_CHANNEL,
   DISPATCH_MCP_DECISIONS_CHANGED_CHANNEL,
@@ -119,6 +120,9 @@ const bridge: BotHubBridge = {
   platform: process.platform,
   setDisplayLocale: (locale) => {
     if (isDisplayLocale(locale)) ipcRenderer.send(DISPLAY_LOCALE_CHANNEL, locale)
+  },
+  setDisplayTheme: (theme) => {
+    if (isDisplayTheme(theme)) ipcRenderer.send(DISPLAY_THEME_CHANNEL, theme)
   },
   onOpenSettings: (listener) => {
     const handler = () => listener()
