@@ -18,7 +18,7 @@ import { useProjects } from '@/projects/projectsClient'
 import { clearVaultCredentials } from '@/lib/vaultClient'
 import { clearRoomPersistence, stopRoom, useRooms } from '@/rooms/roomStore'
 import { clearWorkspacePersistence, useBotStore } from '@/store/botStore'
-import { usePrefsStore, type Locale, type MotionPref, type ThemePref } from '@/store/prefsStore'
+import { usePrefsStore, type Locale, type MotionPref, type ThemePref, type UiStylePref } from '@/store/prefsStore'
 import { errorMessage, PLATFORM_LABELS } from './PlatformAccountsSection'
 import type { SettingsActivity } from './SettingsView'
 
@@ -235,6 +235,8 @@ export function GeneralSettingsSection({
 
   const theme = usePrefsStore((s) => s.theme)
   const setTheme = usePrefsStore((s) => s.setTheme)
+  const uiStyle = usePrefsStore((s) => s.uiStyle)
+  const setUiStyle = usePrefsStore((s) => s.setUiStyle)
   const motion = usePrefsStore((s) => s.motion)
   const setMotion = usePrefsStore((s) => s.setMotion)
   const locale = usePrefsStore((s) => s.locale)
@@ -394,10 +396,31 @@ export function GeneralSettingsSection({
 
       {/* Appearance & Version */}
       <div className="divide-y divide-line rounded-2xl border border-line bg-surface shadow-soft">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+          <div>
+            <p className="text-[14px] font-medium text-ink">{tr('Interface style')}</p>
+            <p className="text-[12px] text-ink-muted">{tr('Default or Claude Code warm charcoal and parchment layout')}</p>
+          </div>
+          <SegmentedControl<UiStylePref>
+            aria-label={tr('Interface style')}
+            size="sm"
+            value={uiStyle}
+            onValueChange={setUiStyle}
+            options={[
+              { value: 'default', label: tr('Default') },
+              { value: 'claude-code', label: tr('Claude Code') }
+            ]}
+          />
+        </div>
+
         <div className="flex items-center justify-between px-4 py-3.5">
           <div>
             <p className="text-[14px] font-medium text-ink">{tr('Appearance')}</p>
-            <p className="text-[12px] text-ink-muted">{tr('Grok Bot Sand Light and Sand Dark themes')}</p>
+            <p className="text-[12px] text-ink-muted">
+              {uiStyle === 'claude-code'
+                ? tr('Claude Code warm charcoal and parchment themes')
+                : tr('Grok Bot Sand Light and Sand Dark themes')}
+            </p>
           </div>
           <SegmentedControl<ThemePref>
             size="sm"

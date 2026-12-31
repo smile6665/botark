@@ -68,6 +68,7 @@ function useEnsureGrokAgentBound(bot: Bot): void {
 export const ChatHeader = memo(function ChatHeader({ bot, showTranscriptSearch }: { bot: Bot; showTranscriptSearch: boolean }) {
   useDesktopLocale()
   const locale = usePrefsStore((s) => s.locale)
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
   const hasMessages = useBotStore((s) => (s.messages[bot.id]?.length ?? 0) > 0)
   const infoOpen = useBotStore((s) => s.infoPanelOpen)
   const toggleInfoPanel = useBotStore((s) => s.toggleInfoPanel)
@@ -143,7 +144,7 @@ export const ChatHeader = memo(function ChatHeader({ bot, showTranscriptSearch }
 
   return (
     <>
-    <PaneHeader className="gap-3 pr-3">
+    <PaneHeader className={cn('gap-3 pr-3', isClaude && 'border-b border-line px-4')}>
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {bot.platformId === 'hark' && <HarkProjects key={bot.activeAccountId} botId={bot.id} compact />}
         {bot.platformId === 'gemini-web' && bot.activeAccountId && (
@@ -172,8 +173,10 @@ export const ChatHeader = memo(function ChatHeader({ bot, showTranscriptSearch }
         aria-expanded={infoOpen}
         title={`${bot.name} · ${STATUS_LABEL[status]}`}
         className={cn(
-          'no-drag group press flex h-10 max-w-[min(420px,50%)] min-w-0 items-center gap-2 rounded-full pr-3.5 pl-2',
-          'border-[0.5px] border-line-strong bg-main shadow-float hover:bg-surface'
+          'no-drag group press flex shrink-0 max-w-[min(420px,46%)] min-w-0 items-center gap-2 overflow-hidden',
+          isClaude
+            ? 'cc-panel h-8 rounded-lg border px-2.5 hover:bg-surface-hover'
+            : 'h-10 rounded-full border-[0.5px] border-line-strong bg-main pr-3.5 pl-2 shadow-float hover:bg-surface'
         )}
       >
         <BotAvatar
@@ -189,9 +192,15 @@ export const ChatHeader = memo(function ChatHeader({ bot, showTranscriptSearch }
           size="xs"
           ringClassName="ring-main"
         />
-        <span className="flex min-w-0 flex-col items-start">
-          <h1 className="max-w-full min-w-0 truncate text-[14px] leading-[18px] font-medium text-ink">{bot.name}</h1>
-          {status !== 'online' && (
+        <span className={cn('flex min-w-0 overflow-hidden', isClaude ? 'items-center gap-1.5' : 'flex-col items-start')}>
+          <h1 className="min-w-0 shrink truncate text-[14px] leading-[18px] font-medium text-ink">{bot.name}</h1>
+          {isClaude && (
+            <span className="hidden min-w-0 shrink items-center gap-1.5 overflow-hidden font-mono text-[11px] text-ink-muted xl:inline-flex">
+              <span aria-hidden className="shrink-0">·</span>
+              <span className="truncate">{inspector.displayName}</span>
+            </span>
+          )}
+          {!isClaude && status !== 'online' && (
             <span className="-mt-0.5 max-w-full truncate text-[10.5px] leading-[13px] text-ink-muted" data-capsule-status>
               {STATUS_LABEL[status]}
             </span>
@@ -276,6 +285,7 @@ export const ChatHeader = memo(function ChatHeader({ bot, showTranscriptSearch }
           shortcut={shortcutLabel('I')}
           active={infoOpen}
           onClick={toggleInfoPanel}
+          className={cn(isClaude && 'rounded-lg', isClaude && infoOpen && 'cc-accent-soft border')}
         >
           <ArkDrawerToggleSvg active={infoOpen} />
         </IconButton>

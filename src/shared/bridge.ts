@@ -433,6 +433,7 @@ export interface BotHubBridge {
   readonly platform: string
   readonly setDisplayLocale?: (locale: import('./displayLocale').DisplayLocale) => void
   readonly setDisplayTheme?: (theme: import('./displayTheme').DisplayTheme) => void
+  readonly setDisplayStyle?: (style: import('./displayTheme').DisplayStyle) => void
   readonly onOpenSettings?: (listener: () => void) => () => void
   readonly versions: {
     readonly electron: string

@@ -1,13 +1,94 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Moon, Palette, Sun } from 'lucide-react'
+import { runtimePlatform } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, useBotStore } from '@/store/botStore'
-import { t } from '@/lib/i18n'
+import { resolveThemeMode, usePrefsStore } from '@/store/prefsStore'
+import { t, useT } from '@/lib/i18n'
 
 interface AppShellProps {
   sidebar: ReactNode
   main: ReactNode
   aside: ReactNode
   asideOpen: boolean
+}
+
+function useResolvedDark(): boolean {
+  const theme = usePrefsStore((s) => s.theme)
+  const [dark, setDark] = useState(() => resolveThemeMode(theme) === 'dark')
+  useEffect(() => {
+    const sync = () => setDark(resolveThemeMode(theme) === 'dark')
+    sync()
+    if (theme !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia('(prefers-color-scheme: dark)')
+    if (typeof query.addEventListener !== 'function') return
+    query.addEventListener('change', sync)
+    return () => query.removeEventListener('change', sync)
+  }, [theme])
+  return dark
+}
+
+function ClaudeCodeTitlebar() {
+  const tr = useT()
+  const isDark = useResolvedDark()
+  const setTheme = usePrefsStore((s) => s.setTheme)
+  const setUiStyle = usePrefsStore((s) => s.setUiStyle)
+  const setSettingsOpen = useBotStore((s) => s.setSettingsOpen)
+  const activeBotName = useBotStore((s) => s.bots.find((b) => b.id === s.selectedBotId)?.name)
+  const crumb = activeBotName ? `~/botark/${activeBotName}` : '~/workspace/botark'
+
+  return (
+    <header
+      className={cn(
+        'cc-chrome-bar drag-region flex shrink-0 items-center justify-between border-b px-3 text-xs select-none',
+        runtimePlatform === 'darwin' ? 'h-[46px] pl-[78px]' : 'h-[38px]'
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="cc-accent-soft flex size-5 items-center justify-center rounded-md border">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" />
+            </svg>
+          </span>
+          <span className="font-semibold tracking-tight text-ink">BotArk</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true, 'general')}
+          title={tr('Interface style')}
+          className="no-drag hidden shrink-0 items-center gap-1.5 rounded border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink sm:inline-flex"
+        >
+          <span className="size-1.5 rounded-full bg-accent-600" aria-hidden />
+          <span>claude-code theme</span>
+        </button>
+        <span className="hidden truncate font-mono text-[11px] text-ink-muted md:inline">{crumb}</span>
+      </div>
+
+      <div className="no-drag flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setUiStyle('default')}
+          title={tr('Switch to Default style')}
+          aria-label={tr('Switch to Default style')}
+          className="flex h-6 items-center gap-1 rounded-md border border-line bg-surface px-2 font-mono text-[11px] text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+        >
+          <Palette className="size-3" aria-hidden />
+          <span className="hidden sm:inline">{tr('Default')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTheme(isDark ? 'light' : 'dark')}
+          title={tr('Toggle light / dark theme')}
+          aria-label={tr('Toggle light / dark theme')}
+          className="flex h-6 items-center gap-1.5 rounded-md border border-line bg-surface px-2 font-mono text-[11px] text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+        >
+          {isDark ? <Sun className="size-3.5" aria-hidden /> : <Moon className="size-3.5" aria-hidden />}
+          <span className="hidden sm:inline">{isDark ? 'Dark' : 'Light'}</span>
+        </button>
+      </div>
+    </header>
+  )
 }
 
 function dragWidth(start: { x: number; width: number }, clientX: number): number {
@@ -109,46 +190,59 @@ function SidebarGrip({ sidebarRef }: { sidebarRef: RefObject<HTMLElement | null>
 
 /**
  * Three columns: the sidebar on the canvas, then the conversation and the
- * details panel on one white surface.
+ * details panel on one surface. Claude Code style adds the slim warm chrome
+ * bar above the three panes and tightens the rail and inspector widths.
  */
 export function AppShell({ sidebar, main, aside, asideOpen }: AppShellProps) {
   const sidebarRef = useRef<HTMLElement>(null)
   const sidebarWidth = useBotStore((s) => s.sidebarWidth)
   const sidebarCollapsed = useBotStore((s) => s.sidebarCollapsed)
-  return (
-    <div className="flex h-full w-full overflow-hidden bg-canvas text-ink">
-      <nav
-        ref={sidebarRef}
-        aria-label={t('Bots')}
-        style={{ width: sidebarCollapsed ? 68 : sidebarWidth }}
-        className="relative flex shrink-0 flex-col border-r border-ink/[0.12] bg-canvas transition-[width] duration-[240ms] ease-flow motion-reduce:transition-none"
-      >
-        {sidebar}
-        {!sidebarCollapsed && <SidebarGrip sidebarRef={sidebarRef} />}
-      </nav>
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
+  const collapsedWidth = isClaude ? 58 : 68
+  const inspectorWidthClass = isClaude ? 'w-[320px]' : 'w-[300px]'
 
-      <div className="flex min-w-0 flex-1">
-        <div className="flex min-w-0 flex-1 overflow-hidden bg-main">
-          <main className="flex min-w-0 flex-1 flex-col">{main}</main>
-          {/* Keep the content at its final width while the edge moves. */}
-          <aside
-            aria-label={t('Bot details')}
-            aria-hidden={!asideOpen}
-            inert={!asideOpen}
-            className={cn(
-              'flex shrink-0 flex-col overflow-hidden border-line bg-main transition-[width] ease-flow motion-reduce:transition-none',
-              asideOpen ? 'w-[300px] border-l duration-[240ms]' : 'w-0 duration-200'
-            )}
-          >
-            <div
+  return (
+    <div className={cn('flex h-full w-full overflow-hidden bg-canvas text-ink', isClaude && 'flex-col')}>
+      {isClaude && <ClaudeCodeTitlebar />}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <nav
+          ref={sidebarRef}
+          aria-label={t('Bots')}
+          style={{ width: sidebarCollapsed ? collapsedWidth : sidebarWidth }}
+          className={cn(
+            'relative flex shrink-0 flex-col border-r bg-canvas transition-[width] duration-[240ms] ease-flow motion-reduce:transition-none',
+            isClaude ? 'cc-rail border-line' : 'border-ink/[0.12]'
+          )}
+        >
+          {sidebar}
+          {!sidebarCollapsed && <SidebarGrip sidebarRef={sidebarRef} />}
+        </nav>
+
+        <div className="flex min-w-0 flex-1">
+          <div className="flex min-w-0 flex-1 overflow-hidden bg-main">
+            <main className="flex min-w-0 flex-1 flex-col">{main}</main>
+            {/* Keep the content at its final width while the edge moves. */}
+            <aside
+              aria-label={t('Bot details')}
+              aria-hidden={!asideOpen}
+              inert={!asideOpen}
               className={cn(
-                'flex h-full w-[300px] flex-col transition-[opacity,translate] ease-flow motion-reduce:transition-none',
-                asideOpen ? 'translate-x-0 opacity-100 duration-200' : 'translate-x-2 opacity-0 duration-150'
+                'flex shrink-0 flex-col overflow-hidden border-line transition-[width] ease-flow motion-reduce:transition-none',
+                isClaude ? 'cc-panel' : 'bg-main',
+                asideOpen ? `${inspectorWidthClass} border-l duration-[240ms]` : 'w-0 duration-200'
               )}
             >
-              {aside}
-            </div>
-          </aside>
+              <div
+                className={cn(
+                  'flex h-full flex-col transition-[opacity,translate] ease-flow motion-reduce:transition-none',
+                  inspectorWidthClass,
+                  asideOpen ? 'translate-x-0 opacity-100 duration-200' : 'translate-x-2 opacity-0 duration-150'
+                )}
+              >
+                {aside}
+              </div>
+            </aside>
+          </div>
         </div>
       </div>
     </div>

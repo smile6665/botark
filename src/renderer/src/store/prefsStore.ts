@@ -1,18 +1,26 @@
 import { resolveDisplayLocale, type DisplayLocale } from '@shared/displayLocale'
+import type { DisplayStyle } from '@shared/displayTheme'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
 export type ThemePref = 'system' | 'light' | 'dark'
+export type UiStylePref = DisplayStyle
 export type MotionPref = 'system' | 'smooth' | 'reduced'
 export type Locale = DisplayLocale
 
+function normalizeUiStyle(uiStyle: unknown): UiStylePref {
+  return uiStyle === 'claude-code' ? 'claude-code' : 'default'
+}
+
 interface PrefsState {
   theme: ThemePref
+  uiStyle: UiStylePref
   motion: MotionPref
   locale: Locale
   /** Show Bloub animated agent avatars; when false, surfaces fall back to static platform icons. */
   animatedAvatars: boolean
   setTheme: (theme: ThemePref) => void
+  setUiStyle: (uiStyle: UiStylePref) => void
   setMotion: (motion: MotionPref) => void
   setLocale: (locale: Locale) => void
   setAnimatedAvatars: (animatedAvatars: boolean) => void
@@ -28,15 +36,24 @@ export const usePrefsStore = create<PrefsState>()(
   persist(
     (set) => ({
       theme: 'light',
+      uiStyle: 'default',
       motion: 'system',
       locale: resolveInitialLocale(typeof navigator === 'undefined' ? [] : navigator.languages ?? [navigator.language]),
       animatedAvatars: true,
       setTheme: (theme) => set({ theme }),
+      setUiStyle: (uiStyle) => set({ uiStyle }),
       setMotion: (motion) => set({ motion }),
       setLocale: (locale) => set({ locale }),
       setAnimatedAvatars: (animatedAvatars) => set({ animatedAvatars })
     }),
-    { name: 'bothub-prefs-v1' }
+    {
+      name: 'bothub-prefs-v1',
+      merge(saved, current) {
+        if (!saved || typeof saved !== 'object') return current
+        const uiStyle = 'uiStyle' in saved ? saved.uiStyle : undefined
+        return { ...current, ...saved, uiStyle: normalizeUiStyle(uiStyle) }
+      }
+    }
   )
 )
 
@@ -46,7 +63,7 @@ export function prefersReducedMotion(): boolean {
   return motion === 'reduced' || (motion === 'system' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
 }
 
-function resolve(theme: ThemePref): 'light' | 'dark' {
+export function resolveThemeMode(theme: ThemePref): 'light' | 'dark' {
   if (theme !== 'system') return theme
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
@@ -71,15 +88,29 @@ export function createThemeSync(send: (theme: ThemePref) => void): (theme: Theme
   }
 }
 
-/** Keep HTML and the native application UI in sync with the same theme, motion, and language. */
+/** Report the hydrated preference and real style changes without spamming IPC. */
+export function createStyleSync(send: (style: UiStylePref) => void): (style: UiStylePref) => void {
+  let last: UiStylePref | undefined
+  return (style) => {
+    if (style === last) return
+    last = style
+    send(style)
+  }
+}
+
+/** Keep HTML and the native application UI in sync with the same theme, style, motion, and language. */
 export function startPrefsSync(): () => void {
   const root = document.documentElement
   const syncLocale = createLocaleSync((locale) => window.electron?.setDisplayLocale?.(locale))
   const syncTheme = createThemeSync((theme) => window.electron?.setDisplayTheme?.(theme))
+  const syncStyle = createStyleSync((style) => window.electron?.setDisplayStyle?.(style))
   const apply = () => {
-    const { theme, motion, locale } = usePrefsStore.getState()
+    const { theme, uiStyle, motion, locale } = usePrefsStore.getState()
+    const normalizedStyle = normalizeUiStyle(uiStyle)
     syncTheme(theme)
-    root.dataset.theme = resolve(theme)
+    syncStyle(normalizedStyle)
+    root.dataset.theme = resolveThemeMode(theme)
+    root.dataset.style = normalizedStyle
     root.dataset.motion = motion
     root.lang = locale === 'zh' ? 'zh-CN' : locale === 'ja' ? 'ja' : locale === 'es' ? 'es-ES' : locale === 'ko' ? 'ko' : locale === 'ca' ? 'ca' : 'en'
     syncLocale(locale)

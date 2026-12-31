@@ -11,6 +11,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { formatBytes } from '@/lib/format'
 import { useBotStore } from '@/store/botStore'
+import { usePrefsStore } from '@/store/prefsStore'
 import type { Bot, BotAccount } from '@/types'
 import { t } from '@/lib/i18n'
 import {
@@ -252,6 +253,7 @@ export function Composer({ bot, account, typing = false, busy, onSend, onQueue, 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const replyTarget = useBotStore((s) => s.replyingTo[bot.id])
   const setReplyTarget = useBotStore((s) => s.setReplyTarget)
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
 
   const connected =
     !account?.pending && (account?.status === 'online' || account?.status === 'busy' || account?.status === 'attention')
@@ -409,9 +411,147 @@ export function Composer({ bot, account, typing = false, busy, onSend, onQueue, 
     addFiles(event.dataTransfer.files)
   }
 
+  const actionButtons = (
+    <>
+      {onQueue && connected && isBusy && hasContent && (
+        <button
+          type="button"
+          onClick={() => void queueFollowUp()}
+          disabled={!canQueue}
+          aria-label={t('Queue follow-up')}
+          title={t('Queue follow-up')}
+          className={cn(
+            'press-icon grid size-8 shrink-0 place-items-center border border-accent-600/30 bg-accent-50 text-accent-600 hover:bg-accent-100',
+            isClaude ? 'rounded-xl' : 'rounded-full',
+            !canQueue && 'opacity-40'
+          )}
+        >
+          <ListPlus className="size-4" strokeWidth={2.1} />
+        </button>
+      )}
+      {!connected && onQueue ? (
+        <button
+          type="button"
+          onClick={() => void queueFollowUp()}
+          disabled={!canQueue}
+          aria-label={t('Queue follow-up')}
+          title={t('Queue follow-up')}
+          className={cn(
+            'press-icon grid size-8 shrink-0 place-items-center',
+            isClaude ? 'rounded-xl' : 'rounded-full',
+            canQueue ? 'bg-accent-600 text-white hover:bg-accent-700' : 'bg-hover text-ink-faint'
+          )}
+        >
+          <ListPlus className="size-4" strokeWidth={2.1} />
+        </button>
+      ) : (
+        (!typing || !onCancel || hasContent) && (
+          <button
+            type="button"
+            onClick={submit}
+            disabled={!canSend}
+            aria-label={t('Send message')}
+            title={t('Send (Enter)')}
+            className={cn(
+              'press-icon grid size-8 shrink-0 place-items-center',
+              isClaude ? 'rounded-xl' : 'rounded-full',
+              canSend ? 'bg-accent-600 text-white hover:bg-accent-700' : 'bg-hover text-ink-faint'
+            )}
+          >
+            <ArrowUp className="size-4" strokeWidth={2.25} />
+          </button>
+        )
+      )}
+      {typing && onCancel && (
+        <button
+          type="button"
+          onClick={onCancel}
+          aria-label={t('Stop generating')}
+          title={t('Stop generating')}
+          className={cn(
+            'press-icon grid size-8 shrink-0 place-items-center bg-ink text-canvas hover:bg-ink/85',
+            isClaude ? 'rounded-xl' : 'rounded-full'
+          )}
+        >
+          <Square className="size-3.5 fill-current" />
+        </button>
+      )}
+    </>
+  )
+
+  const toolButtons = (
+    <>
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        hidden
+        onChange={(event) => {
+          addFiles(event.target.files)
+          event.target.value = ''
+        }}
+      />
+      <IconButton label={t('Attach files')} onClick={() => fileInputRef.current?.click()} className={cn(isClaude && 'size-7 rounded-lg')}>
+        <Plus />
+      </IconButton>
+      {prompts.button}
+      <ProjectComposerButton
+        bot={bot}
+        onAttach={({ label, text: result }) => {
+          updateText([textRef.current, `[${label}]\n${result}`].filter(Boolean).join('\n\n'))
+          requestAnimationFrame(() => {
+            resize()
+            textareaRef.current?.focus()
+          })
+        }}
+      />
+      <WorkspaceTools
+        key={bot.id + ':' + bot.activeAccountId}
+        scope={bot.id + ':' + bot.activeAccountId}
+        recipient={bot.name}
+        variant="popover"
+        hermesAccount={bot.platformId === 'hermes' ? bot.activeAccountId : undefined}
+        append={({ label, text: result }) => {
+          updateText([textRef.current, `[${label}]\n${result}`].filter(Boolean).join('\n\n'))
+          requestAnimationFrame(() => {
+            resize()
+            textareaRef.current?.focus()
+          })
+        }}
+      />
+    </>
+  )
+
+  const textareaEl = (
+    <textarea
+      {...prompts.textareaProps}
+      ref={textareaRef}
+      value={text}
+      rows={1}
+      onChange={(event) => {
+        prompts.sync(event.currentTarget)
+        updateText(event.currentTarget.value)
+        resize()
+      }}
+      onKeyDown={onKeyDown}
+      onPaste={(event) => {
+        if (event.clipboardData.files.length > 0) {
+          event.preventDefault()
+          addFiles(event.clipboardData.files)
+        }
+      }}
+      placeholder={isClaude ? `${t('Message {name}', { name: bot.name })} · /` : t('Message {name}', { name: bot.name })}
+      aria-label={`Message ${bot.name}`}
+      className={cn(
+        'block max-h-[200px] min-h-8 flex-1 resize-none bg-transparent text-[14px] leading-[22px] text-ink outline-none placeholder:text-ink-muted',
+        isClaude ? 'px-0 py-0.5 leading-relaxed' : 'px-1 py-[5px]'
+      )}
+    />
+  )
+
   return (
-    <div className="shrink-0 px-6 pt-2 pb-5">
-      <div className="mx-auto max-w-[860px] px-2">
+    <div className={cn('shrink-0', isClaude ? 'px-3 pt-2 pb-4 sm:px-6' : 'px-6 pt-2 pb-5')}>
+      <div className={cn('mx-auto', isClaude ? 'max-w-[760px]' : 'max-w-[860px] px-2')}>
         {account && !connected && !hideNotice && (
           <ConnectionNotice
             account={account}
@@ -448,9 +588,13 @@ export function Composer({ bot, account, typing = false, busy, onSend, onQueue, 
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
           className={cn(
-            'relative border border-line-strong bg-surface p-[7px] shadow-card transition-[border-color,box-shadow,border-radius] duration-200',
-            expanded ? 'rounded-[18px]' : 'rounded-[22px]',
-            'focus-within:border-ink/20',
+            isClaude
+              ? 'cc-input-box relative rounded-2xl p-2.5 sm:p-3'
+              : cn(
+                  'relative border border-line-strong bg-surface p-[7px] shadow-card transition-[border-color,box-shadow,border-radius] duration-200',
+                  expanded ? 'rounded-[18px]' : 'rounded-[22px]',
+                  'focus-within:border-ink/20'
+                ),
             dragging && 'border-accent-600 ring-4 ring-accent-100'
           )}
         >
@@ -540,124 +684,27 @@ export function Composer({ bot, account, typing = false, busy, onSend, onQueue, 
             </ul>
           )}
 
-          <div className="flex items-end gap-1">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              hidden
-              onChange={(event) => {
-                addFiles(event.target.files)
-                event.target.value = ''
-              }}
-            />
-            <IconButton label={t('Attach files')} onClick={() => fileInputRef.current?.click()}>
-              <Plus />
-            </IconButton>
-            {prompts.button}
-            <ProjectComposerButton
-              bot={bot}
-              onAttach={({ label, text: result }) => {
-                updateText([textRef.current, `[${label}]\n${result}`].filter(Boolean).join('\n\n'))
-                requestAnimationFrame(() => {
-                  resize()
-                  textareaRef.current?.focus()
-                })
-              }}
-            />
-            <WorkspaceTools
-              key={bot.id + ':' + bot.activeAccountId}
-              scope={bot.id + ':' + bot.activeAccountId}
-              recipient={bot.name}
-              variant="popover"
-              hermesAccount={bot.platformId === 'hermes' ? bot.activeAccountId : undefined}
-              append={({ label, text: result }) => {
-                updateText([textRef.current, `[${label}]\n${result}`].filter(Boolean).join('\n\n'))
-                requestAnimationFrame(() => {
-                  resize()
-                  textareaRef.current?.focus()
-                })
-              }}
-            />
-            <textarea
-              {...prompts.textareaProps}
-              ref={textareaRef}
-              value={text}
-              rows={1}
-              onChange={(event) => {
-                prompts.sync(event.currentTarget)
-                updateText(event.currentTarget.value)
-                resize()
-              }}
-              onKeyDown={onKeyDown}
-              onPaste={(event) => {
-                if (event.clipboardData.files.length > 0) {
-                  event.preventDefault()
-                  addFiles(event.clipboardData.files)
-                }
-              }}
-              placeholder={t('Message {name}', { name: bot.name })}
-              aria-label={`Message ${bot.name}`}
-              className="block max-h-[200px] min-h-8 flex-1 resize-none bg-transparent px-1 py-[5px] text-[14px] leading-[22px] text-ink outline-none placeholder:text-ink-muted"
-            />
-            {onQueue && connected && isBusy && hasContent && (
-              <button
-                type="button"
-                onClick={() => void queueFollowUp()}
-                disabled={!canQueue}
-                aria-label={t('Queue follow-up')}
-                title={t('Queue follow-up')}
-                className={cn(
-                  'press-icon grid size-8 shrink-0 place-items-center rounded-full border border-accent-600/30 bg-accent-50 text-accent-600 hover:bg-accent-100',
-                  !canQueue && 'opacity-40'
-                )}
-              >
-                <ListPlus className="size-4" strokeWidth={2.1} />
-              </button>
-            )}
-            {!connected && onQueue ? (
-              <button
-                type="button"
-                onClick={() => void queueFollowUp()}
-                disabled={!canQueue}
-                aria-label={t('Queue follow-up')}
-                title={t('Queue follow-up')}
-                className={cn(
-                  'press-icon grid size-8 shrink-0 place-items-center rounded-full',
-                  canQueue ? 'bg-accent-600 text-white hover:bg-accent-700' : 'bg-hover text-ink-faint'
-                )}
-              >
-                <ListPlus className="size-4" strokeWidth={2.1} />
-              </button>
-            ) : (
-              (!typing || !onCancel || hasContent) && (
-                <button
-                  type="button"
-                  onClick={submit}
-                  disabled={!canSend}
-                  aria-label={t('Send message')}
-                  title={t('Send (Enter)')}
-                  className={cn(
-                    'press-icon grid size-8 shrink-0 place-items-center rounded-full',
-                    canSend ? 'bg-accent-600 text-white hover:bg-accent-700' : 'bg-hover text-ink-faint'
-                  )}
-                >
-                  <ArrowUp className="size-4" strokeWidth={2.25} />
-                </button>
-              )
-            )}
-            {typing && onCancel && (
-              <button
-                type="button"
-                onClick={onCancel}
-                aria-label={t('Stop generating')}
-                title={t('Stop generating')}
-                className="press-icon grid size-8 shrink-0 place-items-center rounded-full bg-ink text-canvas hover:bg-ink/85"
-              >
-                <Square className="size-3.5 fill-current" />
-              </button>
-            )}
-          </div>
+          {isClaude ? (
+            <>
+              <div className="flex items-start gap-2.5">
+                <span className="select-none pt-0.5 font-mono text-sm font-semibold text-accent-600" aria-hidden>&gt;</span>
+                {textareaEl}
+              </div>
+              <div className="mt-2.5 flex items-center justify-between border-t border-line pt-2">
+                <div className="flex items-center gap-1">{toolButtons}</div>
+                <div className="flex items-center gap-2">
+                  <span className="hidden font-mono text-[11px] text-ink-muted sm:inline">Enter</span>
+                  {actionButtons}
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="flex items-end gap-1">
+              {toolButtons}
+              {textareaEl}
+              {actionButtons}
+            </div>
+          )}
         </div>
       </div>
     </div>

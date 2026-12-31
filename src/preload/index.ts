@@ -5,7 +5,7 @@ import {
   type CredentialOpenWebSessionEvent
 } from '@shared/credentialVault'
 import { DISPLAY_LOCALE_CHANNEL, isDisplayLocale } from '@shared/displayLocale'
-import { DISPLAY_THEME_CHANNEL, isDisplayTheme } from '@shared/displayTheme'
+import { DISPLAY_STYLE_CHANNEL, DISPLAY_THEME_CHANNEL, isDisplayStyle, isDisplayTheme } from '@shared/displayTheme'
 import {
   DISPATCH_MCP_CHANNEL,
   DISPATCH_MCP_DECISIONS_CHANGED_CHANNEL,
@@ -130,6 +130,9 @@ const bridge: BotHubBridge = {
   },
   setDisplayTheme: (theme) => {
     if (isDisplayTheme(theme)) ipcRenderer.send(DISPLAY_THEME_CHANNEL, theme)
+  },
+  setDisplayStyle: (style) => {
+    if (isDisplayStyle(style)) ipcRenderer.send(DISPLAY_STYLE_CHANNEL, style)
   },
   onOpenSettings: (listener) => {
     const handler = () => listener()

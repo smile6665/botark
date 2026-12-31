@@ -8,7 +8,7 @@ import { revealTranscriptRow } from '@/lib/transcriptFocus'
 import { cn } from '@/lib/cn'
 import { formatDayLabel } from '@/lib/format'
 import { useDsBotSecretsStore } from '@/store/dsBotSecretsStore'
-import { prefersReducedMotion } from '@/store/prefsStore'
+import { prefersReducedMotion, usePrefsStore } from '@/store/prefsStore'
 import type { Bot, BotAccount, ChatMessage } from '@/types'
 import { JumpToLatest } from './JumpToLatest'
 import { MessageBubble } from './MessageBubble'
@@ -90,32 +90,56 @@ const TranscriptRow = memo(function TranscriptRow({
   const isFirstInRun = !sameRun(prev, meta)
   const isLastInRun = !sameRun(meta, next)
   const isBot = message.role === 'bot'
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
 
   return (
     <>
       {dayLabel !== undefined && (
-        <li className="my-5 flex items-center justify-center gap-3 text-caption text-ink-muted first:mt-0" role="separator">
+        <li
+          className={cn(
+            'my-5 flex items-center justify-center gap-3 text-caption text-ink-muted first:mt-0',
+            isClaude && 'font-mono text-[11px]'
+          )}
+          role="separator"
+        >
           {dayLabel}
         </li>
       )}
       <li
         data-message-id={message.id}
         tabIndex={-1}
-        className={cn('group/msg rounded-lg focus-visible:outline-2 focus-visible:outline-accent-600', isFirstInRun && dayLabel === undefined ? 'mt-3' : 'mt-1')}
+        className={cn(
+          'group/msg rounded-lg focus-visible:outline-2 focus-visible:outline-accent-600',
+          isClaude ? (isFirstInRun && dayLabel === undefined ? 'mt-5' : 'mt-2.5') : isFirstInRun && dayLabel === undefined ? 'mt-3' : 'mt-1'
+        )}
       >
-        <div className="flex items-start gap-2.5 [&:has([data-muse-voice]:first-child)>span]:mt-2.5">
+        <div className={cn('flex items-start [&:has([data-muse-voice]:first-child)>span]:mt-2.5', isClaude ? 'gap-3' : 'gap-2.5')}>
           {isBot && (
             <span className="mt-0.5 w-7 shrink-0">
               {isFirstInRun && (
-                <BotAvatar
-                  emoji={bot.emoji}
-                  seed={bot.id}
-                  avatar={bot.avatar}
-                  avatarShape={bot.avatarShape}
-                  avatarColor={bot.avatarColor}
-                  platformId={bot.platformId}
-                  size="sm"
-                />
+                isClaude ? (
+                  <span className="flex size-7 items-center justify-center rounded-lg border border-line bg-surface p-0.5">
+                    <BotAvatar
+                      emoji={bot.emoji}
+                      seed={bot.id}
+                      avatar={bot.avatar}
+                      avatarShape={bot.avatarShape}
+                      avatarColor={bot.avatarColor}
+                      platformId={bot.platformId}
+                      size="xs"
+                    />
+                  </span>
+                ) : (
+                  <BotAvatar
+                    emoji={bot.emoji}
+                    seed={bot.id}
+                    avatar={bot.avatar}
+                    avatarShape={bot.avatarShape}
+                    avatarColor={bot.avatarColor}
+                    platformId={bot.platformId}
+                    size="sm"
+                  />
+                )
               )}
             </span>
           )}
@@ -152,6 +176,7 @@ export const MessageList = memo(function MessageList(props: MessageListProps) {
 
 function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListProps) {
   const t = useT()
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
   const scrollRef = useRef<HTMLDivElement>(null)
   const transcriptRef = useRef<HTMLOListElement>(null)
   const scrollFrame = useRef<number | null>(null)
@@ -318,7 +343,11 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
         onScroll={(event) => updateScrollState(event.currentTarget)}
         className="min-h-0 flex-1 overflow-y-auto"
       >
-        <ol ref={transcriptRef} className="mx-auto flex max-w-[860px] flex-col px-8 py-6" aria-label={t('Conversation with {name}', { name: bot.name })}>
+        <ol
+          ref={transcriptRef}
+          className={cn('mx-auto flex flex-col px-6 py-6 sm:px-8', isClaude ? 'max-w-[760px]' : 'max-w-[860px]')}
+          aria-label={t('Conversation with {name}', { name: bot.name })}
+        >
           {hiddenCount > 0 && (
             <li className="flex justify-center pb-5 [overflow-anchor:none]">
               <button

@@ -4,8 +4,10 @@ import { AlertCircle, Check, Clock3, Copy, CornerDownRight, ExternalLink, FileTe
 import type { DsBotSecretRequestView } from '@shared/ipc'
 import { DsBotSecretRequestCard } from '@/components/dsbot/DsBotSecretCard'
 import { cn } from '@/lib/cn'
+import { platformDisplayName } from '@/lib/conversationExport'
 import { formatClock } from '@/lib/format'
 import { useBotStore } from '@/store/botStore'
+import { usePrefsStore } from '@/store/prefsStore'
 import { SEND_STILL_PENDING_TEXT } from '@/store/delivery'
 import type { Bot, ChatMessage, ChatOptionWidget, ChatRichWidget, ChatToolCall } from '@/types'
 import { getBridge } from '@/lib/bridge'
@@ -108,8 +110,62 @@ function DeliveryState({
   }
 }
 
-function ToolChips({ tools }: { tools: ChatToolCall[] }) {
+function ToolChips({ tools, claudeStyle = false }: { tools: ChatToolCall[]; claudeStyle?: boolean }) {
+  const [openIds, setOpenIds] = useState<Record<string, boolean>>({})
   if (!tools.length) return null
+  if (claudeStyle) {
+    return (
+      <ul className="mb-2.5 flex w-full flex-col gap-1.5" aria-label={t('Tools')}>
+        {tools.map((tool) => {
+          const detail = tool.summary || (tool.toolType && tool.toolType !== tool.name ? tool.toolType : '')
+          const isOpen = openIds[tool.id] ?? Boolean(detail)
+          const statusColor =
+            tool.status === 'errored'
+              ? 'text-status-error'
+              : tool.status === 'running'
+                ? 'text-status-attention'
+                : 'text-status-online'
+          return (
+            <li key={tool.id} className="cc-panel overflow-hidden rounded-xl border">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => setOpenIds((prev) => ({ ...prev, [tool.id]: !isOpen }))}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-surface-hover"
+              >
+                <span className="flex min-w-0 items-center gap-2 font-mono">
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'size-2 shrink-0 rounded-full bg-accent-600',
+                      tool.status === 'running' && 'cc-thinking-dot'
+                    )}
+                  />
+                  <span className="shrink-0 font-medium text-ink">{tool.name}</span>
+                  {detail && (
+                    <span className="hidden min-w-0 truncate text-ink-muted sm:inline">({detail})</span>
+                  )}
+                </span>
+                <span className={cn('shrink-0 font-mono text-[11px] tabular-nums', statusColor)}>
+                  {tool.status === 'running'
+                    ? t('Running')
+                    : tool.status === 'errored'
+                      ? t('Failed')
+                      : t('Done')}
+                </span>
+              </button>
+              {isOpen && detail && (
+                <div className="cc-code-bg border-t px-3 py-2 font-mono text-[11px] leading-relaxed text-ink-secondary">
+                  <span className="text-ink-muted" aria-hidden>⎿ </span>
+                  <span className="break-words">{detail}</span>
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    )
+  }
   return (
     <ul className="mb-1.5 flex max-w-[78%] flex-col gap-1" aria-label={t('Tools')}>
       {tools.map((tool) => (
@@ -599,7 +655,7 @@ function RichWidgets({
                   <Maximize2 className="size-3" />{desktopCopy(" 右侧画布阅读", " Read in side panel")}</button>
               </div>
               {w.markdown && (
-                <div className="relative max-h-60 overflow-hidden px-4 py-3 text-[13.5px] leading-relaxed text-ink">
+                <div className="cc-md relative max-h-60 overflow-hidden px-4 py-3 text-[13.5px] leading-relaxed text-ink">
                   <MarkdownText
                     text={w.markdown}
                     onFileLinkClick={(path, label) => onOpenDoc({ accountId, title: label, path })}
@@ -935,7 +991,7 @@ function OptionChips({ message, widget }: { message: ChatMessage; widget: ChatOp
 export const MessageBubble = memo(function MessageBubble({
   bot,
   message: original,
-  isFirstInRun: _isFirstInRun,
+  isFirstInRun,
   isLastInRun,
   accountLabel,
   secretByToolCallId,
@@ -943,6 +999,7 @@ export const MessageBubble = memo(function MessageBubble({
   streaming = false
 }: MessageBubbleProps) {
   useDesktopLocale()
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
   const fallbackBot = useBotStore((s) => (bot ? undefined : s.bots.find((b) => b.id === original.botId)))
   const botMeta = bot ?? fallbackBot
   const isMuse = botMeta?.platformId === 'meta-muse'
@@ -1100,17 +1157,25 @@ export const MessageBubble = memo(function MessageBubble({
   }
 
   return (
-    <div className={cn('flex flex-col', mine ? 'items-end' : 'items-start')}>
+    <div className={cn('flex flex-col', mine && !isClaude ? 'items-end' : 'items-start')}>
       {/* 0. Quoted message snippet when user replied to a bubble */}
       {message.replyQuote && (
         <div
           className={cn(
             'mb-1 flex max-w-[72%] items-center gap-1.5 rounded-xl border border-line bg-sunken/45 px-2.5 py-1 text-[11.5px] text-ink-secondary',
-            mine && 'self-end'
+            mine && !isClaude && 'self-end'
           )}
         >
           <CornerDownRight className="size-3 shrink-0 text-accent-600" aria-hidden />
           <span className="truncate">{message.replyQuote}</span>
+        </div>
+      )}
+
+      {/* 0b. Claude Code assistant sender header */}
+      {isClaude && !mine && isFirstInRun && botMeta && (
+        <div className="mb-1.5 flex items-center gap-2">
+          <span className="text-[12px] font-semibold text-ink">{botMeta.name}</span>
+          <span className="font-mono text-[10.5px] text-ink-muted">{platformDisplayName(botMeta.platformId)}</span>
         </div>
       )}
 
@@ -1122,7 +1187,7 @@ export const MessageBubble = memo(function MessageBubble({
           ))}
         </div>
       )}
-      {!mine && tools.length > 0 && <ToolChips tools={tools} />}
+      {!mine && tools.length > 0 && <ToolChips tools={tools} claudeStyle={isClaude} />}
 
       {/* 2. User uploaded attachment chips / image & video previews */}
       {attachments && attachments.length > 0 && (
@@ -1155,7 +1220,7 @@ export const MessageBubble = memo(function MessageBubble({
                   {ARTICLE_ICON}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13.5px] font-semibold text-ink">{reportTitle}</span>
+                  <span className={cn('block truncate text-[13.5px] font-semibold text-ink', isClaude && 'font-serif-editorial text-[14.5px] font-bold')}>{reportTitle}</span>
                   <span className="block truncate text-[11px] text-ink-muted">{desktopCopy("Markdown 文章卡片 · ", "Markdown article · ")}{message.text.length}{desktopCopy(" 字 · 支持右侧画布沉浸阅读", " characters · Read in the side panel")}</span>
                 </span>
               </button>
@@ -1188,7 +1253,7 @@ export const MessageBubble = memo(function MessageBubble({
             {/* Article Card Body */}
             <div
               className={cn(
-                'relative px-5 py-4 text-[14px] leading-[1.68] text-ink',
+                'cc-md relative px-5 py-4 text-[14px] leading-[1.68] text-ink',
                 !articleExpanded && message.text.length > 720 && 'max-h-[340px] overflow-hidden'
               )}
             >
@@ -1225,6 +1290,32 @@ export const MessageBubble = memo(function MessageBubble({
                 >{desktopCopy("在右侧分栏打开 →", "Open in side panel →")}</button>
               </div>
             )}
+          </div>
+        ) : isClaude && mine ? (
+          <div
+            className={cn(
+              'cc-surface flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-[14px] leading-relaxed text-ink',
+              delivery === 'sending' && 'opacity-70',
+              delivery === 'failed' && 'border-status-error/40 bg-status-error/10'
+            )}
+          >
+            <span className="mt-0.5 select-none font-mono text-[14px] font-semibold text-accent-600" aria-hidden>&gt;</span>
+            <div className="min-w-0 flex-1 whitespace-pre-wrap break-words select-text">{message.text}</div>
+          </div>
+        ) : isClaude ? (
+          <div
+            className={cn(
+              'cc-md w-full text-[14px] leading-7 text-ink',
+              delivery === 'sending' && 'opacity-70',
+              delivery === 'failed' && 'rounded-xl bg-status-error/10 px-3 py-2 ring-1 ring-status-error/30'
+            )}
+          >
+            <MarkdownText
+              text={message.text}
+              suppressWorkspaceImages={media.length > 0}
+              onLinkClick={handleMarkdownLinkClick}
+              onFileLinkClick={handleFileLinkClick}
+            />
           </div>
         ) : (
           <div

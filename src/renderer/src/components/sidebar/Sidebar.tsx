@@ -14,6 +14,7 @@ import { runtimePlatform } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { shortcutLabel } from '@/lib/shortcuts'
 import { useBotStore } from '@/store/botStore'
+import { usePrefsStore } from '@/store/prefsStore'
 import { WorkspaceNavButton } from '@/components/sidebar/WorkspaceNavButton'
 import { ProjectsNavButton } from '@/projects/ProjectsNavButton'
 import { LiveRunsNavButton } from '@/components/sidebar/LiveRunsNavButton'
@@ -42,6 +43,7 @@ export function Sidebar({ onAddBot }: SidebarProps) {
   const setSettingsOpen = useBotStore((s) => s.setSettingsOpen)
   const onboardingOpen = useBotStore((s) => s.onboardingOpen)
   const setOnboardingOpen = useBotStore((s) => s.setOnboardingOpen)
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
   const selectedPlatformId = useBotStore(
     (s) => s.bots.find((b) => b.id === s.selectedBotId)?.platformId
   )
@@ -61,24 +63,32 @@ export function Sidebar({ onAddBot }: SidebarProps) {
   if (sidebarCollapsed) {
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center" onKeyDown={typeToSearch}>
-        <div className="drag-region h-[42px] w-full shrink-0" />
-        <div className="flex min-h-0 w-full flex-1 flex-col items-center px-1.5 pt-1 pb-2">
+        {!isClaude && <div className="drag-region h-[42px] w-full shrink-0" />}
+        <div className={cn('flex min-h-0 w-full flex-1 flex-col items-center px-1.5 pb-2', isClaude ? 'pt-2.5' : 'pt-1')}>
           <WorkspaceNavButton compact />
           <ProjectsNavButton compact />
           <LiveRunsNavButton compact />
+          {isClaude && <div aria-hidden className="my-1.5 h-px w-6 bg-line" />}
           <BotList />
           <PeerList compact />
           <RoomDndNotice />
         </div>
-        <div className="no-drag flex shrink-0 flex-col items-center gap-1.5 pb-3 pt-1">
+        <div className={cn('no-drag flex shrink-0 flex-col items-center gap-1.5 pb-3 pt-1', isClaude && 'w-full border-t border-line pt-2')}>
           <IconButton
             round
             label={t('Expand sidebar')}
             onClick={toggleSidebarCollapsed}
+            className={cn(isClaude && 'size-9 rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-hover hover:text-ink')}
           >
             <ArkDrawerToggleSvg side="left" />
           </IconButton>
-          <IconButton round label={t('New bot')} shortcut={shortcutLabel('N')} onClick={onAddBot}>
+          <IconButton
+            round
+            label={t('New bot')}
+            shortcut={shortcutLabel('N')}
+            onClick={onAddBot}
+            className={cn(isClaude && 'size-8 rounded-lg border-transparent bg-transparent text-ink-muted hover:bg-surface-hover hover:text-ink')}
+          >
             <Plus />
           </IconButton>
           <span className="relative">
@@ -87,6 +97,7 @@ export function Sidebar({ onAddBot }: SidebarProps) {
               active={onboardingOpen}
               label={tr("Open onboarding guide")}
               onClick={() => setOnboardingOpen(true)}
+              className={cn(isClaude && 'size-9 rounded-lg border-transparent bg-transparent text-ink-secondary hover:bg-surface-hover hover:text-ink')}
             >
               <ArkPromptSparkSvg />
             </IconButton>
@@ -102,6 +113,7 @@ export function Sidebar({ onAddBot }: SidebarProps) {
             active={settingsOpen}
             label={tr("Settings & accounts")}
             onClick={() => setSettingsOpen(!settingsOpen, settingsOpen ? undefined : defaultSettingsTab)}
+            className={cn(isClaude && 'size-9 rounded-lg border-transparent bg-transparent text-ink-secondary hover:bg-surface-hover hover:text-ink')}
           >
             <Settings />
           </IconButton>
@@ -114,8 +126,9 @@ export function Sidebar({ onAddBot }: SidebarProps) {
     <div className="flex min-h-0 flex-1 flex-col" onKeyDown={typeToSearch}>
       <header
         className={cn(
-          'drag-region flex h-[54px] shrink-0 items-center gap-1.5 px-3 pt-1.5',
-          runtimePlatform === 'darwin' && 'pl-[78px]'
+          'drag-region flex shrink-0 items-center gap-1.5 px-3',
+          isClaude ? 'h-[52px] border-b border-line' : 'h-[54px] pt-1.5',
+          !isClaude && runtimePlatform === 'darwin' && 'pl-[78px]'
         )}
       >
         <div className="no-drag ml-auto flex shrink-0 items-center gap-0.5">
@@ -123,19 +136,32 @@ export function Sidebar({ onAddBot }: SidebarProps) {
             round
             label={t('Collapse sidebar')}
             onClick={toggleSidebarCollapsed}
+            className={cn(isClaude && 'size-8 rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-hover')}
           >
             <ArkDrawerToggleSvg side="left" active />
           </IconButton>
-          <IconButton round label={t('Search')} shortcut={shortcutLabel('K')} onClick={() => openPalette()}>
+          <IconButton
+            round
+            label={t('Search')}
+            shortcut={shortcutLabel('K')}
+            onClick={() => openPalette()}
+            className={cn(isClaude && 'size-8 rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-hover')}
+          >
             <Search />
           </IconButton>
-          <IconButton round label={t('New bot')} shortcut={shortcutLabel('N')} onClick={onAddBot}>
+          <IconButton
+            round
+            label={t('New bot')}
+            shortcut={shortcutLabel('N')}
+            onClick={onAddBot}
+            className={cn(isClaude && 'size-8 rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-hover')}
+          >
             <Plus />
           </IconButton>
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pt-0.5 pb-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pt-2 pb-2">
         <WorkspaceNavButton />
         <ProjectsNavButton />
         <LiveRunsNavButton />
@@ -144,12 +170,13 @@ export function Sidebar({ onAddBot }: SidebarProps) {
         <RoomDndNotice />
       </div>
 
-      <footer className="no-drag flex shrink-0 items-center justify-between gap-1.5 border-t border-ink/[0.06] px-2.5 py-2">
+      <footer className={cn('no-drag flex shrink-0 items-center justify-between gap-1.5 border-t px-2.5 py-2', isClaude ? 'border-line' : 'border-ink/[0.06]')}>
         <button
           type="button"
           onClick={() => setSettingsOpen(!settingsOpen, settingsOpen ? undefined : defaultSettingsTab)}
           className={cn(
-            'press flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full px-2 text-left transition-colors',
+            'press flex h-9 min-w-0 flex-1 items-center gap-2 px-2 text-left transition-colors',
+            isClaude ? 'rounded-lg' : 'rounded-full',
             settingsOpen ? 'bg-active text-ink' : 'hover:bg-hover text-ink'
           )}
         >
@@ -163,6 +190,7 @@ export function Sidebar({ onAddBot }: SidebarProps) {
           round
           label={tr("Mobile sync")}
           onClick={() => setSettingsOpen(true, 'mobile-sync')}
+          className={cn(isClaude && 'size-8 rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-hover')}
         >
           <ArkMobileLinkSvg />
         </IconButton>
@@ -170,6 +198,7 @@ export function Sidebar({ onAddBot }: SidebarProps) {
           round
           label={tr("Peer sync")}
           onClick={() => setSettingsOpen(true, 'peer-sync')}
+          className={cn(isClaude && 'size-8 rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-hover')}
         >
           <span className="text-[11px] font-semibold">P</span>
         </IconButton>
@@ -179,6 +208,7 @@ export function Sidebar({ onAddBot }: SidebarProps) {
             active={onboardingOpen}
             label={tr("Open onboarding guide")}
             onClick={() => setOnboardingOpen(true)}
+            className={cn(isClaude && 'size-8 rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-hover')}
           >
             <ArkPromptSparkSvg />
           </IconButton>

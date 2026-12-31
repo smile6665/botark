@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isDisplayTheme, windowBackgroundColor } from '@shared/displayTheme'
-import { createLocaleSync, createThemeSync, prefersReducedMotion, resolveInitialLocale, startPrefsSync, usePrefsStore } from './prefsStore'
+import { isDisplayStyle, isDisplayTheme, windowBackgroundColor } from '@shared/displayTheme'
+import { createLocaleSync, createStyleSync, createThemeSync, prefersReducedMotion, resolveInitialLocale, startPrefsSync, usePrefsStore } from './prefsStore'
 
 describe('interface motion', () => {
   it('follows the OS by default and syncs explicit choices to the page and scrolling', () => {
@@ -70,14 +70,30 @@ describe('native locale synchronization', () => {
 })
 
 describe('native theme synchronization', () => {
-  it('validates display theme values and maps window backing colors', () => {
+  it('validates display theme and style values and maps window backing colors', () => {
     expect(isDisplayTheme('system')).toBe(true)
     expect(isDisplayTheme('light')).toBe(true)
     expect(isDisplayTheme('dark')).toBe(true)
     expect(isDisplayTheme('sepia')).toBe(false)
     expect(isDisplayTheme(undefined)).toBe(false)
+    expect(isDisplayStyle('default')).toBe(true)
+    expect(isDisplayStyle('claude-code')).toBe(true)
+    expect(isDisplayStyle('minimal')).toBe(false)
+    expect(isDisplayStyle(undefined)).toBe(false)
     expect(windowBackgroundColor(true)).toBe('#0e0e0e')
     expect(windowBackgroundColor(false)).toBe('#f5f5f5')
+    expect(windowBackgroundColor(true, 'claude-code')).toBe('#1a1916')
+    expect(windowBackgroundColor(false, 'claude-code')).toBe('#f5f2eb')
+  })
+
+  it('sends the raw style preference once per change', () => {
+    const send = vi.fn()
+    const sync = createStyleSync(send)
+    sync('claude-code')
+    sync('claude-code')
+    sync('default')
+    sync('default')
+    expect(send.mock.calls).toEqual([['claude-code'], ['default']])
   })
 
   it('sends the raw theme preference once per change so system fallback resets nativeTheme', () => {
@@ -91,26 +107,34 @@ describe('native theme synchronization', () => {
     expect(send.mock.calls).toEqual([['dark'], ['system'], ['light']])
   })
 
-  it('syncs theme changes to the native bridge from startPrefsSync', () => {
-    const root = { dataset: { motion: '', theme: '' }, lang: '' }
+  it('syncs theme and style changes to the native bridge from startPrefsSync', () => {
+    const root = { dataset: { motion: '', theme: '', style: '' }, lang: '' }
     const setDisplayTheme = vi.fn()
+    const setDisplayStyle = vi.fn()
     vi.stubGlobal('document', { documentElement: root })
     vi.stubGlobal('window', {
       matchMedia: () => ({ matches: false }),
-      electron: { setDisplayTheme }
+      electron: { setDisplayTheme, setDisplayStyle }
     })
     const originalTheme = usePrefsStore.getState().theme
+    const originalStyle = usePrefsStore.getState().uiStyle
     const stop = startPrefsSync()
     try {
       expect(setDisplayTheme).toHaveBeenLastCalledWith(originalTheme)
+      expect(setDisplayStyle).toHaveBeenLastCalledWith(originalStyle)
+      expect(root.dataset.style).toBe(originalStyle)
       usePrefsStore.getState().setTheme('dark')
       expect(root.dataset.theme).toBe('dark')
       expect(setDisplayTheme).toHaveBeenLastCalledWith('dark')
+      usePrefsStore.getState().setUiStyle('claude-code')
+      expect(root.dataset.style).toBe('claude-code')
+      expect(setDisplayStyle).toHaveBeenLastCalledWith('claude-code')
       usePrefsStore.getState().setTheme('system')
       expect(setDisplayTheme).toHaveBeenLastCalledWith('system')
     } finally {
       stop()
       usePrefsStore.getState().setTheme(originalTheme)
+      usePrefsStore.getState().setUiStyle(originalStyle)
       vi.unstubAllGlobals()
     }
   })

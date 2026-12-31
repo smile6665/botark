@@ -3,6 +3,7 @@ import { MoreHorizontal } from 'lucide-react'
 import { Menu, MenuContent, MenuTrigger } from '@/components/ui/Menu'
 import { cn } from '@/lib/cn'
 import { useOverlayLock } from '@/lib/overlay'
+import { usePrefsStore } from '@/store/prefsStore'
 
 export type SidebarRowLayout = 'expanded' | 'pinned' | 'collapsed'
 
@@ -69,6 +70,7 @@ export function SidebarRow({
 }: SidebarRowProps) {
   const isPinnedTile = layout === 'pinned'
   const isCollapsedRail = layout === 'collapsed'
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
 
   // Keep the native WebContentsView detached for the whole menu → inline rename
   // handoff. If the view re-attaches while the input is open, Electron moves
@@ -163,18 +165,21 @@ export function SidebarRow({
 
   const rowClass = isPinnedTile
     ? cn(
-        'press flex w-full flex-col items-center justify-center rounded-2xl px-2 py-2.5 transition-colors duration-[120ms]',
-        selected ? 'bg-active shadow-hairline' : 'bg-ink/[0.035] hover:bg-hover',
+        'press flex w-full flex-col items-center justify-center px-2 py-2.5 transition-colors duration-[120ms]',
+        isClaude ? 'rounded-xl' : 'rounded-2xl',
+        selected ? (isClaude ? 'cc-row-active' : 'bg-active shadow-hairline') : 'bg-ink/[0.035] hover:bg-hover',
         menuOpen && !selected && 'bg-hover'
       )
     : isCollapsedRail
       ? cn(
-          'press flex size-11 items-center justify-center rounded-xl transition-colors duration-[120ms]',
-          selected ? 'bg-active' : 'hover:bg-hover'
+          'press flex items-center justify-center rounded-xl transition-colors duration-[120ms]',
+          isClaude ? 'size-10 p-0.5' : 'size-11',
+          selected ? (isClaude ? 'cc-agent-active' : 'bg-active') : 'hover:bg-hover'
         )
       : cn(
-          'flex min-h-[54px] w-full items-center gap-2.5 rounded-[11px] p-2 pr-3 text-left transition-colors duration-[120ms]',
-          selected ? 'bg-active' : 'hover:bg-hover',
+          'flex min-h-[54px] w-full items-center gap-2.5 p-2 pr-3 text-left transition-colors duration-[120ms]',
+          isClaude ? 'rounded-lg' : 'rounded-[11px]',
+          selected ? (isClaude ? 'cc-row-active' : 'bg-active') : 'hover:bg-hover',
           menuOpen && !selected && 'bg-hover'
         )
 

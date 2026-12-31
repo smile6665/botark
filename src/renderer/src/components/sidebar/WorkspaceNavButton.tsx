@@ -5,6 +5,7 @@ import { cn } from '@/lib/cn'
 import { shortcutLabel } from '@/lib/shortcuts'
 import { useRooms } from '@/rooms/roomStore'
 import { useBotStore } from '@/store/botStore'
+import { usePrefsStore } from '@/store/prefsStore'
 import { collectNeedsYou, memoizeWorkspaceSelector } from '@/workspace/canvasModel'
 
 const selectNeedsYouCount = memoizeWorkspaceSelector((input: {
@@ -18,6 +19,7 @@ const selectNeedsYouCount = memoizeWorkspaceSelector((input: {
 export const WorkspaceNavButton = memo(function WorkspaceNavButton({ compact = false }: { compact?: boolean }) {
   const canvasOpen = useBotStore((s) => s.canvasOpen)
   const openCanvas = useBotStore((s) => s.openCanvas)
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
   const bots = useBotStore((s) => s.bots)
   const accounts = useBotStore((s) => s.accounts)
   const messages = useBotStore((s) => s.messages)
@@ -39,8 +41,9 @@ export const WorkspaceNavButton = memo(function WorkspaceNavButton({ compact = f
         aria-current={canvasOpen ? 'page' : undefined}
         onClick={openCanvas}
         className={cn(
-          'no-drag press relative mb-1.5 grid size-10 shrink-0 place-items-center rounded-full transition-colors',
-          canvasOpen ? 'bg-active text-ink' : 'text-ink-secondary hover:bg-hover hover:text-ink'
+          'no-drag press relative mb-1.5 grid shrink-0 place-items-center transition-colors',
+          isClaude ? 'size-9 rounded-lg' : 'size-10 rounded-full',
+          canvasOpen ? (isClaude ? 'cc-accent-soft border' : 'bg-active text-ink') : 'text-ink-secondary hover:bg-hover hover:text-ink'
         )}
       >
         <LayoutGrid className="size-[18px]" aria-hidden />
@@ -60,8 +63,9 @@ export const WorkspaceNavButton = memo(function WorkspaceNavButton({ compact = f
       aria-current={canvasOpen ? 'page' : undefined}
       onClick={openCanvas}
       className={cn(
-        'no-drag press mb-1.5 flex h-9 w-full shrink-0 items-center gap-2.5 rounded-xl px-2.5 text-left text-[13px] font-medium transition-colors',
-        canvasOpen ? 'bg-active text-ink' : 'text-ink hover:bg-hover'
+        'no-drag press mb-1.5 flex h-9 w-full shrink-0 items-center gap-2.5 px-2.5 text-left text-[13px] font-medium transition-colors',
+        isClaude ? 'rounded-lg' : 'rounded-xl',
+        canvasOpen ? (isClaude ? 'cc-row-active text-ink' : 'bg-active text-ink') : 'text-ink hover:bg-hover'
       )}
     >
       <LayoutGrid className="size-4 shrink-0 text-ink-secondary" aria-hidden />

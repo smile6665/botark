@@ -554,7 +554,7 @@ export function DocumentCanvasPane({
             className="h-full min-h-[560px] w-full rounded-2xl border border-line bg-white shadow-soft"
           />
         ) : mode === 'rendered' && isMarkdown ? (
-          <article className="mx-auto max-w-[640px] rounded-2xl border border-line bg-surface px-7 py-6 text-[14.5px] leading-[1.7] text-ink shadow-soft">
+          <article className="cc-md mx-auto max-w-[640px] rounded-2xl border border-line bg-surface px-7 py-6 text-[14.5px] leading-[1.7] text-ink shadow-soft">
             <MarkdownText
               text={content}
               onFileLinkClick={(path, label) =>
@@ -724,7 +724,7 @@ function OpenNativeDocumentDialog({ target, onClose }: { target: NativeDocumentT
           className="h-[64vh] w-full rounded-xl border border-line bg-white"
         />
       ) : mode === 'rendered' && isMarkdown ? (
-        <article className="max-h-[66vh] overflow-y-auto rounded-xl border border-line bg-surface p-6 text-[14.5px] leading-[1.7] text-ink shadow-soft">
+        <article className="cc-md max-h-[66vh] overflow-y-auto rounded-xl border border-line bg-surface p-6 text-[14.5px] leading-[1.7] text-ink shadow-soft">
           <MarkdownText text={content} />
         </article>
       ) : mode === 'rendered' && isHtml ? (

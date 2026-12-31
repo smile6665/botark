@@ -2,6 +2,7 @@ import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { HarkBrowserCard } from '../hark/HarkBrowserCard'
 import { MuseBrowserCard } from '../muse/MuseBrowserCard'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import type { AttachmentMeta, PlatformId } from '@adapters/types'
 import { createId } from '@shared/id'
@@ -20,7 +21,10 @@ const OnboardingStage = lazy(() =>
   import('@/components/onboarding/OnboardingGuide').then(({ OnboardingStage }) => ({ default: OnboardingStage }))
 )
 import { getBotAccounts } from '@/lib/selectors'
+import { cn } from '@/lib/cn'
+import { shortcutLabel } from '@/lib/shortcuts'
 import { formatMuseNewSessionError, useBotStore } from '@/store/botStore'
+import { usePrefsStore } from '@/store/prefsStore'
 import { visibleGeminiWebMessages } from '@/store/historyNormalizers'
 import { useDsBotSecretsStore } from '@/store/dsBotSecretsStore'
 import { useOutboxStore } from '@/store/outboxStore'
@@ -47,6 +51,8 @@ const STARTERS = [
   t('Draft a short status update for the team'),
   t('Brainstorm five names for a side project')
 ]
+
+const STARTER_TAGS = ['explore', 'draft', 'ideate'] as const
 
 const PLATFORM_LOGIN_LABELS: Record<PlatformId, string> = {
   'meta-muse': '使用 Muse 登录',
@@ -82,6 +88,110 @@ function ConversationIntro({
   onOpenInspector?: () => void
 }) {
   useDesktopLocale()
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
+
+  if (isClaude) {
+    const statusLabel = needsPlatformLogin
+      ? t('Sign in required')
+      : bot.platformId === 'gemini-web' && !bot.activeSessionId
+        ? t('Session ready · sync on send')
+        : t('Session ready')
+    const subtitleText =
+      bot.platformId === 'gemini-web' && !bot.activeSessionId && !needsPlatformLogin
+        ? t('New conversation, syncs after sending · Type / for slash commands')
+        : t('Type / for slash commands')
+    const [subBefore, subAfter] = subtitleText.split('/')
+    return (
+      <div className="flex min-h-0 flex-1 animate-veil-in flex-col overflow-y-auto px-4 py-4 sm:px-8 sm:py-6">
+        <div className="cc-welcome-box mx-auto my-auto flex w-full max-w-[680px] flex-col items-center rounded-2xl p-5 text-center sm:p-7">
+          <div className="mb-3.5 flex items-center gap-2 rounded-full border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-ink-secondary">
+            <span
+              aria-hidden
+              className={cn('size-2 rounded-full', needsPlatformLogin ? 'bg-status-attention' : 'bg-status-online')}
+            />
+            <span>{statusLabel}</span>
+          </div>
+
+          <div className="mb-3.5 flex size-16 items-center justify-center rounded-2xl border border-line bg-surface shadow-card">
+            <BotAvatar
+              emoji={bot.emoji}
+              seed={bot.id}
+              avatar={bot.avatar}
+              avatarShape={bot.avatarShape}
+              avatarColor={bot.avatarColor}
+              platformId={bot.platformId}
+              followPointer
+              size="md"
+              className="scale-[1.28]"
+            />
+          </div>
+
+          <h2 className="font-serif-editorial mb-1.5 text-[30px] leading-tight font-medium tracking-tight text-ink sm:text-[32px]">
+            {bot.name}
+          </h2>
+          <p className="mb-5 font-mono text-[12px] text-ink-muted sm:text-[12.5px]">
+            {subAfter !== undefined ? (
+              <>
+                {subBefore}
+                <span className="font-semibold text-accent-600">/</span>
+                {subAfter}
+              </>
+            ) : (
+              subtitleText
+            )}
+          </p>
+
+          {needsPlatformLogin && onPlatformLogin ? (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button variant="primary" size="lg" className="rounded-xl" onClick={onPlatformLogin}>
+                {desktopNotice(t(PLATFORM_LOGIN_LABELS[bot.platformId]))}
+              </Button>
+              {bot.platformId !== 'meta-muse' && onOpenInspector && (
+                <Button variant="secondary" size="lg" className="rounded-xl border border-line" onClick={onOpenInspector}>
+                  <ArkDrawerToggleSvg side="right" className="size-4" />
+                  {t('Import token in right panel')}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="grid w-full grid-cols-1 gap-2.5 text-left sm:grid-cols-3">
+              {STARTERS.map((starter, idx) => (
+                <button
+                  key={starter}
+                  type="button"
+                  disabled={!canSend}
+                  onClick={() => onPick(starter)}
+                  className="group press flex flex-col justify-between gap-2 rounded-xl border border-line bg-surface p-3 text-left transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-accent-600">&gt; {STARTER_TAGS[idx] ?? 'ask'}</span>
+                    <ArrowUpRight className="size-3.5 text-ink-muted transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" aria-hidden />
+                  </div>
+                  <span className="text-[12.5px] leading-snug text-ink">{starter}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-1.5 border-t border-line pt-4 font-mono text-[11px] text-ink-muted">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px]">/</kbd>
+              <span>{t('Slash commands')}</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px]">Enter</kbd>
+              <span>{t('Press Enter to send')}</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px]">{shortcutLabel('K')}</kbd>
+              <span>{t('Search')}</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="flex min-h-0 flex-1 animate-veil-in flex-col items-center justify-center gap-5 px-8 pb-6 text-center">
       <div className="flex flex-col items-center gap-3">

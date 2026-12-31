@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { ChevronRight } from 'lucide-react'
 import { Collapse } from '@/components/ui/Collapse'
 import { cn } from '@/lib/cn'
+import { usePrefsStore } from '@/store/prefsStore'
 
 /** Default open state for Sections below; rarely used panes wrap themselves in `<SectionsCollapsed>`. */
 const DefaultOpen = createContext(true)
@@ -242,6 +243,7 @@ export function Section({
   heightResize
 }: SectionProps) {
   const inherited = useContext(DefaultOpen)
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
   const [open, setOpen] = useState(() => readOpen(title, defaultOpen ?? inherited))
   const lastRevealKey = useRef(revealKey)
   const sectionRef = useRef<HTMLElement>(null)
@@ -258,8 +260,9 @@ export function Section({
       ref={heightResize ? cardRef : undefined}
       style={hasCustomHeight ? { height: heightResize!.value! } : undefined}
       className={cn(
-        !heightResize && 'mt-1',
-        'overflow-hidden rounded-xl border border-line bg-surface',
+        isClaude
+          ? 'overflow-hidden border-t border-line bg-main'
+          : cn(!heightResize && 'mt-1', 'overflow-hidden rounded-xl border border-line bg-surface'),
         !flush && 'px-3 py-2.5',
         constrainHeight && 'flex min-h-0 flex-col',
         hasCustomHeight && 'shrink-0'
@@ -268,53 +271,79 @@ export function Section({
       {children}
     </div>
   )
+  const headerEl = (
+    <header
+      className={cn(
+        'group flex shrink-0 items-center gap-1 transition-colors',
+        isClaude ? 'h-9 px-2.5 hover:bg-surface-hover' : 'h-7 rounded-lg pr-1 hover:bg-hover/60'
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen(!open)
+          writeOpen(title, !open)
+          onOpenChange?.(!open)
+        }}
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ink/20"
+      >
+        <ChevronRight
+          aria-hidden
+          className={cn('size-3.5 shrink-0 text-ink-muted transition-transform duration-200 ease-flow', open && 'rotate-90')}
+        />
+        <h3 className={cn('truncate text-[12px] font-semibold tracking-tight', isClaude ? 'text-ink' : 'text-ink-secondary')}>{title}</h3>
+        {count !== undefined && count > 0 && (
+          <span
+            className={cn(
+              'px-1.5 text-[10.5px] leading-4 font-medium text-ink-muted tabular-nums',
+              isClaude ? 'rounded-md border border-line bg-surface font-mono text-[10px]' : 'rounded-full bg-hover'
+            )}
+          >
+            {count}
+          </span>
+        )}
+      </button>
+      {action && open && <div className="flex shrink-0 animate-fade-in items-center">{action}</div>}
+    </header>
+  )
+  const bodyEl = (
+    <Collapse open={open} constrainHeight={constrainHeight}>
+      {heightResize ? (
+        <div className={cn(!isClaude && 'mt-1', constrainHeight && 'flex min-h-0 flex-col')}>
+          {card}
+          <SectionHeightGrip sectionRef={sectionRef} cardRef={cardRef} resize={heightResize} />
+        </div>
+      ) : (
+        card
+      )}
+    </Collapse>
+  )
   return (
     <section
       ref={heightResize ? sectionRef : undefined}
       data-section-constrain={constrainHeight || undefined}
       className={cn(
-        'px-3 pt-2.5',
+        'px-3',
+        isClaude ? 'pt-2' : 'pt-2.5',
         constrainHeight && 'flex min-h-0 flex-col',
         constrainHeight && open && !hasCustomHeight && openMinHeightClassName,
         constrainHeight && (!open || hasCustomHeight || !openMinHeightClassName) && 'shrink-0',
-        heightResize && open && '-mb-1',
+        heightResize && open && !isClaude && '-mb-1',
         className
       )}
     >
-      <header className="group flex h-7 shrink-0 items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-hover/60">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => {
-            setOpen(!open)
-            writeOpen(title, !open)
-            onOpenChange?.(!open)
-          }}
-          className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ink/20"
-        >
-          <ChevronRight
-            aria-hidden
-            className={cn('size-3.5 shrink-0 text-ink-muted transition-transform duration-200 ease-flow', open && 'rotate-90')}
-          />
-          <h3 className="truncate text-[12px] font-semibold tracking-tight text-ink-secondary">{title}</h3>
-          {count !== undefined && count > 0 && (
-            <span className="rounded-full bg-hover px-1.5 text-[10.5px] leading-4 font-medium text-ink-muted tabular-nums">
-              {count}
-            </span>
-          )}
-        </button>
-        {action && open && <div className="flex shrink-0 animate-fade-in items-center">{action}</div>}
-      </header>
-      <Collapse open={open} constrainHeight={constrainHeight}>
-        {heightResize ? (
-          <div className={cn('mt-1', constrainHeight && 'flex min-h-0 flex-col')}>
-            {card}
-            <SectionHeightGrip sectionRef={sectionRef} cardRef={cardRef} resize={heightResize} />
-          </div>
-        ) : (
-          card
-        )}
-      </Collapse>
+      {isClaude ? (
+        <div className={cn('cc-panel overflow-hidden rounded-xl border', constrainHeight && 'flex min-h-0 flex-col')}>
+          {headerEl}
+          {bodyEl}
+        </div>
+      ) : (
+        <>
+          {headerEl}
+          {bodyEl}
+        </>
+      )}
     </section>
   )
 }

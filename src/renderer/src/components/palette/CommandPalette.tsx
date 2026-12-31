@@ -1,7 +1,7 @@
 import { desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import * as RadixDialog from '@radix-ui/react-dialog'
-import { Globe, LayoutGrid, PanelRight, Pin, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Users, X } from 'lucide-react'
+import { Globe, LayoutGrid, Palette, PanelRight, Pin, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Users, X } from 'lucide-react'
 import { focusChatMessage } from '@/components/chat/MessageList'
 import { getPlatformInspector } from '@/components/info/platformInspector'
 import { BotAvatar } from '@/components/ui/Avatar'
@@ -23,6 +23,7 @@ import { buildWorkspaceNavigationItems } from '@/lib/workspaceNavigation'
 import { selectWorkspaceNavigationItem } from '@/lib/workspaceNavigationState'
 import { roomDisplayTitle } from '@/rooms/roomTitle'
 import { usePromptStore } from '@/store/promptStore'
+import { usePrefsStore } from '@/store/prefsStore'
 import { useBotStore } from '@/store/botStore'
 import { useSidebarVisibilityStore } from '@/store/sidebarVisibilityStore'
 import { plural, useT } from '@/lib/i18n'
@@ -96,6 +97,8 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   const messages = useBotStore((s) => s.messages)
   const infoOpen = useBotStore((s) => s.infoPanelOpen)
   const webOpen = useBotStore((s) => s.webSessionOpen)
+  const uiStyle = usePrefsStore((s) => s.uiStyle)
+  const setUiStyle = usePrefsStore((s) => s.setUiStyle)
   const sidebarPrefs = useSidebarVisibilityStore((s) => s.prefs)
   const sidebarHydrated = useSidebarVisibilityStore((s) => s.hydrated)
   const selectBot = useBotStore((s) => s.selectBot)
@@ -343,6 +346,12 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
           }))
         : []),
       {
+        key: 'cmd:style',
+        title: uiStyle === 'claude-code' ? t('Switch to Default style') : t('Switch to Claude Code style'),
+        lead: <CommandIcon><Palette /></CommandIcon>,
+        run: () => setUiStyle(uiStyle === 'claude-code' ? 'default' : 'claude-code')
+      },
+      {
         key: 'cmd:onboarding',
         title: t('Open product & security guide'),
         lead: (
@@ -387,7 +396,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
     ].filter((row) => !wanted || row.title.toLowerCase().includes(wanted))
     if (commands.length) out.push([t('Commands'), commands])
     return out
-  }, [t, bots, rooms, peerRooms, peerPinned, selectedBotId, groups, accounts, messages, wanted, infoOpen, webOpen, sidebarPrefs, sidebarHydrated, selectBot, setAddBotOpen, setOnboardingOpen, toggleInfoPanel, toggleWebSession])
+  }, [t, bots, rooms, peerRooms, peerPinned, selectedBotId, groups, accounts, messages, wanted, infoOpen, webOpen, uiStyle, setUiStyle, sidebarPrefs, sidebarHydrated, selectBot, setAddBotOpen, setOnboardingOpen, toggleInfoPanel, toggleWebSession])
 
   const rows = sections.flatMap(([, items]) => items)
   const lastIndex = Math.max(rows.length - 1, 0)

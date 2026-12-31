@@ -143,7 +143,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   }
 
   return (
-    <div className="my-2 overflow-hidden rounded-xl border border-line bg-sunken/80">
+    <div className="cc-code-block my-2 overflow-hidden rounded-xl border border-line bg-sunken/80">
       <div className="flex items-center justify-between border-b border-line/60 px-3 py-1 text-[11px] text-ink-muted">
         <span className="font-mono lowercase">{lang || 'code'}</span>
         <IconButton

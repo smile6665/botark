@@ -100,6 +100,7 @@ import { getBotAccounts } from '@/lib/selectors'
 import { shortcutLabel } from '@/lib/shortcuts'
 import { openSidebarVisibilitySettings } from '@/lib/sidebarEntryNavigation'
 import { useBotStore } from '@/store/botStore'
+import { usePrefsStore } from '@/store/prefsStore'
 import { useSidebarVisibilityStore } from '@/store/sidebarVisibilityStore'
 import {
   isSidebarEntryVisible,
@@ -138,6 +139,7 @@ const STATUS_DOT: Record<string, string> = {
 function BotHero({ bot, account }: { bot: Bot; account?: BotAccount }) {
   const renameBot = useBotStore((s) => s.renameBot)
   const typing = useBotStore((s) => s.typing[bot.id] === true)
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
   const [editing, setEditing] = useState(false)
   const [avatarEditorOpen, setAvatarEditorOpen] = useState(false)
   const inspector = getPlatformInspector(bot.platformId)
@@ -150,7 +152,10 @@ function BotHero({ bot, account }: { bot: Bot; account?: BotAccount }) {
         onClick={() => setAvatarEditorOpen(true)}
         aria-label={t('Bot appearance')}
         title={t('Bot appearance')}
-        className="press-icon shrink-0 rounded-full"
+        className={cn(
+          'press-icon shrink-0',
+          isClaude ? 'flex size-11 items-center justify-center rounded-xl border border-line bg-surface' : 'rounded-full'
+        )}
       >
         <span key={`${bot.avatar ?? 'mark'}:${bot.avatarShape ?? ''}:${bot.avatarColor ?? ''}`} className="inline-flex animate-mark-pop">
           <BotAvatar
@@ -184,7 +189,7 @@ function BotHero({ bot, account }: { bot: Bot; account?: BotAccount }) {
         <p className="mt-0.5 flex items-center gap-1.5 truncate text-[12px] text-ink-secondary">
           <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT[status] ?? 'bg-ink-muted')} />
           <span className="shrink-0">{t(STATUS_LABEL[status] ?? status)}</span>
-          <span className="truncate text-ink-muted">· {inspector.displayName}</span>
+          <span className={cn('truncate text-ink-muted', isClaude && 'font-mono text-[11px]')}>· {inspector.displayName}</span>
         </p>
       </div>
       <IconButton label={t('Rename')} className="shrink-0" onClick={() => setEditing(true)}>
@@ -206,12 +211,16 @@ function Tabs({
   onChange: (tab: InspectorTabId) => void
 }) {
   const glide = useGlide<HTMLDivElement>(`${platformKey}:${tab}:${tabs.length}`, { axis: 'x' })
+  const isClaude = usePrefsStore((s) => s.uiStyle === 'claude-code')
   return (
     <div
       ref={glide.ref}
       role="tablist"
       aria-label={t('Details panels')}
-      className="relative mx-4 flex shrink-0 rounded-[10px] bg-hover p-0.5"
+      className={cn(
+        'relative mx-4 flex shrink-0 p-0.5',
+        isClaude ? 'rounded-lg border border-line bg-main' : 'rounded-[10px] bg-hover'
+      )}
       onKeyDown={(event) => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
         event.preventDefault()

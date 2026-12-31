@@ -1,5 +1,13 @@
 import { DISPLAY_LOCALE_CHANNEL } from '@shared/displayLocale'
-import { DISPLAY_THEME_CHANNEL, isDisplayTheme, windowBackgroundColor, type DisplayTheme } from '@shared/displayTheme'
+import {
+  DISPLAY_STYLE_CHANNEL,
+  DISPLAY_THEME_CHANNEL,
+  isDisplayStyle,
+  isDisplayTheme,
+  windowBackgroundColor,
+  type DisplayStyle,
+  type DisplayTheme
+} from '@shared/displayTheme'
 import { readJsonFile, writeJsonAtomic } from './jsonFile'
 import { getNativeDisplayLocale, setNativeDisplayLocale } from './nativeDisplayCopy'
 import { isPrimaryWindowSender } from './ipcSenderGuard'
@@ -168,26 +176,33 @@ function updateSettingsMenu(): void {
   }, getNativeDisplayLocale())))
 }
 
+let activeDisplayStyle: DisplayStyle = 'default'
+
 function displayThemePath(): string {
   return join(app.getPath('userData'), 'display-theme.json')
 }
 
 function restorePersistedDisplayTheme(): void {
   try {
-    const saved = readJsonFile<{ theme?: DisplayTheme }>(
+    const saved = readJsonFile<{ theme?: DisplayTheme; style?: DisplayStyle }>(
       displayThemePath(),
       {},
-      (raw) => typeof raw === 'object' && raw !== null && (!('theme' in raw) || isDisplayTheme((raw as { theme?: unknown }).theme))
+      (raw) =>
+        typeof raw === 'object' &&
+        raw !== null &&
+        (!('theme' in raw) || isDisplayTheme((raw as { theme?: unknown }).theme)) &&
+        (!('style' in raw) || isDisplayStyle((raw as { style?: unknown }).style))
     )
     if (saved.theme) nativeTheme.themeSource = saved.theme
+    if (saved.style) activeDisplayStyle = saved.style
   } catch {
     /* ignore unreadable preference file and fall back to default theme */
   }
 }
 
-function persistDisplayTheme(theme: DisplayTheme): void {
+function persistDisplayTheme(theme: DisplayTheme, style: DisplayStyle = activeDisplayStyle): void {
   try {
-    writeJsonAtomic(displayThemePath(), { theme })
+    writeJsonAtomic(displayThemePath(), { theme, style })
   } catch {
     /* best effort */
   }
@@ -195,7 +210,7 @@ function persistDisplayTheme(theme: DisplayTheme): void {
 
 function syncMainWindowBackground(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
-  mainWindow.setBackgroundColor(windowBackgroundColor(nativeTheme.shouldUseDarkColors))
+  mainWindow.setBackgroundColor(windowBackgroundColor(nativeTheme.shouldUseDarkColors, activeDisplayStyle))
 }
 
 function registerDisplayIpc(): void {
@@ -212,7 +227,17 @@ function registerDisplayIpc(): void {
     if (!isDisplayTheme(theme)) return
     if (nativeTheme.themeSource !== theme) {
       nativeTheme.themeSource = theme
-      persistDisplayTheme(theme)
+      persistDisplayTheme(theme, activeDisplayStyle)
+    }
+    syncMainWindowBackground()
+  })
+  ipcMain.on(DISPLAY_STYLE_CHANNEL, (event, style: unknown) => {
+    const contents = mainWindow?.webContents
+    if (!contents || !event.senderFrame || event.sender !== contents || event.senderFrame !== contents.mainFrame) return
+    if (!isDisplayStyle(style)) return
+    if (activeDisplayStyle !== style) {
+      activeDisplayStyle = style
+      persistDisplayTheme(nativeTheme.themeSource, style)
     }
     syncMainWindowBackground()
   })
@@ -317,7 +342,7 @@ function createMainWindow(): BrowserWindow {
     minHeight: 620,
     show: false,
     title: 'BotArk',
-    backgroundColor: windowBackgroundColor(nativeTheme.shouldUseDarkColors),
+    backgroundColor: windowBackgroundColor(nativeTheme.shouldUseDarkColors, activeDisplayStyle),
     autoHideMenuBar: true,
     ...(windowIcon ? { icon: windowIcon } : {}),
     ...(isMac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 18, y: 28 } } : {}),
