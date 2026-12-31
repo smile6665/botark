@@ -8,6 +8,22 @@ import type { Bot, ChatMediaPart, ChatMessage } from '@/types'
 import { MediaPreview, getMessageMedia, mediaPreviewLayout } from './MediaPreview'
 import { MessageBubble } from './MessageBubble'
 import { forgetUpload, loadUpload } from './museUploadPreview'
+import { voiceWidth } from './MuseVoiceBar'
+
+it('sizes incoming Muse voice bars by duration with a bounded width', () => {
+  expect(voiceWidth(2)).toBeLessThan(voiceWidth(16))
+  expect(voiceWidth(16)).toBeLessThan(voiceWidth(75))
+  expect(voiceWidth(3600)).toBe(voiceWidth(90))
+  expect(voiceWidth(NaN)).toBe(voiceWidth(0))
+})
+
+it('only replaces native audio controls for incoming Muse voice previews', () => {
+  const parts: ChatMediaPart[] = [{ kind: 'file', path: 'data:audio/mpeg;base64,AA==', mimeType: 'audio/mpeg' }]
+  const render = (voiceTime?: number) => renderToStaticMarkup(createElement(MediaPreview, { parts, voiceTime }))
+  expect(render(123)).toContain('type="range"')
+  expect(render(123)).not.toContain('<audio controls')
+  expect(render()).toContain('<audio controls')
+})
 
 const PNG_DATA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII='
 

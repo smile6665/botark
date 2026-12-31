@@ -10,6 +10,7 @@ import { useBotStore } from '@/store/botStore'
 import type { ChatMediaPart, ChatMessage } from '@/types'
 import type { NativeDocumentTarget } from './NativeDocumentDialog'
 import { forgetUpload, loadUpload, peekUpload } from './museUploadPreview'
+import { MuseVoiceBar } from './MuseVoiceBar'
 
 type MediaScope = Pick<NativeDocumentTarget, 'agentId' | 'sessionId'>
 
@@ -25,7 +26,7 @@ function looksLikeImage(part: ChatMediaPart): boolean {
   return /\.(png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#].*)?$/i.test(part.path || part.name || '')
 }
 
-function looksLikeAudio(part: ChatMediaPart): boolean {
+export function looksLikeAudio(part: ChatMediaPart): boolean {
   const mime = (part.mimeType || '').toLowerCase()
   if (mime.startsWith('audio/')) return true
   if (/^data:audio\//i.test(part.path || '')) return true
@@ -900,8 +901,10 @@ function WorkspaceAV({
   part,
   accountId,
   scope,
+  voiceTime,
   kind
 }: {
+  voiceTime?: number
   part: ChatMediaPart
   accountId?: string
   scope?: MediaScope
@@ -967,6 +970,10 @@ function WorkspaceAV({
     }
   }
 
+  if (src && voiceTime !== undefined && kind === 'audio') {
+    return <MuseVoiceBar key={src} src={src} title={filename} createdAt={voiceTime}
+      onError={handleMediaError} download={() => saveDataOrUrlToDisk(src, filename, part.mimeType)} />
+  }
   if (src) {
     return (
       <div className="px-2.5 py-2">
@@ -1170,11 +1177,13 @@ function WorkspaceFileCard({
 
 export const MediaPreview = memo(function MediaPreview({
   parts,
+  voiceTime,
   accountId,
   scope,
   onOpenDoc
 }: {
   parts: ChatMediaPart[]
+  voiceTime?: number
   accountId?: string
   scope?: MediaScope
   onOpenDoc?: (target: NativeDocumentTarget) => void
@@ -1266,12 +1275,12 @@ export const MediaPreview = memo(function MediaPreview({
         return (
           <li
             key={key}
-            className={layout.itemClassName(part)}
+            className={voiceTime !== undefined && looksLikeAudio(part) ? 'max-w-full' : layout.itemClassName(part)}
           >
             {looksLikeImage(part) ? (
               <WorkspaceImage key={JSON.stringify([accountId, scope?.sessionId])} part={part} accountId={accountId} scope={scope} />
             ) : looksLikeAudio(part) ? (
-              <WorkspaceAV part={part} accountId={accountId} scope={scope} kind="audio" />
+              <WorkspaceAV part={part} accountId={accountId} scope={scope} kind="audio" voiceTime={voiceTime} />
             ) : looksLikeVideo(part) ? (
               <WorkspaceAV part={part} accountId={accountId} scope={scope} kind="video" />
             ) : (

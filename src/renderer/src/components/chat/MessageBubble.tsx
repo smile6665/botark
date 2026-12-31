@@ -14,7 +14,7 @@ import { ConnectorIcon } from '@/components/ui/ConnectorIcon'
 import { SwitchPill } from '@/components/ui/Controls'
 import { Select } from '@/components/ui/Select'
 import { MarkdownText } from './MarkdownText'
-import { getMessageMedia, MediaPreview, UserAttachmentItem, WorkspaceImage } from './MediaPreview'
+import { getMessageMedia, looksLikeAudio, MediaPreview, UserAttachmentItem, WorkspaceImage } from './MediaPreview'
 import type { NativeDocumentTarget } from './NativeDocumentDialog'
 import { SessionInteractiveCard } from './SessionInteractiveCard'
 import { triggerShareConversation } from './ShareConversationDialog'
@@ -1128,7 +1128,7 @@ export const MessageBubble = memo(function MessageBubble({
       )}
 
       {/* 3. Message text or structured inline Article / Document Card */}
-      {message.text &&
+      {message.text && !(isMuse && !mine && media.some(p => looksLikeAudio(p) && p.name === message.text)) &&
         (isLongMarkdownReport ? (
           <div className="w-full max-w-[82%] overflow-hidden rounded-2xl border border-line bg-surface shadow-soft">
             {/* Article Card Header */}
@@ -1267,6 +1267,7 @@ export const MessageBubble = memo(function MessageBubble({
         <div className={cn('w-full', mine && 'flex justify-end', message.text && 'mt-2')}>
           <MediaPreview
             parts={media}
+            voiceTime={isMuse && !mine ? message.createdAt : undefined}
             accountId={message.accountId}
             scope={mediaScope}
             onOpenDoc={openDocument}
