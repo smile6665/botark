@@ -931,7 +931,7 @@ function OptionChips({ message, widget }: { message: ChatMessage; widget: ChatOp
 
 export const MessageBubble = memo(function MessageBubble({
   bot,
-  message,
+  message: original,
   isFirstInRun: _isFirstInRun,
   isLastInRun,
   accountLabel,
@@ -939,6 +939,20 @@ export const MessageBubble = memo(function MessageBubble({
   onRetry
 }: MessageBubbleProps) {
   useDesktopLocale()
+  const fallbackBot = useBotStore((s) => (bot ? undefined : s.bots.find((b) => b.id === original.botId)))
+  const botMeta = bot ?? fallbackBot
+  const isMuse = botMeta?.platformId === 'meta-muse'
+  // Older local snapshots may still contain upload markers before history refresh.
+  const message = useMemo(() => {
+    if (!isMuse || original.role !== 'user' || !original.text.includes('[image:')) return original
+    const media = [...(original.media ?? [])]
+    const text = original.text.replace(/\[image:image\/[\w.+-]+[ \t]+(workspace\/user\/media_library\/image\/[^\]\r\n]+)\]/gi,
+      (_, path: string) => {
+        if (!media.some(part => part.path === path)) media.push({ kind: 'image', path })
+        return ''
+      }).trim()
+    return { ...original, text, media }
+  }, [original, isMuse])
   const mine = message.role === 'user'
   const optionWidgets = (!mine && message.widgets?.filter((w) => w.kind === 'option')) || []
   const allTools = (!mine && message.tools) || []
@@ -954,9 +968,6 @@ export const MessageBubble = memo(function MessageBubble({
   const setActiveDocument = useBotStore((s) => s.setActiveDocument)
   const setReplyTarget = useBotStore((s) => s.setReplyTarget)
   const openWebSessionAt = useBotStore((s) => s.openWebSessionAt)
-  const fallbackBot = useBotStore((s) => (bot ? undefined : s.bots.find((b) => b.id === message.botId)))
-  const botMeta = bot ?? fallbackBot
-  const isMuse = botMeta?.platformId === 'meta-muse'
   const media = useMemo(() => getMessageMedia(message, isMuse), [message, isMuse])
   const attachments = mine && isMuse && media.length
     ? message.attachments?.filter(file => !file.mimeType.startsWith('image/') ||

@@ -7,6 +7,7 @@ import { historyRefreshCoordinator } from '@/store/historyRefresh'
 import type { Bot, ChatMediaPart, ChatMessage } from '@/types'
 import { MediaPreview, getMessageMedia, mediaPreviewLayout } from './MediaPreview'
 import { MessageBubble } from './MessageBubble'
+import { forgetUpload, loadUpload } from './museUploadPreview'
 
 const PNG_DATA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII='
 
@@ -138,6 +139,31 @@ describe('Muse generated image deduplication & card layout (#169)', () => {
 })
 
 describe('Muse generated image rendering after history rehydration (#173)', () => {
+  it('reuses a pending upload and renders the cached image on the first frame after switching back', async () => {
+    const path = 'workspace/user/media_library/image/image-aac06f6e.png'
+    const key = JSON.stringify(['acc_muse', 'sess_1', path])
+    const bot = { id: 'bot_muse', platformId: 'meta-muse', activeSessionId: 'sess_1' } as Bot
+    const message: ChatMessage = {
+      id: 'muse_user_cached', botId: bot.id, accountId: 'acc_muse', role: 'user',
+      text: '这是什么软件[image:image/png ' + path + ']', createdAt: 1
+    }
+    const render = () => renderToStaticMarkup(createElement(MessageBubble, {
+      bot, message, isFirstInRun: true, isLastInRun: true
+    }))
+    expect(render()).not.toContain(path)
+    const fetch = vi.fn(async () => PNG_DATA)
+    await Promise.all([loadUpload(key, fetch), loadUpload(key, fetch)])
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const html = render()
+    expect(html).toContain('这是什么软件')
+    expect(html).not.toContain('[image:')
+    expect(html).toContain(PNG_DATA)
+    expect(renderToStaticMarkup(createElement(MessageBubble, {
+      bot: { ...bot, activeSessionId: 'other' }, message, isFirstInRun: true, isLastInRun: true
+    }))).not.toContain(PNG_DATA)
+    forgetUpload(key)
+  })
+
   afterEach(() => {
     flushWorkspacePersistence()
     historyRefreshCoordinator.clear()

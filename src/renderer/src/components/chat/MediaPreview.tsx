@@ -9,6 +9,7 @@ import { t } from '@/lib/i18n'
 import { useBotStore } from '@/store/botStore'
 import type { ChatMediaPart, ChatMessage } from '@/types'
 import type { NativeDocumentTarget } from './NativeDocumentDialog'
+import { forgetUpload, loadUpload, peekUpload } from './museUploadPreview'
 
 type MediaScope = Pick<NativeDocumentTarget, 'agentId' | 'sessionId'>
 
@@ -759,11 +760,13 @@ export function WorkspaceImage({
   const { path, name, mimeType, imageId, kind: mediaKind } = part
   const agentId = scope?.agentId
   const sessionId = scope?.sessionId
+  const uploadKey = accountId && /^workspace\/user\/media_library\/image\//i.test(path) && isMuseMedia(accountId, path)
+    ? JSON.stringify([accountId, sessionId, path]) : ''
   const initialDirectSrc =
     /^data:image\//i.test(path) || (isHttp(path) && !needsAuthProxyHttpUrl(path))
       ? path
       : null
-  const [src, setSrc] = useState<string | null>(initialDirectSrc)
+  const [src, setSrc] = useState<string | null>(() => initialDirectSrc ?? peekUpload(uploadKey) ?? null)
   const [failed, setFailed] = useState(false)
   const [triedProxy, setTriedProxy] = useState(false)
   const [retryNonce, setRetryNonce] = useState(0)
@@ -774,23 +777,18 @@ export function WorkspaceImage({
       /^data:image\//i.test(path) || (isHttp(path) && !needsAuthProxyHttpUrl(path))
         ? path
         : null
-    setSrc(nextDirect)
+    setSrc(nextDirect ?? peekUpload(uploadKey) ?? null)
     setFailed(false)
     setTriedProxy(false)
-  }, [path])
+  }, [path, uploadKey])
 
   useEffect(() => {
     if (src || failed || !accountId) return
     let cancelled = false
     const media: ChatMediaPart = { path, name, mimeType, imageId, kind: mediaKind }
-    void (async () => {
-      try {
+    const fetchSrc = async () => {
         const fetched = await fetchPlatformMediaBytes(accountId, media, { agentId, sessionId })
-        if (cancelled) return
-        if (!fetched?.dataBase64) {
-          setFailed(true)
-          return
-        }
+        if (!fetched?.dataBase64) return ''
         const mime =
           (fetched.mimeType && fetched.mimeType.toLowerCase().startsWith('image/')
             ? fetched.mimeType
@@ -798,19 +796,19 @@ export function WorkspaceImage({
           sniffImageMimeFromBase64(fetched.dataBase64) ||
           (mimeType?.toLowerCase().startsWith('image/') ? mimeType : undefined) ||
           (looksLikeImage(media) ? 'image/png' : '')
-        if (!mime) {
-          setFailed(true)
-          return
-        }
-        setSrc(`data:${mime};base64,${fetched.dataBase64}`)
-      } catch {
-        if (!cancelled) setFailed(true)
-      }
-    })()
+        return mime ? `data:${mime};base64,${fetched.dataBase64}` : ''
+    }
+    void (uploadKey ? loadUpload(uploadKey, fetchSrc) : fetchSrc()).then(url => {
+      if (cancelled) return
+      if (url) setSrc(url)
+      else setFailed(true)
+    }).catch(() => {
+      if (!cancelled) setFailed(true)
+    })
     return () => {
       cancelled = true
     }
-  }, [accountId, path, name, mimeType, imageId, mediaKind, agentId, sessionId, src, failed, retryNonce])
+  }, [accountId, path, name, mimeType, imageId, mediaKind, agentId, sessionId, src, failed, retryNonce, uploadKey])
 
   const filename = part.name || mediaPathBasename(part.path) || 'image.png'
 
@@ -829,6 +827,7 @@ export function WorkspaceImage({
               alt={part.name || part.path}
               className="block max-h-72 max-w-full object-contain"
               onError={() => {
+                if (uploadKey) forgetUpload(uploadKey)
                 if (isHttp(src) && !triedProxy && accountId) {
                   setTriedProxy(true)
                   setSrc(null)
@@ -870,6 +869,7 @@ export function WorkspaceImage({
       </>
     )
   }
+  if (uploadKey && !failed) return <div className="size-40 bg-sunken/30" aria-label={t('Loading preview…')} />
   return (
     <div className="flex min-w-[220px] items-center gap-2 px-2.5 py-2 text-[12px]">
       <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent-50 text-accent-600">
@@ -1269,7 +1269,7 @@ export const MediaPreview = memo(function MediaPreview({
             className={layout.itemClassName(part)}
           >
             {looksLikeImage(part) ? (
-              <WorkspaceImage part={part} accountId={accountId} scope={scope} />
+              <WorkspaceImage key={JSON.stringify([accountId, scope?.sessionId])} part={part} accountId={accountId} scope={scope} />
             ) : looksLikeAudio(part) ? (
               <WorkspaceAV part={part} accountId={accountId} scope={scope} kind="audio" />
             ) : looksLikeVideo(part) ? (
