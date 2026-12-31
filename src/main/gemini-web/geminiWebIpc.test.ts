@@ -1,9 +1,10 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GEMINI_WEB_CHANNELS, type GeminiWebSendResponse } from '@shared/ipc'
 
-const { handle, sendAndStream } = vi.hoisted(() => ({
+const { handle, sendAndStream, resolveDefaultModelId } = vi.hoisted(() => ({
   handle: vi.fn(),
-  sendAndStream: vi.fn()
+  sendAndStream: vi.fn(),
+  resolveDefaultModelId: vi.fn()
 }))
 
 vi.mock('electron', () => ({
@@ -16,6 +17,7 @@ vi.mock('./geminiWebClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./geminiWebClient')>()
   return {
     ...actual,
+    resolveDefaultGeminiWebModelId: resolveDefaultModelId,
     sendAndStreamGeminiWebMessage: sendAndStream
   }
 })
@@ -40,6 +42,27 @@ describe('Gemini Web sendMessage IPC attachment handling', () => {
 
   beforeEach(() => {
     sendAndStream.mockReset()
+    resolveDefaultModelId.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('resolves and forwards the default model when omitted and preserves explicit modelId', async () => {
+    resolveDefaultModelId.mockResolvedValueOnce('1111111111111111')
+    sendAndStream.mockResolvedValue({ sessionId: '', messageId: 'msg-m1' })
+
+    await sendHandler({}, { accountId: 'acct', conversationId: 'bot-1', text: 'Hi' })
+    expect(resolveDefaultModelId).toHaveBeenCalledWith('acct')
+    expect(sendAndStream).toHaveBeenLastCalledWith(expect.objectContaining({
+      accountId: 'acct',
+      modelId: '1111111111111111'
+    }))
+
+    resolveDefaultModelId.mockClear()
+    await sendHandler({}, { accountId: 'acct', conversationId: 'bot-1', text: 'Hi', modelId: '2222222222222222' })
+    expect(resolveDefaultModelId).not.toHaveBeenCalled()
+    expect(sendAndStream).toHaveBeenLastCalledWith(expect.objectContaining({
+      accountId: 'acct',
+      modelId: '2222222222222222'
+    }))
   })
 
   it('allows image-only messages with empty text and forwards normalized attachments', async () => {

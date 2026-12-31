@@ -25,19 +25,31 @@ export function GeminiWebModelChip({
   const [models, setModels] = useState<GeminiWebModelOption[]>([])
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined)
   const [selectedLabel, setSelectedLabel] = useState<string | undefined>(undefined)
+  const [prefsLoaded, setPrefsLoaded] = useState(false)
   const [reportedModel, setReportedModel] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const reqSeqRef = useRef(0)
+  const prefsSeqRef = useRef(0)
+  const selectionSeqRef = useRef(0)
+  const userPickedRef = useRef(false)
+  const autoSelectedRef = useRef<string | null>(null)
 
   const loadPrefs = useCallback(async () => {
     const b = gwBridge()
     if (!b?.rpc || !accountId) return
-    const res = await b.rpc({ accountId, action: 'profile' }).catch(() => null)
-    if (res?.ok && res.data && typeof res.data === 'object') {
-      const data = res.data as { modelId?: string; modelLabel?: string }
-      setSelectedId(data.modelId || undefined)
-      setSelectedLabel(data.modelLabel || undefined)
+    const seq = ++prefsSeqRef.current
+    try {
+      const res = await b.rpc({ accountId, action: 'profile' }).catch(() => null)
+      if (seq !== prefsSeqRef.current) return
+      if (res?.ok && res.data && typeof res.data === 'object') {
+        const data = res.data as { modelId?: string; modelLabel?: string }
+        setSelectedId(data.modelId || undefined)
+        setSelectedLabel(data.modelLabel || undefined)
+        setPrefsLoaded(true)
+      }
+    } catch {
+      /* Keep prefsLoaded false so a transient read error never overwrites a saved model. */
     }
   }, [accountId])
 
@@ -63,15 +75,56 @@ export function GeminiWebModelChip({
   }, [accountId])
 
   useEffect(() => {
+    userPickedRef.current = false
+    autoSelectedRef.current = null
     setSelectedId(undefined)
     setSelectedLabel(undefined)
+    setPrefsLoaded(false)
     setReportedModel(undefined)
     setModels([])
     setError(null)
     void loadPrefs()
-    // Warm otAQ7b so web-default sends know the account tier and bypass BotGuard stalls.
+    // Warm otAQ7b so sends know the account tier and bypass BotGuard stalls.
     void loadModels(false)
+    return () => {
+      reqSeqRef.current += 1
+      prefsSeqRef.current += 1
+      selectionSeqRef.current += 1
+    }
   }, [accountId, loadPrefs, loadModels])
+
+  useEffect(() => {
+    if (!prefsLoaded || models.length === 0 || userPickedRef.current) return
+    if (selectedId && models.some((m) => m.id === selectedId)) return
+    const first = models[0]!
+    const autoKey = `${accountId}:${first.id}`
+    if (autoSelectedRef.current === autoKey) return
+    autoSelectedRef.current = autoKey
+    const b = gwBridge()
+    if (!b?.rpc) return
+    const seq = ++selectionSeqRef.current
+    void b.rpc({
+      accountId,
+      action: 'setPrefs',
+      modelId: first.id,
+      modelLabel: first.label
+    }).then((res) => {
+      if (seq !== selectionSeqRef.current) return
+      if (res.ok) {
+        setSelectedId(first.id)
+        setSelectedLabel(first.label)
+        setError(null)
+      } else {
+        if (autoSelectedRef.current === autoKey) autoSelectedRef.current = null
+        setError(res.message)
+      }
+    }).catch((e) => {
+      if (seq === selectionSeqRef.current) {
+        if (autoSelectedRef.current === autoKey) autoSelectedRef.current = null
+        setError(e instanceof Error ? e.message : String(e))
+      }
+    })
+  }, [accountId, prefsLoaded, models, selectedId])
 
   useEffect(() => {
     setReportedModel(undefined)
@@ -83,6 +136,7 @@ export function GeminiWebModelChip({
     return b.onEvent((event) => {
       if (event.accountId !== accountId) return
       if (event.type === 'login' && event.signedIn) {
+        void loadPrefs()
         void loadModels(false)
         return
       }
@@ -91,7 +145,7 @@ export function GeminiWebModelChip({
       if (activeSessionId && event.sessionId && event.sessionId !== activeSessionId) return
       setReportedModel(event.reportedModel)
     })
-  }, [accountId, activeSessionId, loadModels])
+  }, [accountId, activeSessionId, loadModels, loadPrefs])
 
   useEffect(() => {
     if (!open) return
@@ -103,18 +157,22 @@ export function GeminiWebModelChip({
     return () => document.removeEventListener('mousedown', onDocClick)
   }, [open, loadModels])
 
-  const selectModel = async (opt?: GeminiWebModelOption) => {
+  const selectModel = async (opt: GeminiWebModelOption) => {
     const b = gwBridge()
     if (!b?.rpc) return
+    userPickedRef.current = true
+    const seq = ++selectionSeqRef.current
     const res = await b.rpc({
       accountId,
       action: 'setPrefs',
-      modelId: opt?.id ?? '',
-      modelLabel: opt?.label ?? ''
+      modelId: opt.id,
+      modelLabel: opt.label
     })
+    if (seq !== selectionSeqRef.current) return
     if (res.ok) {
-      setSelectedId(opt?.id)
-      setSelectedLabel(opt?.label)
+      setSelectedId(opt.id)
+      setSelectedLabel(opt.label)
+      setError(null)
       // Separate "next-send selection" from the previous turn's reported model.
       setReportedModel(undefined)
       setOpen(false)
@@ -137,8 +195,9 @@ export function GeminiWebModelChip({
         : reportedModel
       : selectedLabel
     : reportedModel
-      ? desktopCopy('网页默认 · {0}', 'Web default · {0}', [reportedModel])
-      : desktopCopy('网页默认 · 实际模型未确认', 'Web default · model unconfirmed')
+      ?? (loading
+        ? desktopCopy('加载模型…', 'Loading models…')
+        : desktopCopy('选择模型', 'Select model'))
 
   return (
     <div ref={containerRef} className="relative no-drag">
@@ -157,20 +216,11 @@ export function GeminiWebModelChip({
 
       {open && (
         <div className="absolute left-0 top-8 z-50 w-60 rounded-xl border border-line-strong bg-main p-1.5 shadow-float">
-          <button
-            type="button"
-            onClick={() => void selectModel(undefined)}
-            className={cn(
-              'flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-hover',
-              !selectedId ? 'bg-surface font-medium text-ink' : 'text-ink-secondary'
-            )}
-          >
-            <span className="truncate">{desktopCopy('网页默认（不指定模型头）', 'Web default')}</span>
-            {!selectedId && <Check className="size-3.5 shrink-0 text-accent-600" />}
-          </button>
-
-          <div className="my-1 border-t border-line" />
-
+          {error && models.length > 0 && (
+            <p role="alert" className="mb-1 rounded-lg bg-status-error/10 px-2 py-1 text-[11px] text-status-error">
+              {error}
+            </p>
+          )}
           {loading ? (
             <div className="flex items-center gap-1.5 px-2 py-2 text-[11.5px] text-ink-muted">
               <Loader2 className="size-3 animate-spin" />
@@ -201,7 +251,7 @@ export function GeminiWebModelChip({
             </div>
           ) : (
             <p className="px-2 py-1.5 text-[11px] text-ink-muted">
-              {error || desktopCopy('暂无法获取模型列表，继续使用网页默认模式。', 'Model list unavailable; using web default.')}
+              {error || desktopCopy('暂无法获取模型列表。', 'Model list unavailable.')}
             </p>
           )}
         </div>

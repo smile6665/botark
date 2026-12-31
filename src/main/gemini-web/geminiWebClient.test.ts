@@ -3345,4 +3345,53 @@ describe('Gemini Web first-output timeout, concurrency, and POST ambiguity regre
     const inner = await sendWebDefaultAndGetInner('acct', 'msg-empty-ot')
     expect(inner[49]).toBe(40)
   })
+
+  it('resolveDefaultGeminiWebModelId persists the first model, respects mid-flight picks, and guards cleared accounts', async () => {
+    const { resolveDefaultGeminiWebModelId, getGeminiWebAccountPrefs, setGeminiWebAccountPrefs, clearGeminiWebAccountState } = await import('./geminiWebClient')
+    const firstOt = makeDeferred<Response>()
+    fetchRpc.mockImplementation(async (url) => {
+      const s = String(url)
+      if (s.includes('/app')) return htmlResponse(APP_HTML)
+      if (s.includes('otAQ7b')) return firstOt.promise
+      return new Response('', { status: 200 })
+    })
+
+    const p1 = resolveDefaultGeminiWebModelId('acct')
+    await vi.waitFor(() => expect(fetchRpc.mock.calls.some(([u]) => String(u).includes('otAQ7b'))).toBe(true))
+    firstOt.resolve(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'Auto', 8))}`, { status: 200 }))
+    expect(await p1).toBe('1111111111111111')
+    expect(getGeminiWebAccountPrefs('acct').modelId).toBe('1111111111111111')
+
+    // Mid-flight manual choice wins over auto-selection.
+    clearGeminiWebAccountState('acct')
+    const secondOt = makeDeferred<Response>()
+    fetchRpc.mockImplementation(async (url) => {
+      const s = String(url)
+      if (s.includes('/app')) return htmlResponse(APP_HTML)
+      if (s.includes('otAQ7b')) return secondOt.promise
+      return new Response('', { status: 200 })
+    })
+    const p2 = resolveDefaultGeminiWebModelId('acct')
+    await vi.waitFor(() => expect(fetchRpc.mock.calls.filter(([u]) => String(u).includes('otAQ7b'))).toHaveLength(2))
+    setGeminiWebAccountPrefs('acct', { modelId: '2222222222222222', modelLabel: 'Neon' })
+    secondOt.resolve(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'Auto', 8))}`, { status: 200 }))
+    expect(await p2).toBe('2222222222222222')
+    expect(getGeminiWebAccountPrefs('acct').modelId).toBe('2222222222222222')
+
+    // Account cleared mid-flight must not persist stale model prefs.
+    clearGeminiWebAccountState('acct')
+    const thirdOt = makeDeferred<Response>()
+    fetchRpc.mockImplementation(async (url) => {
+      const s = String(url)
+      if (s.includes('/app')) return htmlResponse(APP_HTML)
+      if (s.includes('otAQ7b')) return thirdOt.promise
+      return new Response('', { status: 200 })
+    })
+    const p3 = resolveDefaultGeminiWebModelId('acct')
+    await vi.waitFor(() => expect(fetchRpc.mock.calls.filter(([u]) => String(u).includes('otAQ7b'))).toHaveLength(3))
+    clearGeminiWebAccountState('acct')
+    thirdOt.resolve(new Response(`)]}'\n\n${wrb('otAQ7b', buildOtPayload('1111111111111111', 'Auto', 8))}`, { status: 200 }))
+    expect(await p3).toBeUndefined()
+    expect(getGeminiWebAccountPrefs('acct').modelId).toBeUndefined()
+  })
 })

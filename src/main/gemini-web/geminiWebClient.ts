@@ -388,6 +388,20 @@ async function resolveWebDefaultCapacityTail(
   return getCachedGeminiWebCapacityTail(accountId)
 }
 
+export async function resolveDefaultGeminiWebModelId(accountId: string): Promise<string | undefined> {
+  const existing = getGeminiWebAccountPrefs(accountId).modelId
+  if (existing) return existing
+  const generation = getAccountGeneration(accountId)
+  const models = await fetchGeminiWebModels(accountId).catch(() => [])
+  if (getAccountGeneration(accountId) !== generation) return undefined
+  const latest = getGeminiWebAccountPrefs(accountId).modelId
+  if (latest) return latest
+  const first = models[0]
+  if (!first) return undefined
+  setGeminiWebAccountPrefs(accountId, { modelId: first.id, modelLabel: first.label })
+  return first.id
+}
+
 export async function fetchGeminiWebModels(
   accountId: string,
   opts?: { forceRefresh?: boolean }
@@ -1993,7 +2007,7 @@ export async function sendAndStreamGeminiWebMessage(
       if (!selectedModel) {
         throw new GeminiWebRpcError(
           400,
-          '所选 Gemini 模型当前不可用，请重新选择或切换回网页默认模式。',
+          '所选 Gemini 模型当前不可用，请重新选择。',
           'MODEL_UNAVAILABLE'
         )
       }

@@ -28,6 +28,7 @@ import {
   preloadGeminiWebSession,
   probeGeminiWebSession,
   renameGeminiWebConversation,
+  resolveDefaultGeminiWebModelId,
   sendAndStreamGeminiWebMessage,
   setGeminiWebAccountPrefs
 } from './geminiWebClient'
@@ -218,6 +219,7 @@ export function registerGeminiWebIpc(): void {
       return { ok: false, status: 400, message: 'Invalid gemini-web sendMessage fields' }
     }
     try {
+      const modelId = req.modelId || await resolveDefaultGeminiWebModelId(req.accountId)
       const res = await sendAndStreamGeminiWebMessage({
         accountId: req.accountId,
         conversationId: req.conversationId,
@@ -226,7 +228,7 @@ export function registerGeminiWebIpc(): void {
         attachments,
         clientMessageId: req.clientMessageId,
         gemId: req.gemId,
-        modelId: req.modelId,
+        modelId,
         onEvent: broadcast
       })
       return { ok: true, sessionId: res.sessionId, messageId: res.messageId }
