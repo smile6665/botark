@@ -1266,7 +1266,9 @@ export const MessageBubble = memo(function MessageBubble({
       {/* 4. Media / File / Artifact cards below message text */}
       {media.length > 0 && (
         <div
-          data-muse-voice={isMuse && !mine && media[0] && looksLikeAudio(media[0]) ? true : undefined}
+          data-muse-voice={isMuse && !mine && media[0] && looksLikeAudio(media[0])
+            ? media.length === 1 && !showMessageText && !rich.length ? 'solo' : 'mixed'
+            : undefined}
           className={cn('w-full', mine && 'flex justify-end', showMessageText && 'mt-2')}
         >
           <MediaPreview

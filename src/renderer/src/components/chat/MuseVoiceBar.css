@@ -1,3 +1,8 @@
+/* Keep the audio mounted while the avatar, footer and row spacing wait for it. */
+[data-message-id]:has([data-muse-voice='solo']:first-child [data-voice-arrival='waiting']) {
+  display: none;
+}
+
 [data-voice-arrival='waiting'] {
   visibility: hidden;
 }

@@ -23,7 +23,7 @@ it('renders cached Muse voice on the first frame only in the original account an
     const pending = render('muse-a', 'other')
     expect(pending).not.toContain('<audio')
     expect(pending).not.toContain('voice.mp3')
-    expect(pending).toContain('class="h-12"')
+    expect(pending).toContain('data-voice-arrival="waiting"')
     expect(render('muse-a', 'session')).not.toContain('data-voice-arrival')
     expect(render('muse-b', 'session')).not.toContain('<audio')
   } finally {
