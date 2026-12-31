@@ -1358,6 +1358,9 @@ export async function selectOptionWidget(
       text: input.selectedText,
       nodeId: input.nodeId,
       sessionId: input.sessionId,
+      // Option replies can arrive exclusively on the session feed, just like typed turns.
+      threadSync: true,
+      allowLateThreadSync: true,
       onAck: input.onAck,
       onSessionId: input.onSessionId,
       canCancel: input.canCancel,

@@ -391,6 +391,7 @@ describe('MuseAdapter approvals', () => {
 
     resolveSecond({ text: 'done' })
     await expect(second).resolves.toBeUndefined()
+    expect(events.filter(e => e.type === 'typing').at(-1)).toMatchObject({ isTyping: false })
     expect(adapter.getStatus('acc_1')).toBe('online')
   })
 

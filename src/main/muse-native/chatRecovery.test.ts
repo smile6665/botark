@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  MUSE_STREAM_STOPPED, MUSE_STREAM_SUPERSEDED, MuseChatChannel, streamChat,
+  MUSE_STREAM_STOPPED, MUSE_STREAM_SUPERSEDED, MuseChatChannel, streamChat, selectOptionWidget,
   type ChatStreamUpdate, type StreamChatInput
 } from './chat'
 import { historyAssistants, historyAssistantsAfterTurn, parseHistoryTranscript, parseMediaParts, parseRichWidgets } from './chatExtractors'
@@ -1982,6 +1982,31 @@ describe('Muse room late thread sync and mid-reply stall recovery', () => {
     expect(onSessionId).toHaveBeenCalledExactlyOnceWith('fresh')
     expect(updates).toEqual([])
     expect(fake.feeds.send).toHaveLength(2)
+  })
+
+  it.each(['thread', 'history'])('receives option replies available only via %s', async (source) => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_opt', message_id: 'usr_opt' }) })
+    const reply = {
+      session_id: 'sess_opt', message_id: 'bot_opt', parent_message_id: 'usr_opt',
+      status: 'completed', display_text: 'Apple'
+    }
+    turn = selectOptionWidget(fake as unknown as MuseNativeGateway, channel, {
+      nodeId: 'dev', sessionId: 'sess_opt', hostMessageId: 'host',
+      widget: { kind: 'option', widgetId: 'fruit', baseVersion: 1, options: ['apple', 'banana'], buttonStyle: 'dotted_lines' },
+      selectedText: 'apple', optionIndex: 0
+    }, (u) => updates.push(u), { signal: controller.signal })
+    await tick(0)
+    if (source === 'thread') {
+      expect(fake.feeds.thread).toHaveLength(1)
+      fake.feeds.thread[0]!.push('message.assistant', reply, 1)
+    } else {
+      fake.historyPayload = { events: [{ type: 'message.assistant', ...reply }] }
+      await tick(2200)
+      expect(fake.historyCalls).toBe(1)
+    }
+    await tick(1500)
+    expect(updates.some(u => u.done && u.text === 'Apple')).toBe(true)
+    await expect(turn).resolves.toMatchObject({ text: 'Apple' })
   })
 
   it('completes when reply arrives only through the independent thread subscription', async () => {

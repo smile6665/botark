@@ -540,7 +540,6 @@ export class MuseAdapter implements PlatformAdapter {
         this.setStatus(args.accountId, pending.length ? 'attention' : 'online')
       }
     } catch (error) {
-      stopTyping()
       if (ownsTurn()) {
         const pending = this.pendingApprovals.get(args.accountId) ?? []
         const next = pending.length
@@ -550,6 +549,7 @@ export class MuseAdapter implements PlatformAdapter {
       }
       throw error
     } finally {
+      stopTyping()
       if (this.activeOptionTurns.get(args.accountId) === turn) this.activeOptionTurns.delete(args.accountId)
     }
   }
