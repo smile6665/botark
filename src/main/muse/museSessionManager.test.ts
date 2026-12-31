@@ -548,4 +548,231 @@ describe('Muse session lifecycle', () => {
     expect(rpcScript).not.toContain('"node_id":"account"')
     expect(rpcScript).toMatch(/"node_id":"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/i)
   })
+
+  it('does not publish or return an older list over a newer title update', async () => {
+    const pending = deferred<unknown>()
+    const sessions = (title: string) => ({ sessions: [
+      { session_id: 's1', title, updated_at: 200 }
+    ] })
+    vi.spyOn(manager, 'rpc').mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(sessions('Weather'))
+    const updates: string[] = []
+    manager.onEvent((event) => {
+      if (event.type === 'sessions') updates.push(`${event.accountId}:${event.sessions[0]?.title}`)
+    })
+    const stale = manager.listSessions('a')
+    await expect(manager.listSessions('a')).resolves.toMatchObject([{ id: 's1', title: 'Weather' }])
+    pending.resolve(sessions('Untitled session'))
+    await expect(stale).resolves.toMatchObject([{ id: 's1', title: 'Weather' }])
+    expect(updates).toEqual(['a:Weather'])
+  })
+
+  it('tracks title retries per session, recovers from missing/failed fetches, and avoids cancelling sibling sessions', async () => {
+    vi.useFakeTimers()
+    vi.stubEnv('BOTHUB_MUSE_TRANSPORT', 'native')
+    mocks.getCookies.mockResolvedValue([hatch('signed-in')])
+    const sessionListResponses: Array<() => Promise<unknown>> = []
+    const sessionListCalls = () => request.mock.calls.filter(([method]) => method === 'sessions.list')
+    const request = vi.fn(async (method: string) => {
+      if (method === 'sessions.list') {
+        const next = sessionListResponses.shift()
+        return next ? next() : { sessions: [] }
+      }
+      return {}
+    })
+    const subscribe = vi.fn(async (
+      method: string, params: Record<string, unknown>, emit: (raw: Record<string, unknown>) => void
+    ): Promise<SubscriptionHandle> => {
+      const done = deferred<void>()
+      if (method === 'chat.stream') {
+        emit({ type: 'event', event: 'message.assistant', payload: { message_id: 'bot', display_text: 'ok' } })
+      }
+      return {
+        ack: Promise.resolve(method === 'chat.stream' ? { session_id: params['session_id'], message_id: 'user' } : { ok: true }),
+        done: done.promise,
+        cancel: () => done.resolve()
+      }
+    })
+    const gateway = Object.assign(new EventEmitter(), {
+      isReady: () => true, connect: async () => undefined, request, subscribe
+    })
+    const chat = new MuseChatChannel(gateway as unknown as MuseNativeGateway)
+    type Internals = {
+      sessions: Map<string, { status: { signedIn: boolean }; chatSessions?: Array<{ id: string; title: string; pinned: boolean; archived: boolean; updatedAtMs: number | null; createdAtMs: number | null; preview: string | null }> }>
+      native: { get: (account: string) => unknown; peek: (account: string) => unknown }
+    }
+    const internals = manager as unknown as Internals
+    const client = { accountId: 'account', nodeId: 'dev', gateway, chat }
+    vi.spyOn(internals.native, 'get').mockReturnValue(client)
+    vi.spyOn(internals.native, 'peek').mockReturnValue(client)
+    await manager.ensure('direct-bot', 'account')
+    internals.sessions.get('account')!.status.signedIn = true
+
+    const emitted: Array<Array<{ id: string; title: string }>> = []
+    manager.onEvent((event) => {
+      if (event.type === 'sessions') emitted.push(event.sessions.map((s) => ({ id: s.id, title: s.title })))
+    })
+
+    // 1. Missing session + transient error still retry within budget and recover
+    sessionListResponses.push(
+      async () => ({ sessions: [] }),
+      async () => { throw new Error('network blip') },
+      async () => ({ sessions: [{ session_id: 's-missing', title: 'Recovered title', updated_at: 300 }] })
+    )
+    try {
+      const sendMissing = manager.rpc('account', 'chat.stream', { session_id: 's-missing', items: [] }, 'direct-bot', 'send-m')
+      await vi.advanceTimersByTimeAsync(1500)
+      await sendMissing
+      expect(sessionListCalls()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(sessionListCalls()).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(sessionListCalls()).toHaveLength(3)
+      expect(emitted.at(-1)).toEqual([{ id: 's-missing', title: 'Recovered title' }])
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sessionListCalls()).toHaveLength(3)
+
+      // 2. Switching from session A to session B preserves A's independent retry timer
+      request.mockClear()
+      sessionListResponses.push(
+        async () => ({ sessions: [{ session_id: 'a', title: 'Untitled session' }, { session_id: 'b', title: 'Untitled session' }] }),
+        async () => ({ sessions: [{ session_id: 'a', title: 'Untitled session' }, { session_id: 'b', title: 'Untitled session' }] }),
+        async () => ({ sessions: [{ session_id: 'a', title: 'Title A' }, { session_id: 'b', title: 'Untitled session' }] }),
+        async () => ({ sessions: [{ session_id: 'a', title: 'Title A' }, { session_id: 'b', title: 'Title B' }] })
+      )
+
+      const sendA = manager.rpc('account', 'chat.stream', { session_id: 'a', items: [] }, 'direct-bot', 'send-a')
+      await vi.advanceTimersByTimeAsync(1500)
+      await sendA
+      // Call 1: A finished (t=1500), A retries at t=3500
+      expect(sessionListCalls()).toHaveLength(1)
+
+      await vi.advanceTimersByTimeAsync(500)
+      // At t=2000 B starts (acceptTurn triggers Call 2 since B is already known untitled);
+      // B finishes at t=3500 (Call 3, coalesced with A's due retry at t=3500)
+      const sendB = manager.rpc('account', 'chat.stream', { session_id: 'b', items: [] }, 'direct-bot', 'send-b')
+      await vi.advanceTimersByTimeAsync(1500)
+      await sendB
+      expect(sessionListCalls()).toHaveLength(3)
+      expect(emitted.at(-1)).toEqual([
+        { id: 'a', title: 'Title A' },
+        { id: 'b', title: 'Untitled session' }
+      ])
+
+      // B's own retry fires at t=5500 (+2000ms after B finished) and completes
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(sessionListCalls()).toHaveLength(4)
+      expect(emitted.at(-1)).toEqual([
+        { id: 'a', title: 'Title A' },
+        { id: 'b', title: 'Title B' }
+      ])
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sessionListCalls()).toHaveLength(4)
+    } finally {
+      chat.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes titled direct sessions once, skips room turns, cancels on destroy, and never materializes a DOM view on sign-out or disconnect', async () => {
+    vi.useFakeTimers()
+    vi.stubEnv('BOTHUB_MUSE_TRANSPORT', 'native')
+    mocks.getCookies.mockResolvedValue([hatch('signed-in')])
+    let gatewayReady = true
+    let sessionListPayload: unknown = { sessions: [{ session_id: 'titled', title: 'Existing chat', updated_at: 200 }] }
+    const sessionListCalls = () => request.mock.calls.filter(([method]) => method === 'sessions.list')
+    const request = vi.fn(async (method: string) => (method === 'sessions.list' ? sessionListPayload : {}))
+    const subscribe = vi.fn(async (
+      method: string, params: Record<string, unknown>, emit: (raw: Record<string, unknown>) => void
+    ): Promise<SubscriptionHandle> => {
+      const done = deferred<void>()
+      if (method === 'chat.stream') {
+        emit({ type: 'event', event: 'message.assistant', payload: { message_id: 'bot', display_text: 'ok' } })
+      }
+      return {
+        ack: Promise.resolve(method === 'chat.stream' ? { session_id: params['session_id'], message_id: 'user' } : { ok: true }),
+        done: done.promise,
+        cancel: () => done.resolve()
+      }
+    })
+    const gateway = Object.assign(new EventEmitter(), {
+      isReady: () => gatewayReady, connect: async () => undefined, request, subscribe
+    })
+    const chat = new MuseChatChannel(gateway as unknown as MuseNativeGateway)
+    const setPinned = vi.fn()
+    const viewlessManager = new MuseSessionManager(
+      { isDestroyed: () => true } as unknown as BrowserWindow,
+      {
+        getView: () => undefined, create: createView, destroy: vi.fn(), destroyAccountViews, clearPartition, setPinned
+      } as unknown as WebContentsViewManager
+    )
+    type Internals = {
+      sessions: Map<string, { status: { signedIn: boolean; hook: string }; chatSessions?: Array<{ id: string; title: string; pinned: boolean; archived: boolean; updatedAtMs: number | null; createdAtMs: number | null; preview: string | null }> }>
+      native: { get: (account: string) => unknown; peek: (account: string) => unknown }
+    }
+    const internals = viewlessManager as unknown as Internals
+    const client = { accountId: 'account', nodeId: 'dev', gateway, chat }
+    vi.spyOn(internals.native, 'get').mockReturnValue(client)
+    vi.spyOn(internals.native, 'peek').mockReturnValue(client)
+    await viewlessManager.ensure('direct-bot', 'account')
+    internals.sessions.get('account')!.status.signedIn = true
+    internals.sessions.get('account')!.chatSessions = [
+      { id: 'titled', title: 'Existing chat', pinned: false, archived: false, updatedAtMs: 100, createdAtMs: 100, preview: null }
+    ]
+
+    try {
+      // Titled session refreshes once on completion with zero retries
+      const send = viewlessManager.rpc('account', 'chat.stream', { session_id: 'titled', items: [] }, 'direct-bot', 'send-1')
+      await vi.advanceTimersByTimeAsync(1500)
+      await send
+      expect(sessionListCalls()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sessionListCalls()).toHaveLength(1)
+
+      // Room turn does not trigger sessions.list
+      const roomSend = viewlessManager.rpc('account', 'chat.stream', { session_id: 'room-s', items: [] }, 'room-turn-1', 'send-r')
+      await vi.advanceTimersByTimeAsync(1500)
+      await roomSend
+      expect(sessionListCalls()).toHaveLength(1)
+
+      // Natural sign-out skips background refresh without creating/pinning a DOM view
+      internals.sessions.get('account')!.status.signedIn = false
+      const signedOutSend = viewlessManager.rpc('account', 'chat.stream', { session_id: 'new-sess', items: [] }, 'direct-bot', 'send-so')
+      await vi.advanceTimersByTimeAsync(1500)
+      await signedOutSend
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sessionListCalls()).toHaveLength(1)
+      expect(createView).not.toHaveBeenCalled()
+      expect(setPinned).not.toHaveBeenCalled()
+
+      // Native disconnect with no existing view skips background refresh without creating/pinning a DOM view
+      internals.sessions.get('account')!.status.signedIn = true
+      internals.sessions.get('account')!.status.hook = 'dom'
+      request.mockClear()
+      const disconnectSend = viewlessManager.rpc('account', 'chat.stream', { session_id: 'new-sess', items: [] }, 'direct-bot', 'send-dc')
+      await vi.advanceTimersByTimeAsync(0)
+      gatewayReady = false
+      await vi.advanceTimersByTimeAsync(1500)
+      await disconnectSend
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sessionListCalls()).toHaveLength(0)
+      expect(createView).not.toHaveBeenCalled()
+      expect(setPinned).not.toHaveBeenCalled()
+
+      // Destroy cancels pending retry timers
+      gatewayReady = true
+      sessionListPayload = { sessions: [{ session_id: 'new-sess', title: 'Untitled session', updated_at: 100 }] }
+      const cancelSend = viewlessManager.rpc('account', 'chat.stream', { session_id: 'new-sess', items: [] }, 'direct-bot', 'send-c')
+      await vi.advanceTimersByTimeAsync(1500)
+      await cancelSend
+      const callsBeforeDestroy = sessionListCalls().length
+      viewlessManager.destroyAccount('account')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sessionListCalls()).toHaveLength(callsBeforeDestroy)
+    } finally {
+      viewlessManager.destroyAll()
+      chat.stop()
+      vi.useRealTimers()
+    }
+  })
 })

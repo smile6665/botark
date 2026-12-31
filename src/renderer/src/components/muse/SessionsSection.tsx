@@ -214,7 +214,12 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
     const muse = getBridge()?.muse
     if (!muse?.onEvent) return
     return muse.onEvent((event) => {
-      if (event.type === "sessions" && event.accountId === accountId) setItems(event.sessions)
+      if (event.type === "sessions" && event.accountId === accountId) {
+        request.current++
+        setItems(event.sessions)
+        setLoading(false)
+        setError(undefined)
+      }
     })
   }, [accountId])
 

@@ -1,6 +1,8 @@
 /**
  * Muse chat sessions helpers (Noise `sessions.*` / `session.*`).
  */
+export const UNTITLED_SESSION_TITLE = "Untitled session"
+
 export interface MuseChatSession {
   id: string
   title: string
@@ -38,7 +40,7 @@ export function normalizeChatSession(raw: unknown): MuseChatSession | null {
   const id = str(s["id"] || s["session_id"] || s["sessionId"])
   if (!id) return null
   const title =
-    str(s["title"] || s["name"] || s["display_title"] || s["displayTitle"]) || "Untitled session"
+    str(s["title"] || s["name"] || s["display_title"] || s["displayTitle"]) || UNTITLED_SESSION_TITLE
   const pinned =
     bool(s["pinned"] ?? s["is_pinned"] ?? s["isPinned"]) === true ||
     str(s["pin_state"] || s["pinState"]).toLowerCase() === "pinned"

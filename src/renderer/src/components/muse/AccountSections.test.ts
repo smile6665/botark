@@ -534,6 +534,38 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     expect(findButton(rows()[1]!, 'Pin')).toBeDefined()
   })
 
+  it('does not let a stale listSessions response overwrite a newer sessions event', async () => {
+    let emitEvent: ((event: { type: string; accountId: string; sessions: Array<{ id: string; title: string; updatedAtMs: number; archived: boolean; pinned: boolean; createdAtMs: number | null; preview: string | null }> }) => void) | undefined
+    let resolveStale!: (value: Array<{ id: string; title: string; updatedAtMs: number; archived: boolean; pinned: boolean; createdAtMs: number | null; preview: string | null }>) => void
+    const stalePromise = new Promise<Array<{ id: string; title: string; updatedAtMs: number; archived: boolean; pinned: boolean; createdAtMs: number | null; preview: string | null }>>((resolve) => {
+      resolveStale = resolve
+    })
+    const listSessions = vi.fn().mockReturnValueOnce(stalePromise)
+    const onEvent = vi.fn((listener: typeof emitEvent) => {
+      emitEvent = listener
+      return () => { emitEvent = undefined }
+    })
+    Object.assign(window, { electron: { muse: { listSessions, onEvent } } })
+    await act(async () => {
+      root.render(createElement(SessionsSection, { accountId: 'acc_a' }))
+    })
+    expect(listSessions).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      emitEvent?.({
+        type: 'sessions',
+        accountId: 'acc_a',
+        sessions: [{ id: 's1', title: 'Weather', updatedAtMs: 2000, archived: false, pinned: false, createdAtMs: 1000, preview: null }]
+      })
+    })
+    expect(container.textContent).toContain('Weather')
+    await act(async () => {
+      resolveStale([{ id: 's1', title: 'Untitled session', updatedAtMs: 1000, archived: false, pinned: false, createdAtMs: 1000, preview: null }])
+      await stalePromise
+    })
+    expect(container.textContent).toContain('Weather')
+    expect(container.textContent).not.toContain('Untitled session')
+  })
+
   it('opens a Muse chat from its title and keeps session actions in the collapsed menu', async () => {
     const listSessions = async () => [
       { id: 's1', title: 'Daily notes', pinned: true, archived: false, updatedAtMs: null, preview: 'Private preview' },

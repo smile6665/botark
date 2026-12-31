@@ -89,7 +89,7 @@ import {
   type MuseSchedule as NativeSchedule,
   type MuseTaskRun as NativeRun
 } from '../muse-native/schedules'
-import { extractStartedSessionId, sessionsFromListResult, sessionIdParams } from '../muse-native/sessions'
+import { extractStartedSessionId, sessionsFromListResult, sessionIdParams, UNTITLED_SESSION_TITLE } from '../muse-native/sessions'
 import { artifactsFromListResult, libraryFromResult } from '../muse-native/files'
 import { fetchMuseIdentitySnapshot } from '../muse-native/identity'
 import type {
@@ -237,6 +237,20 @@ function sameHatchCookies(left: Electron.Cookie[], right: Electron.Cookie[]): bo
   return left.length === right.length && left.every((cookie) => right.some((other) => sameHatchCookie(cookie, other)))
 }
 
+const SESSION_TITLE_REFRESH_DELAYS_MS = [2_000, 5_000] as const
+
+interface SessionRefreshEntry {
+  attempt: number
+  nextAt: number
+}
+
+interface SessionRefreshState {
+  timer?: ReturnType<typeof setTimeout>
+  inFlight?: Promise<void>
+  pending: Map<string, SessionRefreshEntry>
+  refreshQueued?: boolean
+}
+
 interface AccountGeneration {
   controller: AbortController
   initializing?: Promise<AccountSession>
@@ -247,12 +261,15 @@ interface AccountGeneration {
   latestSessionList?: symbol
   /** Non-turn gateway calls currently open (rpcNative, workspace read/upload); goIdle must wait for them. */
   gatewayOps?: number
+  latestSessionListValue?: MuseChatSessionView[]
+  sessionRefresh?: SessionRefreshState
 }
 
 interface ChatTurn {
   id?: string
   conversationId?: string
   sessionId?: string
+  accepted?: boolean
   controller: AbortController
   generation: AccountGeneration
   room: boolean
@@ -1375,13 +1392,178 @@ export class MuseSessionManager {
       deadline.dispose()
       if (this.activeStreams.get(accountId) === turn) this.activeStreams.delete(accountId)
       this.touch(accountId)
+      if (!turn.room && turn.accepted && turn.sessionId) {
+        this.scheduleSessionListRefresh(
+          accountId,
+          generation,
+          turn.sessionId,
+          !this.isTitledSession(accountId, turn.sessionId)
+        )
+      }
     }
+  }
+
+  private clearSessionListRefresh(generation?: AccountGeneration): void {
+    const state = generation?.sessionRefresh
+    if (!state) return
+    state.pending.clear()
+    state.refreshQueued = false
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = undefined
+    }
+    generation.sessionRefresh = undefined
+  }
+
+  private isUntitledSession(accountId: string, sessionId: string): boolean {
+    const match = this.sessions.get(accountId)?.chatSessions?.find((s) => s.id === sessionId)
+    return match?.title === UNTITLED_SESSION_TITLE
+  }
+
+  private isTitledSession(accountId: string, sessionId: string): boolean {
+    const match = this.sessions.get(accountId)?.chatSessions?.find((s) => s.id === sessionId)
+    return Boolean(match && match.title !== UNTITLED_SESSION_TITLE)
+  }
+
+  private armSessionRefreshTimer(accountId: string, generation: AccountGeneration, state: SessionRefreshState): void {
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = undefined
+    }
+    if (generation.sessionRefresh !== state || state.pending.size === 0 || state.inFlight) return
+    if (generation.controller.signal.aborted || this.generations.get(accountId) !== generation) return
+    let minNextAt = Infinity
+    for (const entry of state.pending.values()) {
+      if (entry.nextAt < minNextAt) minNextAt = entry.nextAt
+    }
+    if (!Number.isFinite(minNextAt)) return
+    const waitMs = Math.max(0, minNextAt - Date.now())
+    state.timer = setTimeout(() => {
+      state.timer = undefined
+      this.runSessionRefresh(accountId, generation, state)
+    }, waitMs)
+  }
+
+  private advancePendingSessions(
+    generation: AccountGeneration,
+    state: SessionRefreshState,
+    startedAt: number,
+    now: number,
+    list?: MuseChatSessionView[]
+  ): void {
+    const snapshot = list ?? generation.latestSessionListValue
+    for (const [sid, entry] of [...state.pending.entries()]) {
+      if (snapshot) {
+        const target = snapshot.find((s) => s.id === sid)
+        if (target && target.title !== UNTITLED_SESSION_TITLE) {
+          state.pending.delete(sid)
+          continue
+        }
+      }
+      if (entry.nextAt > startedAt) continue
+      const delayMs = SESSION_TITLE_REFRESH_DELAYS_MS[entry.attempt]
+      if (delayMs === undefined) {
+        state.pending.delete(sid)
+      } else {
+        entry.attempt += 1
+        entry.nextAt = now + delayMs
+      }
+    }
+  }
+
+  private async fetchSessionsBackground(
+    accountId: string,
+    generation: AccountGeneration
+  ): Promise<{ status: 'skipped' } | { status: 'ok'; list: MuseChatSessionView[] }> {
+    const signal = generation.controller.signal
+    signal.throwIfAborted()
+    const session = this.sessions.get(accountId)
+    if (!session?.status.signedIn) return { status: 'skipped' }
+    const client = museTransportMode() === 'native' ? this.native.peek(accountId) : undefined
+    const useNative = Boolean(client?.gateway.isReady())
+    const view = useNative ? undefined : this.views.getView(session.viewId)
+    const useHook = !useNative && Boolean(view && !view.webContents.isDestroyed() && session.status.hook === 'sendRequest')
+    if (!useNative && !useHook) return { status: 'skipped' }
+
+    const request = Symbol()
+    generation.latestSessionList = request
+    const raw = useNative
+      ? unwrapMuseResult(await client!.gateway.request('sessions.list', {}, undefined, signal))
+      : await abortable(signal, () => view!.webContents.executeJavaScript(museRpcScript('sessions.list', '{}'), true))
+    signal.throwIfAborted()
+    return { status: 'ok', list: this.commitSessionList(accountId, generation, request, raw) }
+  }
+
+  private runSessionRefresh(accountId: string, generation: AccountGeneration, state: SessionRefreshState): void {
+    if (generation.sessionRefresh !== state || generation.controller.signal.aborted || this.generations.get(accountId) !== generation) return
+    if (state.inFlight) {
+      state.refreshQueued = true
+      return
+    }
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = undefined
+    }
+    const startedAt = Date.now()
+    const run = this.fetchSessionsBackground(accountId, generation)
+      .then((result) => {
+        if (generation.sessionRefresh !== state || generation.controller.signal.aborted || this.generations.get(accountId) !== generation) return
+        if (result.status === 'skipped') {
+          this.clearSessionListRefresh(generation)
+          return
+        }
+        this.advancePendingSessions(generation, state, startedAt, Date.now(), result.list)
+      })
+      .catch((error) => {
+        if (generation.sessionRefresh !== state || generation.controller.signal.aborted || this.generations.get(accountId) !== generation) return
+        if (
+          error instanceof MuseGatewayError &&
+          (error.code === 'signed_out' || error.code === 'closed')
+        ) {
+          this.clearSessionListRefresh(generation)
+          return
+        }
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        this.advancePendingSessions(generation, state, startedAt, Date.now())
+      })
+      .finally(() => {
+        if (state.inFlight === run) state.inFlight = undefined
+        if (generation.sessionRefresh !== state || generation.controller.signal.aborted || this.generations.get(accountId) !== generation) return
+        if (state.refreshQueued) {
+          state.refreshQueued = false
+          this.runSessionRefresh(accountId, generation, state)
+          return
+        }
+        this.armSessionRefreshTimer(accountId, generation, state)
+      })
+    state.inFlight = run
+  }
+
+  private scheduleSessionListRefresh(
+    accountId: string,
+    generation: AccountGeneration,
+    sessionId: string,
+    trackTitle = true
+  ): void {
+    if (generation.controller.signal.aborted || this.generations.get(accountId) !== generation) return
+    let state = generation.sessionRefresh
+    if (!state) {
+      state = { pending: new Map() }
+      generation.sessionRefresh = state
+    }
+    const attempt = trackTitle ? 0 : SESSION_TITLE_REFRESH_DELAYS_MS.length
+    state.pending.set(sessionId, { attempt, nextAt: Date.now() })
+    this.runSessionRefresh(accountId, generation, state)
   }
 
   private acceptTurn(accountId: string, turn: ChatTurn, sessionId?: string): void {
     if (sessionId) this.bindTurnSession(accountId, turn, sessionId)
     if (this.activeStreams.get(accountId) !== turn) return
+    turn.accepted = true
     this.emit({ type: 'sent', accountId, conversationId: turn.conversationId, sendId: turn.id, sessionId: turn.sessionId })
+    if (!turn.room && turn.sessionId && this.isUntitledSession(accountId, turn.sessionId)) {
+      this.scheduleSessionListRefresh(accountId, turn.generation, turn.sessionId)
+    }
   }
 
   private bindTurnSession(accountId: string, turn: ChatTurn, sessionId: string): void {
@@ -1879,6 +2061,7 @@ export class MuseSessionManager {
     const generation = this.generations.get(accountId)
     this.generations.delete(accountId)
     this.activeStreams.delete(accountId)
+    this.clearSessionListRefresh(generation)
     generation?.controller.abort(new MuseGatewayError(reason, 'closed'))
   }
 
@@ -2251,19 +2434,31 @@ export class MuseSessionManager {
     return result
   }
 
+  private commitSessionList(
+    accountId: string,
+    generation: AccountGeneration,
+    request: symbol,
+    raw: unknown
+  ): MuseChatSessionView[] {
+    const list = sessionsFromListResult(raw)
+    // The caller versions its reads, but a sessions event reaches every subscriber.
+    if (generation.latestSessionList !== request) {
+      return generation.latestSessionListValue ?? this.sessions.get(accountId)?.chatSessions ?? list
+    }
+    generation.latestSessionListValue = list
+    const session = this.sessions.get(accountId)
+    if (session) session.chatSessions = list
+    this.emit({ type: 'sessions', accountId, sessions: list })
+    return list
+  }
+
   async listSessions(accountId: string): Promise<MuseChatSessionView[]> {
     const generation = this.generationFor(accountId)
     const request = Symbol()
     generation.latestSessionList = request
     const raw = await this.rpc(accountId, 'sessions.list', {})
     generation.controller.signal.throwIfAborted()
-    const list = sessionsFromListResult(raw)
-    // The caller versions its reads, but a sessions event reaches every subscriber.
-    if (generation.latestSessionList !== request) return list
-    const session = this.sessions.get(accountId)
-    if (session) session.chatSessions = list
-    this.emit({ type: 'sessions', accountId, sessions: list })
-    return list
+    return this.commitSessionList(accountId, generation, request, raw)
   }
 
   async mutateSession(accountId: string, mutation: MuseSessionMutation): Promise<unknown> {
