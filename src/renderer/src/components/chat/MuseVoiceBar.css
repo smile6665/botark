@@ -1,0 +1,40 @@
+.muse-voice-progress {
+  mask-image: linear-gradient(to right, black calc(var(--played, 0%) - 5px), transparent calc(var(--played, 0%) + 5px));
+}
+
+.muse-voice-menu {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+}
+
+.muse-voice-menu[data-state='open'] {
+  animation: voice-pop 300ms cubic-bezier(.2,.75,.3,1);
+}
+
+.muse-voice-menu[data-state='closed'] {
+  animation: voice-close 115ms ease-in forwards;
+  pointer-events: none;
+}
+
+/* Keep the requested menu feedback subtle under the global motion limit. */
+@media (prefers-reduced-motion: reduce) {
+  .muse-voice-menu[data-state='open'] {
+    animation: voice-pop-soft 210ms ease-out !important;
+  }
+}
+
+@keyframes voice-pop-soft {
+  0% { opacity: 0; transform: scale(.95); }
+  65% { opacity: 1; transform: scale(1.012); }
+  100% { transform: scale(1); }
+}
+
+@keyframes voice-pop {
+  0% { opacity: 0; transform: scale(.78); }
+  48% { opacity: 1; transform: scale(1.035); }
+  76% { transform: scale(.993); }
+  100% { transform: scale(1); }
+}
+
+@keyframes voice-close {
+  to { opacity: 0; transform: scale(.94); }
+}

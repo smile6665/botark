@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import { Check, ChevronRight, Download, Ellipsis, Gauge, Pause, Play, Volume2 } from 'lucide-react'
 import { desktopCopy as label } from '@/lib/desktopCopy'
+import './MuseVoiceBar.css'
 
 export function voiceWidth(seconds: number) {
   return Math.round(172 + 28 * Math.sqrt(Math.min(90, Math.max(0, Number.isFinite(seconds) ? seconds : 0))))
@@ -11,7 +12,7 @@ function clock(seconds: number) {
   return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
 }
 
-const panel = 'z-[200] rounded-2xl border border-line bg-surface p-1.5 text-sm text-ink shadow-xl'
+const panel = 'muse-voice-menu z-[200] rounded-2xl border border-line bg-surface p-1.5 text-sm text-ink shadow-xl'
 const row = 'flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 outline-none data-[highlighted]:bg-hover'
 const peaks = [44, 24, 68, 91, 53, 38, 72, 96, 56, 88, 64, 40, 27, 48, 78, 62, 37, 70, 95, 36, 65]
 
@@ -31,6 +32,28 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download }: {
   const width = voiceWidth(duration)
   const wave = useRef<HTMLDivElement>(null)
   const [bars, setBars] = useState(10)
+  useEffect(() => {
+    const audio = player.current
+    const track = wave.current
+    if (!audio || !track || !duration) return
+    let frame = 0
+    const paint = () => {
+      const fraction = audio.ended ? 0 : Math.min(1, audio.currentTime / duration)
+      track.style.setProperty('--played', fraction * 100 + '%')
+    }
+    const tick = () => {
+      paint()
+      if (!audio.paused && !audio.ended) frame = requestAnimationFrame(tick)
+    }
+    tick()
+    audio.addEventListener('seeking', paint)
+    audio.addEventListener('ended', paint)
+    return () => {
+      cancelAnimationFrame(frame)
+      audio.removeEventListener('seeking', paint)
+      audio.removeEventListener('ended', paint)
+    }
+  }, [duration, playing])
   useEffect(() => {
     if (!wave.current) return
     const observer = new ResizeObserver(([entry]) => {
@@ -62,12 +85,14 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download }: {
         {playing ? <Pause size={16} fill="currentColor" /> : <Play className="ml-0.5" size={16} fill="currentColor" />}
       </button>
       <div ref={wave} className="relative flex h-8 min-w-0 flex-1 items-center justify-between overflow-hidden focus-within:ring-1">
-        {Array.from({ length: bars }, (_, i) => (
-          <span key={i} className="w-[3px] rounded-full" style={{
-            height: peaks[i % peaks.length] + '%',
-            backgroundColor: i === 0 || i * duration < time * bars ? '#199afa' : 'currentColor',
-            opacity: i === 0 || i * duration < time * bars ? 1 : 0.32
-          }} />
+        {[false, true].map(active => (
+          <div key={String(active)} aria-hidden className={'absolute inset-0 flex items-center justify-between ' +
+            (active ? 'muse-voice-progress text-[#199afa]' : 'opacity-32')}>
+            {Array.from({ length: bars }, (_, i) => (
+              <span key={i} className="w-[3px] rounded-full bg-current"
+                style={{ height: peaks[i % peaks.length] + '%' }} />
+            ))}
+          </div>
         ))}
         <input type="range" className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
           aria-label={label('播放进度', 'Seek')} min={0} max={duration} step="any" value={time}
@@ -79,7 +104,7 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download }: {
       <span className="text-xs font-semibold tabular-nums text-ink-secondary">{clock(playing || time ? time : Math.ceil(duration))}</span>
       <Menu.Root>
         <Menu.Trigger aria-label={label('语音选项', 'Voice options')}
-          className="grid size-6 shrink-0 place-items-center rounded-full bg-ink/20 hover:bg-ink/30">
+          className="grid size-6 shrink-0 place-items-center rounded-full bg-ink/20 hover:bg-ink/30 motion-safe:transition-transform motion-safe:active:scale-90">
           <Ellipsis size={15} />
         </Menu.Trigger>
         <Menu.Portal>
