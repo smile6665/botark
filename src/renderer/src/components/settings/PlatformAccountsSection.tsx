@@ -259,6 +259,7 @@ function MuseAccountsSection({
                           avatar={ownerBot?.avatar}
                           avatarShape={ownerBot?.avatarShape}
                           avatarColor={ownerBot?.avatarColor}
+                          platformId="meta-muse"
                           status={acc.status}
                           size="md"
                         />
@@ -1158,6 +1159,7 @@ function HarkAccountsSection({
                       avatar={ownerBot?.avatar}
                       avatarShape={ownerBot?.avatarShape}
                       avatarColor={ownerBot?.avatarColor}
+                      platformId="hark"
                       status={acc.status}
                       size="md"
                     />

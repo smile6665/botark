@@ -3,6 +3,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { clearMotion, rememberMotion } from '@/store/museMotion'
+import { usePrefsStore } from '@/store/prefsStore'
+import { BotListItem } from '@/components/sidebar/BotListItem'
 import type { Bot } from '@/types'
 import { MusePortrait } from './MusePortrait'
 
@@ -297,6 +299,29 @@ async function dispatchError(node: TestNode): Promise<void> {
   })
 }
 
+describe('Muse sidebar portraits', () => {
+  it.each(['expanded', 'collapsed', 'pinned'] as const)('switches clips in the %s row with the editor closed', async (layout) => {
+    const bot = useBotStore.getState().bots[0]!
+    rememberMotion(bot.id, bot.activeAccountId, {
+      avatarDataUrl: POSTER,
+      motion: { idle: IDLE_CLIP, working: WORKING_CLIP }
+    })
+    const renderRow = async (typing: boolean) => {
+      await act(async () => {
+        root!.render(createElement(BotListItem, {
+          bot, layout, status: 'online', typing, last: undefined, selected: false, onSelect: () => {}
+        }))
+      })
+    }
+    await renderRow(false)
+    expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
+    await renderRow(true)
+    expect(findTag(container, 'video')?.src).toBe(WORKING_CLIP)
+    await renderRow(false)
+    expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
+  })
+})
+
 describe('MusePortrait playback fallback', () => {
   it('settles on the still image without ping-ponging when both working and idle clips fail', async () => {
     rememberMotion('bot_muse', 'acc_muse', {
@@ -371,6 +396,21 @@ describe('MusePortrait playback fallback', () => {
 })
 
 describe('MusePortrait reduced motion', () => {
+  it('responds to changes in the app motion preference', async () => {
+    const { motion, setMotion } = usePrefsStore.getState()
+    rememberMotion('bot_muse', 'acc_muse', { avatarDataUrl: POSTER, motion: { idle: IDLE_CLIP } })
+    await renderPortrait(false)
+    try {
+      await act(async () => setMotion('reduced'))
+      expect(findTag(container, 'video')).toBeUndefined()
+      expect(findTag(container, 'img')?.src).toBe(POSTER)
+      await act(async () => setMotion('smooth'))
+      expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
+    } finally {
+      await act(async () => setMotion(motion))
+    }
+  })
+
   it('renders the still image instead of auto-playing video under prefers-reduced-motion', async () => {
     env.counters.reducedMotion = true
     rememberMotion('bot_muse', 'acc_muse', {

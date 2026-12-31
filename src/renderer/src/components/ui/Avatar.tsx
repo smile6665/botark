@@ -36,7 +36,7 @@ interface BotAvatarProps {
   avatar?: string
   avatarShape?: string
   avatarColor?: string
-  platformId?: PlatformId
+  platformId: PlatformId | undefined
   size?: keyof typeof BOT_SIZES
   status?: ConnectionStatus
   isWorking?: boolean

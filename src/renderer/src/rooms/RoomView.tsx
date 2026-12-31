@@ -689,7 +689,7 @@ export const RoomMessageRow = memo(function RoomMessageRow({
           avatar={bot?.avatar}
           avatarShape={bot?.avatarShape}
           avatarColor={bot?.avatarColor}
-          platformId={member?.platform}
+          platformId={bot?.platformId ?? member?.platform}
           size="sm"
         />
       </div>

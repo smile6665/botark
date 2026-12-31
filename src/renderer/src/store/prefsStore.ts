@@ -1,4 +1,5 @@
 import { resolveDisplayLocale, type DisplayLocale } from '@shared/displayLocale'
+import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
@@ -35,10 +36,25 @@ export const usePrefsStore = create<PrefsState>()(
   )
 )
 
-/** Keep programmatic scrolling in sync with the CSS motion preference. */
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+
 export function prefersReducedMotion(): boolean {
   const { motion } = usePrefsStore.getState()
-  return motion === 'reduced' || (motion === 'system' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
+  return motion === 'reduced' || (motion === 'system' && window.matchMedia?.(REDUCED_MOTION_QUERY).matches === true)
+}
+
+function subscribeMotion(onChange: () => void) {
+  const query = window.matchMedia?.(REDUCED_MOTION_QUERY)
+  query?.addEventListener?.('change', onChange)
+  const unsubscribe = usePrefsStore.subscribe(onChange)
+  return () => {
+    query?.removeEventListener?.('change', onChange)
+    unsubscribe()
+  }
+}
+
+export function usePrefersReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeMotion, prefersReducedMotion, () => false)
 }
 
 function resolve(theme: ThemePref): 'light' | 'dark' {

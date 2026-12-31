@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { usePrefersReducedMotion } from '@/avatars/avatarEnvironment'
+import { usePrefersReducedMotion } from '@/store/prefsStore'
 import { useMuseMotion } from '@/store/museMotion'
 import { useBotStore } from '@/store/botStore'
 
