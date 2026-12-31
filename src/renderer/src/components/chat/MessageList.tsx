@@ -101,7 +101,7 @@ const TranscriptRow = memo(function TranscriptRow({
         tabIndex={-1}
         className={cn('group/msg rounded-lg focus-visible:outline-2 focus-visible:outline-accent-600', isFirstInRun && dayLabel === undefined ? 'mt-3' : 'mt-1')}
       >
-        <div className="flex items-start gap-2.5">
+        <div className="flex items-start gap-2.5 [&:has([data-muse-voice]:first-child)>span]:mt-2.5">
           {isBot && (
             <span className="mt-0.5 w-7 shrink-0">
               {isFirstInRun && (

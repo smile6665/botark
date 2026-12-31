@@ -969,6 +969,7 @@ export const MessageBubble = memo(function MessageBubble({
   const setReplyTarget = useBotStore((s) => s.setReplyTarget)
   const openWebSessionAt = useBotStore((s) => s.openWebSessionAt)
   const media = useMemo(() => getMessageMedia(message, isMuse), [message, isMuse])
+  const showMessageText = message.text && !(isMuse && !mine && media.some(p => looksLikeAudio(p) && p.name === message.text))
   const attachments = mine && isMuse && media.length
     ? message.attachments?.filter(file => !file.mimeType.startsWith('image/') ||
         !media.some(part => part.name === file.name || part.path.split(/[?#]/)[0]?.split('/').pop() === file.name))
@@ -1128,7 +1129,7 @@ export const MessageBubble = memo(function MessageBubble({
       )}
 
       {/* 3. Message text or structured inline Article / Document Card */}
-      {message.text && !(isMuse && !mine && media.some(p => looksLikeAudio(p) && p.name === message.text)) &&
+      {showMessageText &&
         (isLongMarkdownReport ? (
           <div className="w-full max-w-[82%] overflow-hidden rounded-2xl border border-line bg-surface shadow-soft">
             {/* Article Card Header */}
@@ -1264,7 +1265,10 @@ export const MessageBubble = memo(function MessageBubble({
 
       {/* 4. Media / File / Artifact cards below message text */}
       {media.length > 0 && (
-        <div className={cn('w-full', mine && 'flex justify-end', message.text && 'mt-2')}>
+        <div
+          data-muse-voice={isMuse && !mine && media[0] && looksLikeAudio(media[0]) ? true : undefined}
+          className={cn('w-full', mine && 'flex justify-end', showMessageText && 'mt-2')}
+        >
           <MediaPreview
             parts={media}
             voiceTime={isMuse && !mine ? message.createdAt : undefined}

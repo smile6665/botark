@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as Menu from '@radix-ui/react-dropdown-menu'
-import { Check, ChevronRight, Copy, Download, Ellipsis, Gauge, Pause, Play, Volume2 } from 'lucide-react'
+import { Check, ChevronRight, Download, Ellipsis, Gauge, Pause, Play, Volume2 } from 'lucide-react'
 import { desktopCopy as label } from '@/lib/desktopCopy'
 
 export function voiceWidth(seconds: number) {
@@ -28,8 +28,6 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download }: {
   const [playing, setPlaying] = useState(false)
   const [rate, setRate] = useState(1)
   const [volume, setVolume] = useState(1)
-  const [copyFailed, setCopyFailed] = useState(false)
-  const [open, setOpen] = useState(false)
   const width = voiceWidth(duration)
   const wave = useRef<HTMLDivElement>(null)
   const [bars, setBars] = useState(10)
@@ -79,7 +77,7 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download }: {
           }} />
       </div>
       <span className="text-xs font-semibold tabular-nums text-ink-secondary">{clock(playing || time ? time : Math.ceil(duration))}</span>
-      <Menu.Root open={open} onOpenChange={value => { setOpen(value); setCopyFailed(false) }}>
+      <Menu.Root>
         <Menu.Trigger aria-label={label('语音选项', 'Voice options')}
           className="grid size-6 shrink-0 place-items-center rounded-full bg-ink/20 hover:bg-ink/30">
           <Ellipsis size={15} />
@@ -112,10 +110,6 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download }: {
               </Menu.Portal>
             </Menu.Sub>
             <Menu.Separator className="mx-3 my-1 h-px bg-line" />
-            <Menu.Item className={row} onSelect={e => {
-              e.preventDefault()
-              void navigator.clipboard.writeText(title).then(() => setOpen(false), () => setCopyFailed(true))
-            }}><Copy size={17} />{copyFailed ? label('复制失败', 'Copy failed') : label('复制标题', 'Copy title')}</Menu.Item>
             <Menu.Item className={row} onSelect={download}><Download size={17} />{label('下载', 'Download')}</Menu.Item>
           </Menu.Content>
         </Menu.Portal>
