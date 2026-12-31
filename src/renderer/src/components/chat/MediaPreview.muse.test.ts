@@ -20,7 +20,11 @@ it('renders cached Muse voice on the first frame only in the original account an
   await loadUpload(key, async () => 'data:audio/mpeg;base64,AA==')
   try {
     expect(render('muse-a', 'session')).toContain('<audio')
-    expect(render('muse-a', 'other')).not.toContain('<audio')
+    const pending = render('muse-a', 'other')
+    expect(pending).not.toContain('<audio')
+    expect(pending).not.toContain('voice.mp3')
+    expect(pending).toContain('class="h-12"')
+    expect(render('muse-a', 'session')).not.toContain('data-voice-arrival')
     expect(render('muse-b', 'session')).not.toContain('<audio')
   } finally {
     forgetUpload(key)

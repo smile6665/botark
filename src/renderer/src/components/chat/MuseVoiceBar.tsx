@@ -17,6 +17,7 @@ const row = 'flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 outline
 const peaks = [44, 24, 68, 91, 53, 38, 72, 96, 56, 88, 64, 40, 27, 48, 78, 62, 37, 70, 95, 36, 65]
 
 const durations = new Map<string, number>()
+const shownVoices = new Set<string>()
 
 export function MuseVoiceBar({ src, title, createdAt, onError, download, cacheKey }: {
   cacheKey?: string
@@ -28,6 +29,22 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download, cacheKe
 }) {
   const player = useRef<HTMLAudioElement>(null)
   const [duration, setDuration] = useState(() => durations.get(cacheKey ?? '') ?? 0)
+  const [arrival] = useState(() => {
+    const id = JSON.stringify([cacheKey || title, createdAt])
+    return Math.abs(Date.now() - createdAt) < 60_000 && !shownVoices.has(id) ? id : null
+  })
+  const [metadataLate, setMetadataLate] = useState(false)
+  const waiting = arrival && !duration && !metadataLate
+  useEffect(() => {
+    if (!arrival) return
+    if (waiting) {
+      // A remote stream may not report a finite duration until playback.
+      const timer = window.setTimeout(() => setMetadataLate(true), 500)
+      return () => window.clearTimeout(timer)
+    }
+    shownVoices.add(arrival)
+    if (shownVoices.size > 128) shownVoices.delete(shownVoices.values().next().value!)
+  }, [arrival, waiting])
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [rate, setRate] = useState(1)
@@ -75,6 +92,7 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download, cacheKe
   }
   return (
     <div className="flex max-w-full items-center gap-2 rounded-full bg-bubble px-3 py-2 text-ink"
+      data-voice-arrival={waiting ? 'waiting' : arrival ? 'ready' : undefined}
       style={{ width }} title={title}>
       <audio ref={player} src={src} preload="metadata" onError={onError}
         onDurationChange={e => {

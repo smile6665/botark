@@ -988,6 +988,9 @@ function WorkspaceAV({
     }
   }
 
+  if (!src && !failed && voiceTime !== undefined && kind === 'audio') {
+    return <div className="h-12" aria-hidden="true" />
+  }
   if (src && voiceTime !== undefined && kind === 'audio') {
     return <MuseVoiceBar key={voiceKey || src} cacheKey={voiceKey} src={src} title={filename} createdAt={voiceTime}
       onError={handleMediaError} download={() => saveDataOrUrlToDisk(src, filename, part.mimeType)} />

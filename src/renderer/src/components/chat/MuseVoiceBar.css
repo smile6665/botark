@@ -1,3 +1,18 @@
+[data-voice-arrival='waiting'] {
+  visibility: hidden;
+}
+
+[data-voice-arrival='ready'] {
+  transform-origin: left center;
+  animation: voice-pop 320ms cubic-bezier(.22,.72,.32,1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-voice-arrival='ready'] {
+    animation: voice-pop-soft 220ms ease-out !important;
+  }
+}
+
 .muse-voice-progress {
   mask-image: linear-gradient(to right, black calc(var(--played, 0%) - 5px), transparent calc(var(--played, 0%) + 5px));
 }
