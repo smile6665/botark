@@ -207,7 +207,7 @@ const LiveRunRow = memo(function LiveRunRow({
             avatar={bot?.avatar}
             avatarShape={bot?.avatarShape}
             avatarColor={bot?.avatarColor}
-            platformId={run.platformId}
+            platformId={bot?.platformId ?? run.platformId}
             size="md"
             isWorking={run.isRunning}
           />

@@ -131,7 +131,7 @@ export function RoomAvatarCluster({
               avatar={bot?.avatar}
               avatarShape={bot?.avatarShape}
               avatarColor={bot?.avatarColor}
-              platformId={m.platform}
+              platformId={bot?.platformId ?? m.platform}
               isWorking={isSpeaking}
               followPointer={size === 'lg'}
               size={AVATAR_SIZE[size]}

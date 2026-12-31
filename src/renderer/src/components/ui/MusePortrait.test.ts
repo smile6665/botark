@@ -5,6 +5,9 @@ import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { clearMotion, rememberMotion } from '@/store/museMotion'
 import { usePrefsStore } from '@/store/prefsStore'
 import { BotListItem } from '@/components/sidebar/BotListItem'
+import { RoomAvatarCluster } from '@/rooms/RoomAvatarCluster'
+import { RoomInspectorPanel } from '@/rooms/RoomInspectorPanel'
+import { useRooms } from '@/rooms/roomStore'
 import type { Bot } from '@/types'
 import { MusePortrait } from './MusePortrait'
 
@@ -98,6 +101,7 @@ const env = vi.hoisted(() => {
       child.parentNode = null
       return child
     }
+    querySelector() { return null }
     setAttribute(name: string, value: unknown) {
       this.attributes[name] = String(value)
       if (name === 'src' && this.tagName === 'VIDEO') counters.videoSrcHistory.push(String(value))
@@ -298,6 +302,46 @@ async function dispatchError(node: TestNode): Promise<void> {
     ;(node as unknown as EventTarget).dispatchEvent(new Event('error'))
   })
 }
+
+describe('Muse room portraits', () => {
+  function restoreRoom(snapshot: string) {
+    const bot = useBotStore.getState().bots[0]!
+    const member = {
+      botId: bot.id, accountId: bot.activeAccountId, name: bot.name, cursor: 0,
+      ...(snapshot === 'stale' ? { platform: 'dot' } : {})
+    }
+    rememberMotion(bot.id, bot.activeAccountId, {
+      avatarDataUrl: POSTER,
+      motion: { idle: IDLE_CLIP, working: WORKING_CLIP }
+    })
+    const merge = useRooms.persist.getOptions().merge!
+    return merge({
+      rooms: [{ id: 'legacy', title: 'Room', members: [member], messages: [], mode: 'auto', limit: 6, brief: '' }]
+    }, useRooms.getState()).rooms[0]!
+  }
+
+  it('renders the inspector member and cluster when an older room lacks the platform', async () => {
+    const room = restoreRoom('missing')
+    await act(async () => {
+      root!.render(createElement(RoomInspectorPanel, { room }))
+    })
+    const videos = allNodes(container).filter(node => node.nodeName === 'VIDEO')
+    expect(videos.map(video => video.src)).toEqual([IDLE_CLIP, IDLE_CLIP])
+  })
+
+  it.each(['stale', 'missing'])('uses the bot platform when the saved member platform is %s', async (snapshot) => {
+    const { members } = restoreRoom(snapshot)
+    const renderCluster = async (speakingName?: string) => {
+      await act(async () => {
+        root!.render(createElement(RoomAvatarCluster, { members, speakingName }))
+      })
+    }
+    await renderCluster()
+    expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
+    await renderCluster(members[0]!.name)
+    expect(findTag(container, 'video')?.src).toBe(WORKING_CLIP)
+  })
+})
 
 describe('Muse sidebar portraits', () => {
   it.each(['expanded', 'collapsed', 'pinned'] as const)('switches clips in the %s row with the editor closed', async (layout) => {
