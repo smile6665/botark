@@ -26,7 +26,7 @@ import { clearIdeaCardsCache, IdeaCardsSection } from './IdeaCardsSection'
 import { MemorySection } from './MemorySection'
 import { ProxySection, validateProxyDraft } from './ProxySection'
 import { SchedulesSection } from './SchedulesSection'
-import { SessionsSection } from './SessionsSection'
+import { SESSIONS_HEIGHT_MAX, SESSIONS_HEIGHT_MIN, SessionsSection } from './SessionsSection'
 import { SkillsSection } from './SkillsSection'
 
 const MenuContext = createContext<{ open: boolean; onOpenChange: (open: boolean) => void }>({
@@ -76,17 +76,23 @@ vi.hoisted(() => {
     key: string
     keyCode: number
     isComposing: boolean
+    button: number
+    pointerId: number
+    clientY: number
     defaultPrevented = false
     propagationStopped = false
     target: unknown = null
     currentTarget: unknown = null
 
-    constructor(type: string, init: { bubbles?: boolean; key?: string; keyCode?: number; isComposing?: boolean } = {}) {
+    constructor(type: string, init: { bubbles?: boolean; key?: string; keyCode?: number; isComposing?: boolean; button?: number; pointerId?: number; clientY?: number } = {}) {
       this.type = type
       this.bubbles = init.bubbles ?? true
       this.key = init.key ?? ""
       this.keyCode = init.keyCode ?? 0
       this.isComposing = init.isComposing ?? false
+      this.button = init.button ?? 0
+      this.pointerId = init.pointerId ?? 0
+      this.clientY = init.clientY ?? 0
     }
 
     preventDefault() {
@@ -110,11 +116,16 @@ vi.hoisted(() => {
     attributes: Record<string, string> = {}
     dataset: Record<string, string> = {}
     listeners: Record<string, Array<(event: FakeEvent) => void>> = {}
-    style: Record<string, unknown> & { setProperty: (name: string, value: string) => void } = Object.assign(
+    style: Record<string, unknown> & { setProperty: (name: string, value: string) => void; removeProperty: (name: string) => void } = Object.assign(
       {},
       {
         setProperty(this: Record<string, unknown>, name: string, value: string) {
           this[name] = value
+        },
+        removeProperty(this: Record<string, unknown>, name: string) {
+          delete this[name]
+          const camel = name.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase())
+          delete this[camel]
         }
       }
     )
@@ -642,6 +653,138 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     expect(classOf(section)).not.toContain('min-h-[196px]')
     // Restore default expanded state so later tests in this file are unaffected.
     localStorage.removeItem('bothub.info.sections')
+  })
+
+  it('SessionsSection lets users drag, clamp, keyboard-adjust, persist, and reset the card height', async () => {
+    localStorage.removeItem('bothub.muse.sessionsHeight')
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      id: `s_${i}`,
+      title: `Session ${i}`,
+      updatedAtMs: 2000 - i,
+      archived: false,
+      pinned: i < 8
+    }))
+    const listSessions = vi.fn(async (accountId: string) => (accountId === 'acc_empty' ? [] : many))
+    const rpc = vi.fn(async () => ({
+      results: Array.from({ length: 10 }, (_, i) => ({ id: `h_${i}`, sessionId: `s_${i}`, text: `Hit ${i}` }))
+    }))
+    Object.assign(window, { electron: { muse: { listSessions, rpc } } })
+
+    const pointer = async (node: TestNode, type: string, clientY: number) => {
+      const EventCtor = globalThis.Event as unknown as new (t: string, init?: Record<string, unknown>) => unknown
+      await act(async () => {
+        node.dispatchEvent(new EventCtor(type, { bubbles: true, button: 0, pointerId: 1, clientY }))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(SessionsSection, { accountId: 'acc_a' }))
+        await Promise.resolve()
+      })
+
+      const section = () => allNodes(container).find((node) => node.nodeName === 'SECTION')!
+      const grip = () => allNodes(container).find((node) => node.attributes['role'] === 'separator')!
+      const card = () => grip().parentNode!.childNodes[0] as TestNode & {
+        style: Record<string, unknown>
+        getBoundingClientRect: () => DOMRect
+      }
+      const classOf = (node?: TestNode) => node?.attributes.class ?? ''
+
+      expect(grip().attributes['aria-orientation']).toBe('horizontal')
+      expect(grip().attributes['aria-valuemin']).toBe(String(SESSIONS_HEIGHT_MIN))
+      expect(grip().attributes['aria-valuemax']).toBe(String(SESSIONS_HEIGHT_MAX))
+      expect(classOf(section())).toContain('min-h-[196px]')
+      expect(classOf(section())).not.toContain('shrink-0')
+
+      // Simple click or sub-threshold movement (< 4px) must not lock auto height.
+      await pointer(grip(), 'pointerdown', 100)
+      await pointer(grip(), 'pointermove', 102)
+      await pointer(grip(), 'pointerup', 103)
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBeNull()
+      expect(grip().attributes['aria-valuenow']).toBeUndefined()
+      expect(classOf(section())).not.toContain('shrink-0')
+      expect(classOf(section())).toContain('min-h-[196px]')
+
+      // Pointerdown on a short auto card (< min) must not jump height before moving past threshold.
+      const originalRect = card().getBoundingClientRect
+      card().getBoundingClientRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 280, height: 60, toJSON: () => ({}) })
+      await pointer(grip(), 'pointerdown', 100)
+      expect(card().style.height).toBeUndefined()
+      await pointer(grip(), 'pointermove', 102)
+      expect(card().style.height).toBeUndefined()
+      await pointer(grip(), 'pointerup', 102)
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBeNull()
+      card().getBoundingClientRect = originalRect
+
+      // Drag down by 300px from fallback min height -> clamped and persisted.
+      await pointer(grip(), 'pointerdown', 100)
+      await pointer(grip(), 'pointermove', 400)
+      await pointer(grip(), 'pointerup', 400)
+      const dragged = SESSIONS_HEIGHT_MIN + 300
+      expect(card().style.height).toBe(`${dragged}px`)
+      expect(grip().attributes['aria-valuenow']).toBe(String(dragged))
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBe(String(dragged))
+      expect(classOf(section())).toContain('shrink-0')
+      expect(classOf(section())).not.toContain('min-h-[196px]')
+
+      // Keyboard adjustment updates persisted height and respects bounds.
+      await keyDown(grip(), 'ArrowDown')
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBe(String(dragged + 24))
+      await keyDown(grip(), 'ArrowUp')
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBe(String(dragged))
+
+      // Dragging past max clamps to SESSIONS_HEIGHT_MAX.
+      await pointer(grip(), 'pointerdown', 100)
+      await pointer(grip(), 'pointerup', 2000)
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBe(String(SESSIONS_HEIGHT_MAX))
+
+      // Dragging above min clamps to SESSIONS_HEIGHT_MIN.
+      await pointer(grip(), 'pointerdown', 500)
+      await pointer(grip(), 'pointerup', -1000)
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBe(String(SESSIONS_HEIGHT_MIN))
+
+      // Opening search hits raises the effective height floor without overwriting the saved 120px.
+      await clickNode(findByAriaLabel(container, 'Search for chat content')!)
+      await changeInput(findInputByPlaceholder(container, 'Search for chat content…')!, 'hit')
+      await clickNode(findButton(container, 'Search')!)
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBe(String(SESSIONS_HEIGHT_MIN))
+      expect(Number(grip().attributes['aria-valuemin'])).toBe(224)
+      expect(card().style.height).toBe('224px')
+      expect(classOf(allNodes(container).filter((node) => node.nodeName === 'UL')[1])).toContain('min-h-[80px]')
+
+      // Clicking the grip while searching must not overwrite the saved 120px with 224px.
+      await pointer(grip(), 'pointerdown', 200)
+      await pointer(grip(), 'pointerup', 202)
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBe(String(SESSIONS_HEIGHT_MIN))
+
+      // Closing search returns the card to the saved 120px.
+      await clickNode(findByAriaLabel(container, 'Search for chat content')!)
+      expect(card().style.height).toBe(`${SESSIONS_HEIGHT_MIN}px`)
+
+      // Empty account hides the grip without losing the saved height.
+      await act(async () => {
+        root.render(createElement(SessionsSection, { accountId: 'acc_empty' }))
+        await Promise.resolve()
+      })
+      expect(allNodes(container).find((node) => node.attributes['role'] === 'separator')).toBeUndefined()
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBe(String(SESSIONS_HEIGHT_MIN))
+
+      // Returning to populated account restores saved height; double-click resets to auto.
+      await act(async () => {
+        root.render(createElement(SessionsSection, { accountId: 'acc_a' }))
+        await Promise.resolve()
+      })
+      expect(grip().attributes['aria-valuenow']).toBe(String(SESSIONS_HEIGHT_MIN))
+      await fireEvent(grip(), 'dblclick', { bubbles: true })
+      expect(localStorage.getItem('bothub.muse.sessionsHeight')).toBeNull()
+      expect(grip().attributes['aria-valuenow']).toBeUndefined()
+      expect(classOf(section())).toContain('min-h-[196px]')
+    } finally {
+      localStorage.removeItem('bothub.muse.sessionsHeight')
+      localStorage.removeItem('bothub.info.sections')
+    }
   })
 
   it('ProxySection clears previous account credentials on switch, ignores stale reads, validates port, and localizes test errors', async () => {

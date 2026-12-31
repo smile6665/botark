@@ -15,6 +15,34 @@ import { cleanSidebarError, isOnlineAccountStatus } from "@/lib/sidebarCompat"
 import { useBotStore } from "@/store/botStore"
 import "./SessionsSection.css"
 
+const SESSIONS_HEIGHT_KEY = 'bothub.muse.sessionsHeight'
+export const SESSIONS_HEIGHT_MIN = 120
+export const SESSIONS_HEIGHT_MAX = 900
+
+function clampSessionsHeight(height: number): number {
+  return Math.round(Math.min(SESSIONS_HEIGHT_MAX, Math.max(SESSIONS_HEIGHT_MIN, height)))
+}
+
+function readSessionsHeight(): number | null {
+  try {
+    const raw = localStorage.getItem(SESSIONS_HEIGHT_KEY)
+    if (!raw) return null
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? clampSessionsHeight(parsed) : null
+  } catch {
+    return null
+  }
+}
+
+function writeSessionsHeight(height: number | null) {
+  try {
+    if (height === null) localStorage.removeItem(SESSIONS_HEIGHT_KEY)
+    else localStorage.setItem(SESSIONS_HEIGHT_KEY, String(clampSessionsHeight(height)))
+  } catch {
+    /* storage unavailable: state stays in memory */
+  }
+}
+
 function SessionRow({ item, active, busy, onOpen, onMutate, dateFormat }: {
   item: MuseChatSessionView
   active: boolean
@@ -137,6 +165,7 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
   const [searchQuery, setSearchQuery] = useState("")
   const [searchHits, setSearchHits] = useState<Array<{ id: string; sessionId?: string; text: string }> | null>(null)
   const [searching, setSearching] = useState(false)
+  const [cardHeight, setCardHeight] = useState<number | null>(() => readSessionsHeight())
   const connected = useBotStore((s) => isOnlineAccountStatus(s.accounts[accountId]?.status))
   const bot = useBotStore((s) => s.bots.find((b) => b.id === s.selectedBotId))
   const switchMuseSession = useBotStore((s) => s.switchMuseSession)
@@ -189,10 +218,39 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
     })
   }, [accountId])
 
+  const handleCardHeightChange = useCallback((next: number | null) => {
+    const normalized = next === null ? null : clampSessionsHeight(next)
+    setCardHeight(normalized)
+    writeSessionsHeight(normalized)
+  }, [])
+
   const visible = useMemo(() => {
     const list = showArchived ? items : items.filter((s) => !s.archived)
     return list
   }, [items, showArchived])
+
+  const canResize = visible.length > 0 || showSearch
+  const listMinRows = Math.min(visible.length, 2)
+  const effectiveMinHeight = showSearch
+    ? searchHits
+      ? searchHits.length > 0
+        ? visible.length > 0
+          ? 152 + listMinRows * 36
+          : 148
+        : visible.length > 0
+          ? 120 + listMinRows * 36
+          : 120
+      : SESSIONS_HEIGHT_MIN
+    : SESSIONS_HEIGHT_MIN
+  const effectiveCardHeight = canResize && cardHeight !== null ? Math.max(cardHeight, effectiveMinHeight) : null
+  const listMinHeightClassName =
+    effectiveCardHeight !== null && showSearch && searchHits
+      ? listMinRows >= 2
+        ? 'min-h-[80px]'
+        : listMinRows === 1
+          ? 'min-h-[44px]'
+          : undefined
+      : undefined
 
   const openMinHeightClassName = showSearch
     ? searchHits
@@ -280,6 +338,19 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
       flush
       constrainHeight
       openMinHeightClassName={openMinHeightClassName}
+      className={canResize ? '-mb-1' : undefined}
+      heightResize={
+        canResize
+          ? {
+              value: effectiveCardHeight,
+              min: effectiveMinHeight,
+              max: SESSIONS_HEIGHT_MAX,
+              label: desktopCopy("调整旁聊区域高度", "Resize side chats"),
+              title: desktopCopy("拖动调整旁聊区域高度，双击恢复自动高度", "Drag to resize side chats, double-click to reset"),
+              onChange: handleCardHeightChange
+            }
+          : undefined
+      }
       action={
         <>
           <IconButton
@@ -345,6 +416,8 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
           />
           <Button size="sm" variant="secondary" disabled={searching} onClick={() => void runChatSearch()}>{desktopCopy("搜索", "Search")}</Button>
         </div>
+      </Collapse>
+      <Collapse open={showSearch && Boolean(searchHits)} constrainHeight={effectiveCardHeight !== null}>
         {searchHits && (
           <div className="mx-2 mb-2 flex max-h-40 min-h-0 flex-col rounded-lg border border-line bg-surface p-2 text-[12px]">
             <div className="mb-1 flex shrink-0 items-center justify-between">
@@ -380,7 +453,7 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
           <EmptyLine>{loading ? desktopCopy("加载会话…", "Loading sessions…") : desktopCopy("暂无会话", "No sessions yet")}</EmptyLine>
         </div>
       ) : (
-        <ul className="min-h-0 flex-initial animate-fade-in overflow-y-auto overscroll-contain p-1">
+        <ul className={`min-h-0 animate-fade-in overflow-y-auto overscroll-contain p-1 ${effectiveCardHeight !== null ? 'flex-1' : 'flex-initial'} ${listMinHeightClassName ?? ''}`}>
           {visible.map((item) => (
             <SessionRow
               key={item.id}

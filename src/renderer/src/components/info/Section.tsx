@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { Collapse } from '@/components/ui/Collapse'
 import { cn } from '@/lib/cn'
@@ -11,6 +11,179 @@ export function SectionsCollapsed({ children }: { children: ReactNode }) {
 }
 
 const STORE_KEY = 'bothub.info.sections'
+
+export interface SectionHeightResize {
+  /** Saved card height in px, or null for automatic flex sizing. */
+  value: number | null
+  min: number
+  max: number
+  label: string
+  title?: string
+  /** Called with a clamped height on commit, or null when reset to auto (double-click). */
+  onChange: (next: number | null) => void
+}
+
+const DRAG_THRESHOLD_PX = 4
+
+function clampHeight(value: number, min: number, max: number): number {
+  return Math.round(Math.min(max, Math.max(min, value)))
+}
+
+function SectionHeightGrip({
+  sectionRef,
+  cardRef,
+  resize
+}: {
+  sectionRef: RefObject<HTMLElement | null>
+  cardRef: RefObject<HTMLDivElement | null>
+  resize: SectionHeightResize
+}) {
+  const { value, min, max, label, title, onChange } = resize
+  const [dragging, setDragging] = useState(false)
+  const drag = useRef<{ pointerId: number; y: number; height: number; next: number; started: boolean } | null>(null)
+  const frame = useRef<number | null>(null)
+  const grip = useRef<HTMLDivElement>(null)
+  const valueRef = useRef(value)
+  valueRef.current = value
+  const boundsRef = useRef({ min, max })
+  boundsRef.current = { min, max }
+
+  const clearTransientStyles = () => {
+    sectionRef.current?.style.removeProperty('flex-shrink')
+    sectionRef.current?.style.removeProperty('min-height')
+  }
+
+  const syncSavedHeight = (saved: number | null) => {
+    if (cardRef.current) {
+      if (saved !== null) cardRef.current.style.height = `${saved}px`
+      else cardRef.current.style.removeProperty('height')
+    }
+    clearTransientStyles()
+    if (grip.current) {
+      if (saved !== null) grip.current.setAttribute('aria-valuenow', String(saved))
+      else grip.current.removeAttribute('aria-valuenow')
+    }
+  }
+
+  const beginDrag = (current: { height: number; started: boolean }) => {
+    if (current.started) return
+    current.started = true
+    if (sectionRef.current) {
+      sectionRef.current.style.flexShrink = '0'
+      sectionRef.current.style.minHeight = '0px'
+    }
+    if (cardRef.current) cardRef.current.style.height = `${current.height}px`
+    setDragging(true)
+  }
+
+  const endDrag = (commit: boolean) => {
+    const current = drag.current
+    if (!current) return
+    drag.current = null
+    if (frame.current !== null) cancelAnimationFrame(frame.current)
+    frame.current = null
+    if (!current.started) return
+    if (commit) {
+      if (cardRef.current) cardRef.current.style.height = `${current.next}px`
+      grip.current?.setAttribute('aria-valuenow', String(current.next))
+      if (current.next === valueRef.current) clearTransientStyles()
+      onChange(current.next)
+    } else {
+      syncSavedHeight(valueRef.current)
+    }
+    setDragging(false)
+  }
+
+  useLayoutEffect(() => {
+    if (drag.current?.started) return
+    clearTransientStyles()
+    if (value === null) cardRef.current?.style.removeProperty('height')
+  }, [value, sectionRef, cardRef])
+
+  useLayoutEffect(() => () => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current)
+    if (drag.current?.started) syncSavedHeight(valueRef.current)
+  }, [])
+
+  const measureRawHeight = () =>
+    Math.round(valueRef.current ?? (cardRef.current?.getBoundingClientRect().height || min))
+
+  return (
+    <div
+      ref={grip}
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={label}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value ?? undefined}
+      title={title}
+      tabIndex={0}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || drag.current) return
+        event.preventDefault()
+        const startHeight = measureRawHeight()
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+        drag.current = { pointerId: event.pointerId, y: event.clientY, height: startHeight, next: startHeight, started: false }
+      }}
+      onPointerMove={(event) => {
+        const current = drag.current
+        if (!current || event.pointerId !== current.pointerId) return
+        const deltaY = event.clientY - current.y
+        if (!current.started) {
+          if (Math.abs(deltaY) < DRAG_THRESHOLD_PX) return
+          beginDrag(current)
+        }
+        const bounds = boundsRef.current
+        current.next = clampHeight(current.height + deltaY, bounds.min, bounds.max)
+        if (frame.current !== null) return
+        frame.current = requestAnimationFrame(() => {
+          frame.current = null
+          if (cardRef.current) cardRef.current.style.height = `${current.next}px`
+          grip.current?.setAttribute('aria-valuenow', String(current.next))
+        })
+      }}
+      onPointerUp={(event) => {
+        const current = drag.current
+        if (!current || event.pointerId !== current.pointerId) return
+        const deltaY = event.clientY - current.y
+        if (!current.started && Math.abs(deltaY) < DRAG_THRESHOLD_PX) {
+          endDrag(false)
+          return
+        }
+        beginDrag(current)
+        const bounds = boundsRef.current
+        current.next = clampHeight(current.height + deltaY, bounds.min, bounds.max)
+        endDrag(true)
+      }}
+      onLostPointerCapture={(event) => { if (drag.current?.pointerId === event.pointerId) endDrag(false) }}
+      onPointerCancel={(event) => { if (drag.current?.pointerId === event.pointerId) endDrag(false) }}
+      onDoubleClick={() => {
+        if (drag.current) endDrag(false)
+        syncSavedHeight(null)
+        onChange(null)
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+        event.preventDefault()
+        onChange(clampHeight(measureRawHeight() + (event.key === 'ArrowDown' ? 24 : -24), min, max))
+      }}
+      className={cn(
+        'no-drag group flex h-2.5 shrink-0 touch-none cursor-row-resize items-center justify-center rounded-b-lg outline-none select-none',
+        dragging && 'cursor-row-resize'
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          'h-[3px] w-9 rounded-full bg-ink-muted/35 transition-[width,background-color] duration-150',
+          'group-hover:w-12 group-hover:bg-ink-muted/75 group-focus-visible:w-12 group-focus-visible:bg-accent-600',
+          dragging && 'w-12 bg-accent-600 group-hover:bg-accent-600'
+        )}
+      />
+    </div>
+  )
+}
 
 function readOpen(title: string, fallback: boolean): boolean {
   try {
@@ -49,6 +222,8 @@ interface SectionProps {
   constrainHeight?: boolean
   /** Minimum height class applied only while expanded under constrainHeight. */
   openMinHeightClassName?: string
+  /** Optional bottom drag handle to resize the expanded card height. */
+  heightResize?: SectionHeightResize
 }
 
 /** Collapsible titled card — the details panel's only building block. Open state persists per title. */
@@ -63,24 +238,45 @@ export function Section({
   revealKey,
   onOpenChange,
   constrainHeight = false,
-  openMinHeightClassName
+  openMinHeightClassName,
+  heightResize
 }: SectionProps) {
   const inherited = useContext(DefaultOpen)
   const [open, setOpen] = useState(() => readOpen(title, defaultOpen ?? inherited))
   const lastRevealKey = useRef(revealKey)
+  const sectionRef = useRef<HTMLElement>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
+  const hasCustomHeight = Boolean(heightResize && heightResize.value !== null)
   useEffect(() => {
     if (revealKey === undefined || revealKey === lastRevealKey.current) return
     lastRevealKey.current = revealKey
     setOpen(true)
     writeOpen(title, true)
   }, [revealKey])
+  const card = (
+    <div
+      ref={heightResize ? cardRef : undefined}
+      style={hasCustomHeight ? { height: heightResize!.value! } : undefined}
+      className={cn(
+        !heightResize && 'mt-1',
+        'overflow-hidden rounded-xl border border-line bg-surface',
+        !flush && 'px-3 py-2.5',
+        constrainHeight && 'flex min-h-0 flex-col',
+        hasCustomHeight && 'shrink-0'
+      )}
+    >
+      {children}
+    </div>
+  )
   return (
     <section
+      ref={heightResize ? sectionRef : undefined}
       data-section-constrain={constrainHeight || undefined}
       className={cn(
         'px-3 pt-2.5',
         constrainHeight && 'flex min-h-0 flex-col',
-        constrainHeight && open && openMinHeightClassName,
+        constrainHeight && open && !hasCustomHeight && openMinHeightClassName,
+        constrainHeight && open && hasCustomHeight && 'shrink-0',
         className
       )}
     >
@@ -109,15 +305,14 @@ export function Section({
         {action && open && <div className="flex shrink-0 animate-fade-in items-center">{action}</div>}
       </header>
       <Collapse open={open} constrainHeight={constrainHeight}>
-        <div
-          className={cn(
-            'mt-1 overflow-hidden rounded-xl border border-line bg-surface',
-            !flush && 'px-3 py-2.5',
-            constrainHeight && 'flex min-h-0 flex-col'
-          )}
-        >
-          {children}
-        </div>
+        {heightResize ? (
+          <div className={cn('mt-1', constrainHeight && 'flex min-h-0 flex-col')}>
+            {card}
+            <SectionHeightGrip sectionRef={sectionRef} cardRef={cardRef} resize={heightResize} />
+          </div>
+        ) : (
+          card
+        )}
       </Collapse>
     </section>
   )
