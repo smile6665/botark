@@ -10,6 +10,17 @@ import {
 import { normalizeMuseFsPath, sniffImageMimeFromBytes } from './fs'
 import { cleanSidebarError, isIncompatibleApiError } from '../../renderer/src/lib/sidebarCompat'
 
+it('restores Muse inline upload markers when switching conversations', () => {
+  const path = 'workspace/user/media_library/image/image-aac06f6e.png'
+  const marker = `[image:image/png ${path}]`
+  const rows = parseHistoryTranscript({ events: [
+    '这是什么软件' + marker, marker + '[image:image/jpeg workspace/b.jpg]', '[image:image/png note.txt]'
+  ].map((display_text, i) => ({ event_name: 'message.user', message_id: 'u' + i, payload: { display_text } })) })
+  expect(rows.map(row => [row.text, row.media?.map(image => image.path)])).toEqual([
+    ['这是什么软件', [path]], ['', [path, 'workspace/b.jpg']], ['[image:image/png note.txt]', undefined]
+  ])
+})
+
 it('extracts individual workspace images, preserving inline captions and clearing old labels', () => {
   const event = (message_id: string, display_text: string) => ({
     event_name: 'message.user', message_id, payload: { display_text }

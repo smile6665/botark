@@ -1909,9 +1909,11 @@ export function parseHistoryTranscript(raw: unknown): MuseHistoryMessage[] {
         }
         return uploads.some(image => canonicalMediaPath(image.path) === canonicalMediaPath(path))
       }
+      // Muse history can append an upload marker directly to the caption.
       const caption = rawText.split(/\r?\n/).map(line =>
-        line.replace(/!\[[^\]\r\n]*\]\(([^)\r\n]+)\)/g, (markup, path: string) =>
-          takeImage(path.trim()) ? '' : markup)
+        line.replace(/\[image:image\/[\w.+-]+[ \t]+(workspace\/[^\]\r\n]+)\]|!\[[^\]\r\n]*\]\(([^)\r\n]+)\)/gi,
+          (markup, upload: string | undefined, markdown: string) =>
+            takeImage((upload ?? markdown).trim()) ? '' : markup)
       ).filter(line => !takeImage(line.trim())).join('\n').trim()
       const media = mergeMediaPartsDedup(prev?.media, uploads)
       const isLabel = (value: string) => media?.length && value === media.map(part =>
