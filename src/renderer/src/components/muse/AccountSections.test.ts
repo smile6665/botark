@@ -647,12 +647,31 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     expect(classOf(lists()[1])).toContain('overflow-y-auto')
     expect(classOf(lists()[1])).toContain('overscroll-contain')
 
-    // Collapsing the section drops the expanded minimum height floor.
+    // Collapsing the section drops the expanded minimum height floor and keeps shrink-0 so the header never overlaps siblings.
     await clickNode(allNodes(section).find((node) => node.nodeName === 'BUTTON' && node.attributes['aria-expanded'] !== undefined)!)
     expect(classOf(section)).not.toContain('min-h-[296px]')
     expect(classOf(section)).not.toContain('min-h-[196px]')
+    expect(classOf(section)).toContain('shrink-0')
+    expect(classOf(section)).not.toContain('-mb-1')
     // Restore default expanded state so later tests in this file are unaffected.
     localStorage.removeItem('bothub.info.sections')
+  })
+
+  it('SessionsSection keeps shrink-0 when expanded with fewer than 4 items so short lists cannot collapse onto sibling headers', async () => {
+    const listSessions = vi.fn(async () => [
+      { id: 's_0', title: 'Only one', updatedAtMs: 2000, archived: false, pinned: false }
+    ])
+    Object.assign(window, { electron: { muse: { listSessions } } })
+
+    await act(async () => {
+      root.render(createElement(SessionsSection, { accountId: 'acc_a' }))
+      await Promise.resolve()
+    })
+
+    const section = allNodes(container).find((node) => node.nodeName === 'SECTION')!
+    const classOf = (node?: TestNode) => node?.attributes.class ?? ''
+    expect(classOf(section)).toContain('shrink-0')
+    expect(classOf(section)).toContain('-mb-1')
   })
 
   it('SessionsSection lets users drag, clamp, keyboard-adjust, persist, and reset the card height', async () => {

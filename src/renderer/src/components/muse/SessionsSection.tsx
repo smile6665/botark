@@ -338,7 +338,6 @@ function AccountSessionsSection({ accountId }: { accountId: string }) {
       flush
       constrainHeight
       openMinHeightClassName={openMinHeightClassName}
-      className={canResize ? '-mb-1' : undefined}
       heightResize={
         canResize
           ? {

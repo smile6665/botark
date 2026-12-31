@@ -276,7 +276,8 @@ export function Section({
         'px-3 pt-2.5',
         constrainHeight && 'flex min-h-0 flex-col',
         constrainHeight && open && !hasCustomHeight && openMinHeightClassName,
-        constrainHeight && open && hasCustomHeight && 'shrink-0',
+        constrainHeight && (!open || hasCustomHeight || !openMinHeightClassName) && 'shrink-0',
+        heightResize && open && '-mb-1',
         className
       )}
     >
