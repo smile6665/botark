@@ -234,6 +234,20 @@ describe('parseMediaParts', () => {
       })
     })
 
+    it('resolves singular Muse audio widgets without a placeholder', () => {
+      const path = 'sandbox://workspace/audio/voice.mp3'
+      const original = 'https://muse.ai/audio/voice.mp3'
+      for (const audio of [{ path, variants: { original } }, { variants: { original } }]) {
+        const parts = parseMediaParts({
+          kind: 'audio', id: 'widget-id', display_text: 'Voice message',
+          data: { audio: { ...audio, mime: 'audio/mpeg' } }
+        })
+        expect(parts).toMatchObject([{
+          kind: 'file', path: audio.path ? 'workspace/audio/voice.mp3' : original, mimeType: 'audio/mpeg'
+        }])
+      }
+    })
+
     it('uses voice audio URLs instead of a placeholder artifact', () => {
       const url = 'https://muse.ai/audio/clip.mp3?sig=test'
       expect(parseMediaParts({ type: 'voice', audio_url: url })).toMatchObject([{ kind: 'file', path: url }])

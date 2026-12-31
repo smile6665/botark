@@ -1198,10 +1198,14 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
     const fileRefPath = fileRefObj
       ? museString(fileRefObj['path'] || fileRefObj['file_path'] || fileRefObj['url'])
       : ''
+    const audio = typ === 'audio' ? asObj(nestedData?.['audio']) ?? asObj(c['audio']) : undefined
+    const originalAudio = museString(asObj(audio?.['variants'])?.['original'])
     const directPath =
       field('path', 'file_path', 'filePath', 'image_path', 'imagePath', 'output_path', 'outputPath', 'artifact_path') ||
       fileRefPath ||
+      museString(audio?.['path']) ||
       (typ === 'audio' ? field('audio_url', 'audioUrl') : '') ||
+      (/^https:\/\//i.test(originalAudio) ? originalAudio : '') ||
       field('image_url', 'imageUrl', 'download_url', 'downloadUrl', 'signed_url', 'signedUrl', 'url', 'uri', 'src') ||
       museString(artifactObj?.['path'] || artifactObj?.['file_path'] || artifactObj?.['download_url'] || artifactObj?.['url']) ||
       sourcePath ||
@@ -1223,7 +1227,7 @@ export function parseMediaParts(payload: Record<string, unknown>): MuseMediaPart
       ((typ === 'document' || typ === 'text_document') && !inlineDocText)
     ) {
       const effMime =
-        sourceMime || (typ === 'audio' ? 'audio/*' : typ === 'video' ? 'video/*' : undefined)
+        sourceMime || museString(audio?.['mime']) || (typ === 'audio' ? 'audio/*' : typ === 'video' ? 'video/*' : undefined)
       const fallbackName = name || museString(c['filename']) || artifactId
       // Muse video/audio widgets list their real files under data.videos[] / data.audios[]
       // (each with a sandbox://workspace/... path). Those entries are pushed when we recurse
