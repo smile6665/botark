@@ -3,31 +3,23 @@ import { usePrefersReducedMotion } from '@/store/prefsStore'
 import { useMuseMotion } from '@/store/museMotion'
 import { useBotStore } from '@/store/botStore'
 
-type FailedClips = {
-  idleClip: string | undefined
-  workingClip: string | undefined
-  urls: ReadonlySet<string>
-}
-
 export function MusePortrait({ id, poster, working, className }: {
   id: string; poster: string; working?: boolean; className: string
 }) {
   const entry = useMuseMotion(s => s.entries.get(id))
   const enabled = useBotStore(s => s.bots.some(b => b.id === id && b.avatarMode === 'muse' && b.activeAccountId === entry?.accountId))
-  const clips = enabled && entry?.poster === poster ? entry.clips : undefined
-  const reducedMotion = usePrefersReducedMotion()
-  const idleClip = clips?.idle
-  const workingClip = clips?.working
-  const [failedState, setFailedState] = useState<FailedClips>(() => ({
-    idleClip,
-    workingClip,
-    urls: new Set()
-  }))
-  let failed = failedState.urls
-  if (failedState.idleClip !== idleClip || failedState.workingClip !== workingClip) {
-    failed = new Set()
-    setFailedState({ idleClip, workingClip, urls: failed })
+  if (!enabled || entry?.poster !== poster || !entry.clips) {
+    return <img src={poster} alt="" aria-hidden draggable={false} className={className} />
   }
+  return <PortraitPlayback key={entry.playbackId} poster={poster} className={className}
+    idleClip={entry.clips.idle} workingClip={entry.clips.working} working={working} />
+}
+
+function PortraitPlayback({ poster, className, idleClip, workingClip, working }: {
+  poster: string; className: string; idleClip?: string; workingClip?: string; working?: boolean
+}) {
+  const reducedMotion = usePrefersReducedMotion()
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
   const candidates = reducedMotion
     ? []
     : working && workingClip
@@ -38,8 +30,9 @@ export function MusePortrait({ id, poster, working, className }: {
   useEffect(() => {
     const video = ref.current
     if (!video || !src) return
-    let visible = true
+    let visible = typeof IntersectionObserver !== 'function'
     const update = () => {
+      if (ref.current !== video) return
       if (document.hidden || !visible) video.pause()
       else void video.play().catch(() => {})
     }
@@ -51,7 +44,7 @@ export function MusePortrait({ id, poster, working, className }: {
       : undefined
     observer?.observe(video)
     document.addEventListener('visibilitychange', update)
-    update()
+    if (!observer) update()
     return () => {
       observer?.disconnect()
       document.removeEventListener('visibilitychange', update)
@@ -59,13 +52,8 @@ export function MusePortrait({ id, poster, working, className }: {
     }
   }, [src])
   if (!src) return <img src={poster} alt="" aria-hidden draggable={false} className={className} />
-  return <video ref={ref} muted loop playsInline disablePictureInPicture aria-hidden
+  return <video key={src === idleClip ? 'idle' : 'working'} ref={ref} muted loop playsInline disablePictureInPicture aria-hidden
     poster={poster} src={src} onError={() => {
-      setFailedState(prev => {
-        if (prev.urls.has(src) || (src !== prev.workingClip && src !== prev.idleClip)) return prev
-        const urls = new Set(prev.urls)
-        urls.add(src)
-        return { ...prev, urls }
-      })
+      setFailed(prev => prev.has(src) ? prev : new Set(prev).add(src))
     }} className={className} />
 }

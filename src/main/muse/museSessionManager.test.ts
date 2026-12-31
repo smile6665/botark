@@ -7,6 +7,8 @@ import { MuseChatChannel } from '../muse-native/chat'
 import type { MuseNativeGateway, SubscriptionHandle } from '../muse-native/gateway'
 
 const mocks = vi.hoisted(() => ({
+  portrait: vi.fn(),
+  identity: vi.fn(),
   applyProxy: vi.fn(),
   getCookies: vi.fn(),
   removeCookie: vi.fn(),
@@ -14,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   partition: vi.fn()
 }))
 
+vi.mock('./notificationPortrait', () => ({ updateMuseNotificationPortrait: mocks.portrait }))
+vi.mock('../muse-native/identity', () => ({ fetchMuseIdentitySnapshot: mocks.identity }))
 vi.mock('electron', () => ({
   app: { getPath: vi.fn() },
   BrowserWindow: vi.fn(),
@@ -78,6 +82,32 @@ describe('Muse session lifecycle', () => {
   afterEach(() => {
     manager.destroyAll()
     vi.unstubAllEnvs()
+  })
+
+  it.each(['cookie', 'rejection'])('discards pending identity after sign-out by %s, even after re-login', async (reason) => {
+    vi.stubEnv('BOTHUB_MUSE_TRANSPORT', 'hook')
+    await manager.ensure('bot', 'account')
+    const session = manager['sessions'].get('account')!
+    session.status.signedIn = true
+    manager['native'].get('account')
+    vi.spyOn(manager, 'ensure').mockResolvedValue(session.status)
+    const pending = deferred<{ avatarDataUrl: string }>()
+    const avatarDataUrl = 'data:image/png;base64,AAAA'
+    mocks.identity.mockResolvedValueOnce({ avatarDataUrl }).mockReturnValueOnce(pending.promise)
+    await manager.syncIdentity('account')
+    expect(mocks.portrait).toHaveBeenLastCalledWith('account', avatarDataUrl)
+    const late = manager.syncIdentity('account')
+    await vi.waitFor(() => expect(mocks.identity).toHaveBeenCalledTimes(2))
+    if (reason === 'cookie') await manager.refreshSession('account')
+    else manager['markSessionSignedOut'](session)
+    expect(session.status.signedIn).toBe(false)
+    expect(mocks.portrait).toHaveBeenLastCalledWith('account')
+    expect(session.identity).toBeUndefined()
+    session.status.signedIn = true
+    pending.resolve({ avatarDataUrl })
+    await expect(late).resolves.toEqual({})
+    expect(mocks.portrait).toHaveBeenLastCalledWith('account')
+    expect(session.identitySynced).toBe(false)
   })
 
   it('coalesces account initialization and refuses to recreate state after disposal', async () => {

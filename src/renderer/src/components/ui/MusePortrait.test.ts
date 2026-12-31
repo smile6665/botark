@@ -5,11 +5,19 @@ import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { clearMotion, rememberMotion } from '@/store/museMotion'
 import { usePrefsStore } from '@/store/prefsStore'
 import { BotListItem } from '@/components/sidebar/BotListItem'
+import { BotList } from '@/components/sidebar/BotList'
+import { PlatformAccountsSection, indexBotsByAccount } from '@/components/settings/PlatformAccountsSection'
 import { RoomAvatarCluster } from '@/rooms/RoomAvatarCluster'
 import { RoomInspectorPanel } from '@/rooms/RoomInspectorPanel'
 import { useRooms } from '@/rooms/roomStore'
-import type { Bot } from '@/types'
+import type { Bot, BotAccount } from '@/types'
 import { MusePortrait } from './MusePortrait'
+
+// The fallback character uses a canvas and SVG engine outside this test DOM.
+vi.mock('./GrokBotMark', async importOriginal => ({
+  ...await importOriginal<typeof import('./GrokBotMark')>(),
+  GrokBotMark: () => createElement('span', { 'data-character': true })
+}))
 
 const env = vi.hoisted(() => {
   const NativeEvent = globalThis.Event
@@ -149,9 +157,11 @@ const env = vi.hoisted(() => {
   Object.assign(doc, { documentElement: html, body, visibilityState: 'visible' })
   Object.defineProperty(doc, 'hidden', { get: () => counters.hidden, configurable: true })
 
+  const observers = new Set<(entries: Array<{ isIntersecting: boolean }>) => void>()
   class FakeIntersectionObserver {
     private active = true
-    constructor(_cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+    constructor(private cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      observers.add(cb)
       counters.intersectionObservers++
     }
     observe() {}
@@ -159,6 +169,7 @@ const env = vi.hoisted(() => {
     disconnect() {
       if (this.active) {
         this.active = false
+        observers.delete(this.cb)
         counters.intersectionObservers--
       }
     }
@@ -212,6 +223,10 @@ const env = vi.hoisted(() => {
     counters,
     doc,
     body,
+    intersect(isIntersecting: boolean) {
+      for (const notify of observers) notify([{ isIntersecting }])
+    },
+    mediaListeners,
     setReducedMotion(next: boolean) {
       counters.reducedMotion = next
       for (const listener of [...mediaListeners]) listener()
@@ -303,6 +318,29 @@ async function dispatchError(node: TestNode): Promise<void> {
   })
 }
 
+it('shows the active Muse portrait only on its own account row', async () => {
+  const bot = { ...useBotStore.getState().bots[0]!, accountIds: ['acc_muse', 'secondary'] }
+  const accounts: BotAccount[] = bot.accountIds.map(id => ({
+    id, platformId: 'meta-muse', displayName: id, handle: '@' + id, status: 'online'
+  }))
+  useBotStore.setState({ bots: [bot] })
+  rememberMotion(bot.id, bot.activeAccountId, { avatarDataUrl: POSTER, motion: { idle: IDLE_CLIP } })
+  await act(async () => {
+    root!.render(createElement(PlatformAccountsSection, {
+      tab: 'muse-accounts', accountsByPlatform: new Map([[bot.platformId, accounts]]),
+      botsByAccountId: indexBotsByAccount([bot]), credentialRevision: 0,
+      activity: { busy: false, setBusy: vi.fn(), setHint: vi.fn(), setError: vi.fn() },
+      proxyPool: { pool: [], accountProxies: {}, refresh: vi.fn(), assignMuseProxies: vi.fn() },
+      dot: { dotMetaMap: {}, refresh: vi.fn() }
+    }))
+  })
+  const rows = allNodes(container).filter(node => node.nodeName === 'LI')
+  expect(rows.length).toBe(2)
+  expect(findTag(rows[0]!, 'video')?.src).toBe(IDLE_CLIP)
+  expect(findTag(rows[1]!, 'video')).toBeUndefined()
+  expect(findTag(rows[1]!, 'img')?.src).not.toBe(POSTER)
+})
+
 describe('Muse room portraits', () => {
   function restoreRoom(snapshot: string) {
     const bot = useBotStore.getState().bots[0]!
@@ -344,6 +382,25 @@ describe('Muse room portraits', () => {
 })
 
 describe('Muse sidebar portraits', () => {
+  it.each(['expanded', 'collapsed', 'pinned'])('tracks activity.busy through BotList in %s layout', async layout => {
+    const bot = useBotStore.getState().bots[0]!
+    rememberMotion(bot.id, bot.activeAccountId, { avatarDataUrl: POSTER, motion: { idle: IDLE_CLIP, working: WORKING_CLIP } })
+    useBotStore.setState({
+      groups: [{ id: bot.groupId, name: 'Bots' }], collapsedGroups: {}, sidebarCollapsed: layout === 'collapsed',
+      bots: [{ ...bot, pinned: layout === 'pinned' }]
+    })
+    await act(async () => { root!.render(createElement(BotList)) })
+    expect(env.counters.videosCreated).toBe(1)
+    expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
+    expect(allNodes(container).some(node => node.attributes.role === 'dialog')).toBe(false)
+    await act(async () => {
+      useBotStore.setState({ activity: { [bot.activeAccountId]: { busy: true, text: null, emoji: null, code: 'working' } } })
+    })
+    expect(findTag(container, 'video')?.src).toBe(WORKING_CLIP)
+    await act(async () => { useBotStore.setState({ activity: {} }) })
+    expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
+  })
+
   it.each(['expanded', 'collapsed', 'pinned'] as const)('switches clips in the %s row with the editor closed', async (layout) => {
     const bot = useBotStore.getState().bots[0]!
     rememberMotion(bot.id, bot.activeAccountId, {
@@ -367,6 +424,40 @@ describe('Muse sidebar portraits', () => {
 })
 
 describe('MusePortrait playback fallback', () => {
+  it('ignores a delayed working error after switching to idle', async () => {
+    rememberMotion('bot_muse', 'acc_muse', { avatarDataUrl: POSTER, motion: { idle: IDLE_CLIP, working: WORKING_CLIP } })
+    await renderPortrait(true)
+    const working = findTag(container, 'video')!
+    await renderPortrait(false)
+    await dispatchError(working)
+    expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
+    expect(findTag(container, 'video') === working).toBe(false)
+  })
+
+  it('does not inherit failures from another bot using the same clips', async () => {
+    const bot = useBotStore.getState().bots[0]!
+    useBotStore.setState({ bots: [bot, { ...bot, id: 'other' }] })
+    for (const id of [bot.id, 'other']) rememberMotion(id, bot.activeAccountId, { avatarDataUrl: POSTER, motion: { idle: IDLE_CLIP } })
+    await renderPortrait(false)
+    await dispatchError(findTag(container, 'video')!)
+    expect(findTag(container, 'img')?.src).toBe(POSTER)
+    await act(async () => { root!.render(createElement(MusePortrait, { id: 'other', poster: POSTER, className: 'avatar' })) })
+    expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
+  })
+
+  it('waits for intersection and pauses when leaving the viewport', async () => {
+    rememberMotion('bot_muse', 'acc_muse', { avatarDataUrl: POSTER, motion: { idle: IDLE_CLIP } })
+    await renderPortrait(false)
+    expect(env.counters.playCalls).toBe(0)
+    env.intersect(false)
+    expect(env.counters.playCalls).toBe(0)
+    env.intersect(true)
+    expect(env.counters.playCalls).toBe(1)
+    const pauses = env.counters.pauseCalls
+    env.intersect(false)
+    expect(env.counters.pauseCalls).toBeGreaterThan(pauses)
+  })
+
   it('settles on the still image without ping-ponging when both working and idle clips fail', async () => {
     rememberMotion('bot_muse', 'acc_muse', {
       avatarDataUrl: POSTER,
@@ -440,6 +531,12 @@ describe('MusePortrait playback fallback', () => {
 })
 
 describe('MusePortrait reduced motion', () => {
+  it('normalizes unknown persisted motion without resetting other preferences', () => {
+    const merge = usePrefsStore.persist.getOptions().merge!
+    const next = merge({ motion: 'invalid', theme: 'dark', locale: 'ja' }, usePrefsStore.getState())
+    expect(next).toMatchObject({ motion: 'system', theme: 'dark', locale: 'ja' })
+  })
+
   it('responds to changes in the app motion preference', async () => {
     const { motion, setMotion } = usePrefsStore.getState()
     rememberMotion('bot_muse', 'acc_muse', { avatarDataUrl: POSTER, motion: { idle: IDLE_CLIP } })
@@ -449,6 +546,12 @@ describe('MusePortrait reduced motion', () => {
       expect(findTag(container, 'video')).toBeUndefined()
       expect(findTag(container, 'img')?.src).toBe(POSTER)
       await act(async () => setMotion('smooth'))
+      expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
+      expect(env.mediaListeners.size).toBe(0)
+      await act(async () => env.setReducedMotion(true))
+      await act(async () => setMotion('system'))
+      expect(findTag(container, 'img')?.src).toBe(POSTER)
+      await act(async () => env.setReducedMotion(false))
       expect(findTag(container, 'video')?.src).toBe(IDLE_CLIP)
     } finally {
       await act(async () => setMotion(motion))
@@ -473,6 +576,7 @@ describe('MusePortrait reduced motion', () => {
       env.setReducedMotion(false)
     })
     expect(findTag(container, 'video')?.src).toBe(WORKING_CLIP)
+    env.intersect(true)
     expect(env.counters.playCalls).toBeGreaterThan(0)
 
     const pausesBefore = env.counters.pauseCalls

@@ -1,5 +1,5 @@
 import { getEventBot } from './sessionEvents'
-import { rememberMotion } from '@/store/museMotion'
+import { evictMotion, rememberMotion } from '@/store/museMotion'
 import { adapterRegistry } from "@adapters/registry"
 import type { AdapterEvent, IncomingMessage, PlatformId } from "@adapters/types"
 import { useBotStore } from "@/store/botStore"
@@ -326,6 +326,7 @@ export function startAdapterBridge(): () => void {
   if (museBridge?.onEvent) {
     unsubscribers.push(
       museBridge.onEvent((event) => {
+        if (event.type === 'login' && !event.signedIn) evictMotion({ accountId: event.accountId })
         if (event.type !== "identity") return
         const store = useBotStore.getState()
         const { displayName, avatarDataUrl } = event.identity

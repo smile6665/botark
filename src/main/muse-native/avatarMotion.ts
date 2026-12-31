@@ -6,6 +6,8 @@ function obj(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' ? value as Record<string, unknown> : undefined
 }
 
+export const GADGET_AVATAR_VARIANT = /^[a-z0-9_-]{1,64}$/i
+
 // Only reuse query parameters from a Gadget avatar reference. No external fetch.
 export function clipParams(raw: unknown, appearance: string) {
   if (typeof raw !== 'string') return
@@ -13,7 +15,7 @@ export function clipParams(raw: unknown, appearance: string) {
     const url = new URL(raw, 'https://muse.ai')
     if (url.origin !== 'https://muse.ai' || url.pathname !== '/api/gadget/identity/avatar') return
     const variant = url.searchParams.get('variant')
-    if (!variant || !/^[a-z0-9_-]{1,64}$/i.test(variant) || url.searchParams.get('media') !== 'video') return
+    if (!variant || !GADGET_AVATAR_VARIANT.test(variant) || url.searchParams.get('media') !== 'video') return
     return { variant, appearance }
   } catch { return }
 }

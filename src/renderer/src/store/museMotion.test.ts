@@ -63,6 +63,34 @@ describe('Muse motion clip cache eviction', () => {
     vi.unstubAllGlobals()
   })
 
+  it('retains clips on incomplete sync only for the same account and still', () => {
+    const read = () => useMuseMotion.getState().entries.get('bot')?.clips
+    rememberMotion('bot', 'a', clip('OLD'))
+    rememberMotion('bot', 'a', { avatarDataUrl: POSTER })
+    expect(read()).toEqual(clip('OLD').motion)
+    rememberMotion('bot', 'a', { avatarDataUrl: POSTER + '2' })
+    expect(read()).toBeUndefined()
+    rememberMotion('bot', 'a', clip('OLD'))
+    rememberMotion('bot', 'b', { avatarDataUrl: POSTER })
+    expect(read()).toBeUndefined()
+  })
+
+  it.each(['muse', 'still', 'photo'] as const)('keeps only user photos when switching accounts from %s', (mode) => {
+    const bot = seedMuse('multi', ['a', 'b'])
+    const store = useBotStore.getState()
+    const syncIdentity = vi.fn(async () => ({}))
+    vi.stubGlobal('window', { electron: { muse: { syncIdentity } } })
+    store.setBotAvatar(bot.id, POSTER, mode)
+    rememberMotion(bot.id, 'a', clip('OLD'))
+    store.setActiveAccount(bot.id, 'b')
+    const next = useBotStore.getState().bots[0]!
+    expect(next.avatar).toBe(mode === 'photo' ? POSTER : undefined)
+    expect(next.avatarMode).toBe(mode === 'muse' ? undefined : mode)
+    if (mode === 'photo') expect(syncIdentity).not.toHaveBeenCalled()
+    else expect(syncIdentity).toHaveBeenCalledWith('b')
+    expect(useMuseMotion.getState().entries.has(bot.id)).toBe(false)
+  })
+
   it('bounds the LRU to 6 entries and evicts by botId, accountId, or both', () => {
     for (let i = 1; i <= 7; i++) rememberMotion(`bot_${i}`, `acc_${i}`, clip(`C${i}`))
     expect([...useMuseMotion.getState().entries.keys()]).toEqual([

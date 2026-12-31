@@ -2883,10 +2883,12 @@ export const useBotStore = create<BotHubState>()(
     },
 
     setActiveAccount: (botId, accountId) => {
+      const bot = get().bots.find(b => b.id === botId && b.accountIds.includes(accountId))
+      if (!bot) return
+      const changed = bot.activeAccountId !== accountId
+      const switchedMuse = changed && bot.platformId === 'meta-muse'
+      const resetPortrait = switchedMuse && (bot.avatarMode === 'muse' || bot.avatarMode === 'still')
       set((state) => {
-        const bot = state.bots.find((b) => b.id === botId && b.accountIds.includes(accountId))
-        if (!bot) return state
-        const changed = bot.activeAccountId !== accountId
         if (changed) {
           markSessionSelection(botId)
           transcriptTransitions.delete(botId)
@@ -2899,17 +2901,26 @@ export const useBotStore = create<BotHubState>()(
           ...turn,
           ...(resetSession ? { messages: { ...state.messages, [botId]: [] } } : {}),
           ...(changed ? { bots: state.bots.map((b) => b.id === botId
-            ? { ...b, activeAccountId: accountId, ...(resetSession ? { activeSessionId: undefined } : {}) }
+            ? {
+                ...b, activeAccountId: accountId,
+                ...(resetSession ? { activeSessionId: undefined } : {}),
+                ...(resetPortrait ? { avatar: undefined, avatarMode: b.avatarMode === 'still' ? b.avatarMode : undefined } : {})
+              }
             : b) } : {}),
           accounts: account?.unread ? { ...accounts, [accountId]: { ...account, unread: 0 } } : accounts
         }
       })
+      if (switchedMuse) evictMotion({ botId, accountId: bot.activeAccountId })
       const acc = get().accounts[accountId]
       if (acc && (acc.status === 'offline' || acc.status === 'error')) {
         void get().connectAccount(accountId)
       } else if (acc) {
-        const bot = get().bots.find((b) => b.id === botId && b.activeAccountId === accountId)
-        if (bot) void get().refreshBotHistory(bot.id, { reason: 'select' })
+        if (resetPortrait || (switchedMuse && !bot.avatar && !bot.avatarMode)) {
+          void electronBridge()?.muse?.syncIdentity?.(accountId).catch(() => undefined)
+        }
+        if (get().bots.some(b => b.id === botId && b.activeAccountId === accountId)) {
+          void get().refreshBotHistory(botId, { reason: 'select' })
+        }
       }
     },
 

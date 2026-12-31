@@ -280,7 +280,9 @@ vi.mock('@/components/muse/SchedulesSection', () => ({ SchedulesSection: () => n
 vi.mock('@/components/muse/ProxySection', () => ({ ProxySection: () => null }))
 vi.mock('./AccountList', () => ({ AccountList: () => null }))
 vi.mock('./MemoryEditor', () => ({ MemoryEditor: () => null }))
-vi.mock('@/components/ui/Avatar', () => ({ BotAvatar: () => null }))
+vi.mock('@/components/ui/Avatar', () => ({
+  BotAvatar: ({ isWorking }: { isWorking: boolean }) => createElement('span', { 'data-working': String(isWorking) })
+}))
 vi.mock('@/components/ui/BotAvatarEditorDialog', () => ({ BotAvatarEditorDialog: () => null }))
 vi.mock('@/components/grok/GrokInfoSections', () => ({
   GrokAccountAuthSection: () => null,
@@ -413,6 +415,15 @@ describe('InfoPanel advanced sidebar entries', () => {
       settingsOpen: false,
       settingsTab: 'overview'
     })
+  })
+
+  it('shows a working avatar for account activity without typing', async () => {
+    selectBot(makeBot('b1', 'meta-muse', 'a1'), makeAccount('a1', 'meta-muse'))
+    useBotStore.setState({ typing: {}, activity: { a1: { busy: true, code: 'working', text: null, emoji: null } } })
+    await renderPanel()
+    expect(allNodes(container).some(n => n.attributes['data-working'] === 'true')).toBe(true)
+    await act(async () => { useBotStore.setState({ activity: {} }) })
+    expect(allNodes(container).some(n => n.attributes['data-working'] === 'false')).toBe(true)
   })
 
   it('hides all five advanced entries by default and shows a one-time discovery hint', async () => {

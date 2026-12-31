@@ -1,6 +1,6 @@
 import type { MuseIdentityView } from '@shared/ipc'
 import { inferMediaMime } from '../mediaMime'
-import { fetchAvatarMotion } from './avatarMotion'
+import { fetchAvatarMotion, GADGET_AVATAR_VARIANT } from './avatarMotion'
 import type { FetchFn } from './controlPlane'
 import { fetchFsRawPreview } from './fs'
 import type { MuseNativeGateway } from './gateway'
@@ -131,7 +131,7 @@ function gadgetAvatarRequest(raw: string, appearance: 'light' | 'dark'): Record<
     const url = new URL(raw, 'https://muse.ai')
     if (url.origin !== 'https://muse.ai' || url.pathname !== '/api/gadget/identity/avatar') return undefined
     const variant = url.searchParams.get('variant')
-    if (variant && !/^[a-z0-9_-]{1,32}$/i.test(variant)) return undefined
+    if (variant && !GADGET_AVATAR_VARIANT.test(variant)) return undefined
     const size = url.searchParams.get('size')
     if (size && !/^\d{1,4}$/.test(size)) return undefined
     const format = url.searchParams.get('format')

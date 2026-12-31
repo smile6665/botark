@@ -120,6 +120,30 @@ describe('Muse virtual avatar & identity extraction', () => {
     }])
   })
 
+  it.each([40, 64, 65])('uses the same Gadget variant limit for stills and clips (%i chars)', async (length) => {
+    const variant = 'a'.repeat(length)
+    const path = '/api/gadget/identity/avatar?variant=' + variant
+    const requestBinary = vi.fn(async (method: string) => {
+      if (method === 'gadget.identity.video') return { body: Buffer.from('0000ftypisom0000') }
+      if (method === 'gadget.identity.avatar') return { body: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), contentType: 'image/png' }
+      throw new Error('No fallback image')
+    })
+    const gateway = {
+      request: async (method: string) => method === 'gadget.identity' ? { avatar: {
+        image: { light: path + '&media=image' }, video_variants: { idle: { light: path + '&media=video' } }
+      } } : {},
+      requestBinary
+    }
+    const result = await fetchMuseIdentitySnapshot(gateway as never, vi.fn() as never)
+    if (length > 64) {
+      expect(result.avatarIssue).toBe('url')
+      expect(result.motion).toBeUndefined()
+    } else {
+      expect(result.avatarDataUrl).toMatch(/^data:image\/png;base64,/)
+      expect(result.motion?.idle).toMatch(/^data:video\/mp4;base64,/)
+    }
+  })
+
   it('does not request a non-canonical URL as a Muse Gadget avatar', async () => {
     const binary = vi.fn()
     const gateway = {

@@ -26,13 +26,11 @@ export function portraitScript(portrait: string | null): string {
         if (state.image && options && typeof options.icon === 'string' && options.icon) {
           const tag = typeof options.tag === 'string' ? options.tag : ''
           const approval = tag.startsWith('hatch_pending_approval')
-          const samePortrait = options.icon === state.source
+          const samePortrait = options.icon === state.source && (!tag || tag.startsWith('hatch_'))
           const avatar = /^hatch_/.test(tag) && /(?:^|[/?&=_-])avatar(?:[/?&=_.-]|$)/i.test(options.icon)
           if (approval || samePortrait || avatar) {
-            if (approval) state.source = options.icon
-            args[1] = Object.create(options, {
-              icon: { value: state.image, enumerable: true, writable: true, configurable: true }
-            })
+            if (approval) state.source = avatar || options.icon.startsWith('blob:https://muse.ai/') ? options.icon : ''
+            args[1] = { __proto__: options, ...options, icon: state.image }
           }
         }
         return Reflect.construct(target, args, newTarget)
@@ -72,10 +70,16 @@ export function registerMuseNotificationPortraits(app: App): void {
   })
 }
 
+export function isMuseNotificationPortrait(data: string): boolean {
+  if (data.length >= 750_000 || !/^data:image\/(png|jpeg|webp|gif);base64,/i.test(data)) return false
+  const payload = data.slice(data.indexOf(',') + 1)
+  return payload.length > 0 && Buffer.from(payload, 'base64').toString('base64') === payload
+}
+
 export function updateMuseNotificationPortrait(accountId: string, data?: string): void {
   if (!installed) return
   const partition = session.fromPartition(partitionForAccount(accountId))
-  const image = data && /^data:image\/(png|jpeg|webp|gif);base64,/i.test(data) && data.length < 750_000 ? data : null
+  const image = data && isMuseNotificationPortrait(data) ? data : null
   if (image) portraits.set(partition, image)
   else if (!portraits.delete(partition)) return
   for (const page of pages) applyPortrait(page, partition, image)
