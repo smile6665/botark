@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import type { DispatchAgentTarget, DispatchCategoryPolicies, DispatchGrokAgentOption } from '@shared/dispatchMcp'
+import { canonicalDispatchTargetId, type DispatchAgentTarget, type DispatchCategoryPolicies, type DispatchGrokAgentOption } from '@shared/dispatchMcp'
 import {
   generateDispatchToken,
   hashDispatchToken,
@@ -144,7 +144,7 @@ describe('dispatch MCP HTTP server', () => {
       getTokenHash: () => hashDispatchToken(token),
       getAllowlist: () => allowlist,
       listAgents: async (targets) => {
-        const keys = new Set(targets.map((t) => `${t.accountId}:${t.agentId}`))
+        const keys = new Set(targets.map(canonicalDispatchTargetId))
         return ALL_AGENTS.filter((agent) => keys.has(agent.id))
       },
       runTask
@@ -153,7 +153,15 @@ describe('dispatch MCP HTTP server', () => {
     const client = await connectClient(server.mcpUrl, token)
     const listed = parseToolJson(await client.callTool({ name: 'list_agents', arguments: {} }))
     expect(listed).toEqual({
-      agents: [{ id: 'acc-1:agent-research', name: 'Research Bot', description: 'Finds and summarizes sources' }]
+      agents: [
+        {
+          id: 'acc-1:agent-research',
+          name: 'Research Bot',
+          description: 'Finds and summarizes sources',
+          kind: 'bot',
+          platform: 'grok'
+        }
+      ]
     })
 
     const blocked = await client.callTool({
@@ -490,7 +498,15 @@ describe('dispatch MCP HTTP server', () => {
       } else if (i % 3 === 1) {
         const content = res.json.result['content'] as Array<{ text: string }>
         expect(JSON.parse(content[0]!.text)).toEqual({
-          agents: [{ id: 'acc-1:agent-research', name: 'Research Bot', description: 'Finds and summarizes sources' }]
+          agents: [
+            {
+              id: 'acc-1:agent-research',
+              name: 'Research Bot',
+              description: 'Finds and summarizes sources',
+              kind: 'bot',
+              platform: 'grok'
+            }
+          ]
         })
       } else {
         const content = res.json.result['content'] as Array<{ text: string }>
@@ -528,7 +544,7 @@ describe('dispatch MCP HTTP server', () => {
           }
         }),
         getPolicy: (category) => policies[category],
-        listAgents: async (targets) => ALL_AGENTS.filter((a) => targets.some((t) => t.accountId === a.accountId && t.agentId === a.agentId)),
+        listAgents: async (targets) => ALL_AGENTS.filter((a) => targets.some((t) => canonicalDispatchTargetId(t) === a.id)),
         runTask,
         requestApproval,
         onAudit: (entry) => audit.push(entry as unknown as Record<string, unknown>)
@@ -613,7 +629,7 @@ describe('dispatch MCP HTTP server', () => {
           }
         },
         getPolicy: () => 'allow',
-        listAgents: async (targets) => ALL_AGENTS.filter((a) => targets.some((t) => `${t.accountId}:${t.agentId}` === a.id)),
+        listAgents: async (targets) => ALL_AGENTS.filter((a) => targets.some((t) => canonicalDispatchTargetId(t) === a.id)),
         runTask: () => gate,
         defaultWaitMs: 20,
         onAudit: (entry) => audit.push(entry as unknown as Record<string, unknown>)
@@ -622,10 +638,20 @@ describe('dispatch MCP HTTP server', () => {
       const clientA = await connectClient(server.mcpUrl, tokenA)
       const clientB = await connectClient(server.mcpUrl, tokenB)
       expect(parseToolJson(await clientA.callTool({ name: 'list_agents', arguments: {} }))).toEqual({
-        agents: [{ id: 'acc-1:agent-research', name: 'Research Bot', description: 'Finds and summarizes sources' }]
+        agents: [
+          {
+            id: 'acc-1:agent-research',
+            name: 'Research Bot',
+            description: 'Finds and summarizes sources',
+            kind: 'bot',
+            platform: 'grok'
+          }
+        ]
       })
       expect(parseToolJson(await clientB.callTool({ name: 'list_agents', arguments: {} }))).toEqual({
-        agents: [{ id: 'acc-2:agent-writer', name: 'Writer Bot', description: 'Drafts documents' }]
+        agents: [
+          { id: 'acc-2:agent-writer', name: 'Writer Bot', description: 'Drafts documents', kind: 'bot', platform: 'grok' }
+        ]
       })
 
       const crossSend = await clientB.callTool({
@@ -795,7 +821,7 @@ describe('dispatch MCP HTTP server', () => {
         }),
         getCallerScope: () => liveScope,
         getPolicy: (category) => (category === 'send' ? 'ask' : 'allow'),
-        listAgents: async (targets) => ALL_AGENTS.filter((a) => targets.some((t) => `${t.accountId}:${t.agentId}` === a.id)),
+        listAgents: async (targets) => ALL_AGENTS.filter((a) => targets.some((t) => canonicalDispatchTargetId(t) === a.id)),
         runTask,
         requestApproval: () => new Promise((resolve) => { resolveApproval = resolve }),
         onAudit: (entry) => audit.push(entry as unknown as Record<string, unknown>)

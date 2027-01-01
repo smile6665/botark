@@ -30,8 +30,10 @@ describe('Doubao account storage', () => {
     expect(config).not.toHaveProperty('apiKey')
     expect(encrypt).toHaveBeenCalled()
     expect(readFileSync(join(dir, 'bothub-vault.json'), 'utf8')).not.toContain('private-api-key')
-    registerVaultIpc()
-    await expect(handlers.get(VAULT_CHANNELS.getSecret)!(null, 'internal.doubao.account')).rejects.toThrow('Private')
+    const mainFrame = { id: 'main' }
+    const webContents = { mainFrame, isDestroyed: () => false }
+    registerVaultIpc(() => ({ isDestroyed: () => false, webContents }) as never)
+    await expect(handlers.get(VAULT_CHANNELS.getSecret)!({ sender: webContents, senderFrame: mainFrame }, 'internal.doubao.account')).rejects.toThrow('Private')
     expect(store.listAccounts()).toEqual(['account'])
     await store.clearAuth('*')
     expect(store.listAccounts()).toEqual([])

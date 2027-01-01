@@ -34,7 +34,7 @@ Native **Jetpack Compose + Material 3 (Kotlin · Android 8.0+ / API 26+)** compa
    - **Live updates**: advertises `orca-platform-v1, room-create-v1, decisions-v1, secret-input-v1, extended-platforms-v1, room-memory-v1, snapshot-patch-v1, live-runs-v1` (HTTP `caps` + WS `hello`), applies `snapshot_patch` deltas with epoch/revision continuity checks (falling back to a full snapshot on mismatch), and reconnects immediately when the app returns to the foreground.
    - **Live Runs overview**: when the paired desktop reports active bot or room runs (`activeRuns`), a **Live Runs** card appears at the top of the Chats and Rooms tabs with bot/room name, platform badge, localized phase pill, ticking elapsed clock, **Stuck** badge, sanitized status summary, **Stop** (with confirmation dialog and double-tap guard via `POST /api/mobile/v1/live-runs/:runId/stop`), and tap-to-jump into the bot chat or room.
    - **Decision Inbox & Approvals**: unified quick-reply decisions with source badges (`Dispatch MCP`, `Password Vault`, `Mini App`, `Peer Sync`), caller labels, masked DS Bot secret input, and Mini App install/update cards (description, digest, permissions, expandable code preview).
-   - **Collaboration Rooms (协作群)**: continue desktop rooms with live turn/task progress, `@mention` briefs, message references, read-only room memory & prompt budget in the inspector, and stop controls — or tap **+** in the Rooms tab to create a new room on the paired desktop (2–6 connected desktop bots, optional initial goal, auto/manual reply mode, 1–24 turn limit). Branched rooms show a "Branched from …" banner with tap-to-jump to the parent room and a "Send conclusion to parent" action on assistant replies. Orca and Today bots are 1-1 only (Qwen, Doubao, Gemini, and Gemini Web can join rooms) and phone-local standalone bots are excluded. Room creation is gated by the desktop's `room-create-v1` capability, so the entry is hidden when paired with an older desktop.
+   - **Collaboration Rooms (协作群)**: continue desktop rooms with live turn/task progress, `@mention` briefs, message references, read-only room memory & prompt budget in the inspector, and stop controls — or tap **+** in the Rooms tab to create a new room on the paired desktop (2–6 connected desktop bots, optional initial goal, auto/manual reply mode, 1–24 turn limit). Branched rooms show a "Branched from …" banner with tap-to-jump to the parent room and a "Send conclusion to parent" action on assistant replies. Today bots are 1-1 only (Orca, Qwen, Doubao, Gemini, and Gemini Web can join rooms) and phone-local standalone bots are excluded. Room creation is gated by the desktop's `room-create-v1` capability, so the entry is hidden when paired with an older desktop.
    - **Transcript export & Copy as Markdown**: overflow menu in bot chats and rooms exports Markdown or JSON (`GET /api/mobile/v1/{bots|rooms}/:id/export?format=md|json`), writes it to `cacheDir/exports/` and shares via `FileProvider` + `Intent.ACTION_SEND`, or copies Markdown to the clipboard with a localized snackbar (noting when the desktop truncated the transcript).
    - **Prompt templates in the composer**: caches the desktop template library (`GET /api/mobile/v1/prompt-templates`) on connect; typing `/` in a chat or room composer opens an IME-composition-safe filtered popup (trigger/title/description/body, regex-metacharacter and CJK safe). Templates with `{{variables}}` open a fill dialog before inserting into the draft (never auto-sent), with `{{cursor}}` caret placement and `{{clipboard}}` / `{{date}}` / `{{bot}}` context expansion.
    - **Local notifications**: posts notifications for new pending decisions, approvals, and incoming bot/room messages while the app is backgrounded or another screen is open (deduped by id, with tap-to-open navigation; asks for `POST_NOTIFICATIONS` on Android 13+).
@@ -44,12 +44,11 @@ Native **Jetpack Compose + Material 3 (Kotlin · Android 8.0+ / API 26+)** compa
    - Import **AES-256-GCM** encrypted `.botark-sync` files transferred over USB, Quick Share, or messaging apps without needing the same Wi-Fi.
    - Opt-in encrypted Hermes credentials are decrypted into **Android Keystore**, enabling direct native SSE chat with remote Hermes API servers even when your Mac/PC is asleep — plus manual standalone Hermes server onboarding without a computer.
 
-## 🛠️ Install or Build from Source
+## 🛠️ Build from Source & Install
 
-### Option 1: Direct APK Install (Fastest)
-Download `BotArk-<version>-android.apk` directly from [**GitHub Releases**](https://github.com/qybaihe/botark/releases/latest) and install on any Android 8.0+ phone. Release APKs are non-debuggable `release` builds signed with the persistent BotArk upload key, so later releases upgrade in place without wiping paired-device tokens. (Very old debug-signed test builds from before the release-signing switch need a one-time uninstall.)
+Signed APK downloads on GitHub Releases are temporarily unavailable (no APK has shipped since v0.14.1 because the `ANDROID_KEYSTORE_*` release signing secrets are not configured) — signed `BotArk-<version>-android.apk` releases will return once release signing secrets are configured. Until then, build and install from source on any Android 8.0+ phone.
 
-### Option 2: Build from Source with Gradle / Android Studio
+### Build with Gradle / Android Studio
 
 Debug build (development only — **never publish a debug APK**):
 
@@ -63,6 +62,8 @@ The compiled debug APK is output at `app/build/outputs/apk/debug/app-debug.apk`.
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+For a signed `release` build, configure a local upload keystore as described under **Release Builds & Persistent Upload Key** below. Once release signing secrets are configured on GitHub, published `BotArk-<version>-android.apk` assets on [**GitHub Releases**](https://github.com/qybaihe/botark/releases/latest) will be non-debuggable `release` builds signed with the persistent BotArk upload key, so later releases upgrade in place without wiping paired-device tokens (very old debug-signed test builds from before the release-signing switch need a one-time uninstall).
 
 ### Release Builds & Persistent Upload Key
 

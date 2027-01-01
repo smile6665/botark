@@ -1,11 +1,13 @@
 import { adapterRegistry } from '@adapters/registry'
 import type { ConnectionStatus, PlatformId } from '@adapters/types'
 import {
+  DISPATCH_MUSE_ACCOUNTS_MAX_LIST,
   DISPATCH_ROOM_SCAN_LIMIT,
   DISPATCH_ROOMS_MAX_LIST,
   type DispatchActiveRunEventInput,
   type DispatchActiveRunKind,
   type DispatchActiveRunPhase,
+  type DispatchMuseAccountSnapshot,
   type DispatchRendererRuntimeRequest,
   type DispatchRendererRuntimeResponse,
   type DispatchRoomMessageRole,
@@ -20,6 +22,8 @@ import {
   isRoomRunning,
   setRoomRunObserver,
   stopRoom,
+  stopRoomIfOwned,
+  submitDelegatedRoomTask,
   useRooms,
   type RoomRunLifecycleEvent
 } from '@/rooms/roomStore'
@@ -81,6 +85,28 @@ export function projectRoomSnapshots(
       ...(lastActivityAt !== undefined ? { lastActivityAt } : {})
     })
     if (out.length >= DISPATCH_ROOMS_MAX_LIST) break
+  }
+  return out
+}
+
+/**
+ * Project configured Meta Muse accounts into the whitelisted `{ accountId, label }` snapshot used
+ * by the Dispatch target catalog (#376). Never copies login fingerprints (`importKey`), cookies,
+ * session ids, status detail, or any chat content.
+ */
+export function projectMuseAccountSnapshots(
+  accounts: Record<string, BotAccount | undefined>
+): DispatchMuseAccountSnapshot[] {
+  const seen = new Set<string>()
+  const out: DispatchMuseAccountSnapshot[] = []
+  for (const account of Object.values(accounts)) {
+    if (!account || account.platformId !== 'meta-muse') continue
+    const accountId = typeof account.id === 'string' ? account.id.trim() : ''
+    if (!accountId || seen.has(accountId)) continue
+    seen.add(accountId)
+    const label = (account.label || account.displayName || account.handle || accountId).trim() || accountId
+    out.push({ accountId, label })
+    if (out.length >= DISPATCH_MUSE_ACCOUNTS_MAX_LIST) break
   }
   return out
 }
@@ -437,6 +463,9 @@ export async function handleDispatchRuntimeRequest(
     )
     return { op: 'list_rooms', ok: true, rooms }
   }
+  if (request.op === 'list_muse_accounts') {
+    return { op: 'list_muse_accounts', ok: true, accounts: projectMuseAccountSnapshots(useBotStore.getState().accounts) }
+  }
   if (request.op === 'get_room_messages') {
     const page = projectRoomMessagesPage(useRooms.getState().rooms, request.roomId, {
       ...(request.before ? { before: request.before } : {}),
@@ -447,7 +476,12 @@ export async function handleDispatchRuntimeRequest(
   if (request.op === 'stop_run') {
     if (request.kind === 'room') {
       const roomId = request.roomId?.trim()
-      if (!roomId || !isRoomRunning(roomId)) return { op: 'stop_run', ok: true, stopped: false }
+      if (!roomId) return { op: 'stop_run', ok: true, stopped: false }
+      // Delegated room tasks abort only their own tagged run so a later user turn is never stopped.
+      if (request.runId.startsWith('dispatch-room:')) {
+        return { op: 'stop_run', ok: true, stopped: stopRoomIfOwned(roomId, request.runId) }
+      }
+      if (!isRoomRunning(roomId)) return { op: 'stop_run', ok: true, stopped: false }
       stopRoom(roomId)
       return { op: 'stop_run', ok: true, stopped: true }
     }
@@ -459,6 +493,34 @@ export async function handleDispatchRuntimeRequest(
     if (!bot || !isBotRunActive(bot.id)) return { op: 'stop_run', ok: true, stopped: false }
     await state.cancelGeneration(bot.id)
     return { op: 'stop_run', ok: true, stopped: true }
+  }
+  if (request.op === 'run_room_task') {
+    const outcome = await submitDelegatedRoomTask(request.roomId, request.task, { runTag: request.runTag })
+    if (!outcome.ok) {
+      return { op: 'run_room_task', ok: false, error: outcome.error, message: outcome.message }
+    }
+    return {
+      op: 'run_room_task',
+      ok: true,
+      result: {
+        roomId: outcome.roomId,
+        roomName: outcome.roomName,
+        messages: outcome.replies.map((message) => ({
+          id: message.id,
+          author: message.author,
+          ...(message.authorBotId ? { authorBotId: message.authorBotId } : {}),
+          role: messageRole(message),
+          ...(typeof message.createdAt === 'number' && Number.isFinite(message.createdAt) && message.createdAt > 0
+            ? { createdAt: message.createdAt }
+            : {}),
+          text: message.text ?? '',
+          ...(message.notice === true ? { notice: true } : {}),
+          ...(message.localOnly === true ? { localOnly: true } : {}),
+          ...(message.media && message.media.length > 0 ? { hasMedia: true } : {})
+        })),
+        ...(outcome.paused ? { paused: true } : {})
+      }
+    }
   }
   return { op: 'list_rooms', ok: false, error: 'invalid_request', message: 'Unsupported dispatch runtime request' }
 }

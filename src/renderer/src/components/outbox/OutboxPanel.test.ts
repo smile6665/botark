@@ -223,10 +223,6 @@ function findAllByLabel(root: TestNode, label: string): TestNode[] {
   return allNodes(root).filter((n) => n.attributes?.['aria-label'] === label)
 }
 
-function findButtonByText(root: TestNode, text: string): TestNode | undefined {
-  return allNodes(root).find((n) => n.nodeName === 'BUTTON' && n.textContent.trim() === text)
-}
-
 async function fire(node: TestNode, type: string, init: Record<string, unknown> = {}) {
   await act(async () => {
     const EventCtor = globalThis.Event as unknown as new (type: string, init?: Record<string, unknown>) => unknown
@@ -283,14 +279,14 @@ describe('OutboxPanel UI', () => {
     expect(html).toContain('aria-label="Move down"')
     expect(html).toContain('aria-label="Edit follow-up"')
     expect(html).toContain('aria-label="Delete follow-up"')
-    expect(html).toContain('Pause queue')
+    expect(html).toContain('aria-label="Pause queue"')
     expect(html).toContain('aria-expanded="true"')
 
     await useOutboxStore.getState().pause(key, 'stopped')
     const pausedQueue = useOutboxStore.getState().queues[key]!
     const pausedHtml = renderToStaticMarkup(createElement(OutboxQueueCard, { queue: pausedQueue, tr }))
     expect(pausedHtml).toContain('Paused: stopped by user')
-    expect(pausedHtml).toContain('Resume queue')
+    expect(pausedHtml).toContain('aria-label="Resume queue"')
   })
 
   it('supports pause/resume, reorder, edit (Enter/Escape), Send now, and delete end to end', async () => {
@@ -299,11 +295,11 @@ describe('OutboxPanel UI', () => {
     })
     expect(container.textContent).toContain('First follow-up')
 
-    await fire(findButtonByText(container, 'Pause queue')!, 'click')
+    await fire(findByLabel(container, 'Pause queue')!, 'click')
     expect(useOutboxStore.getState().queues[key]?.paused?.reason).toBe('manual')
     expect(container.textContent).toContain('Paused manually')
 
-    await fire(findButtonByText(container, 'Resume queue')!, 'click')
+    await fire(findByLabel(container, 'Resume queue')!, 'click')
     expect(useOutboxStore.getState().queues[key]?.paused).toBeUndefined()
 
     // Reorder second item up.

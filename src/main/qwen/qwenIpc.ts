@@ -3,6 +3,7 @@ import { QWEN_CHANNELS } from '@shared/ipc'
 import type { QwenBridge, QwenChatRequest } from '@shared/qwen'
 import { cancelAccountRuns, stopRun, streamChat, verifyAndListModels } from './qwenClient'
 import * as store from './qwenStore'
+import { handleDispatchAccountPurged } from '../mcp/dispatchIpc'
 
 export function registerQwenIpc(getWindow: () => BrowserWindow | null) {
   const methods = {
@@ -13,9 +14,11 @@ export function registerQwenIpc(getWindow: () => BrowserWindow | null) {
     configure: (id: string, draft: Parameters<QwenBridge['configure']>[1]) => store.configure(id, draft, (config) => verifyAndListModels(id, config)),
     verifyAndListModels,
     listAccounts: store.listAccounts,
-    clearAuth: (id: string) => {
+    clearAuth: async (id: string) => {
       cancelAccountRuns(id)
-      return store.clearAuth(id)
+      const result = await store.clearAuth(id)
+      await handleDispatchAccountPurged(id)
+      return result
     },
     createSession: (id: string) => store.createSession(id),
     listSessions: store.listSessions,

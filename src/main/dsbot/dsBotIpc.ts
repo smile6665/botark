@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain } from 'electron'
+import { assertPrimaryWindowSender } from '../ipcSenderGuard'
 import {
   DS_BOT_CHANNELS,
   type DsBotAuthStatus,
@@ -57,16 +58,6 @@ function broadcast(payload: DsBotMainEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed() || win.webContents.isDestroyed()) continue
     win.webContents.send(DS_BOT_CHANNELS.event, payload)
-  }
-}
-
-function assertMainFrame(event: { sender: unknown; senderFrame?: unknown }): void {
-  const win =
-    event.sender && typeof event.sender === 'object'
-      ? BrowserWindow.fromWebContents(event.sender as Parameters<typeof BrowserWindow.fromWebContents>[0])
-      : null
-  if (!win || win.isDestroyed() || !event.senderFrame || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
-    throw new Error('Desktop window required')
   }
 }
 
@@ -299,16 +290,18 @@ async function runDsBotRpc(req: DsBotRpcRequest): Promise<DsBotRpcResponse> {
 
 let registered = false
 
-export function registerDsBotIpc(): void {
+export function registerDsBotIpc(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
   setDsBotEventBroadcaster(broadcast)
 
-  ipcMain.handle(DS_BOT_CHANNELS.detectLocal, async (): Promise<DsBotLocalDetection> => {
+  ipcMain.handle(DS_BOT_CHANNELS.detectLocal, async (event): Promise<DsBotLocalDetection> => {
+    assertPrimaryWindowSender(event, getWindow)
     return detectLocalDsBot()
   })
 
-  ipcMain.handle(DS_BOT_CHANNELS.configure, async (_event, req: DsBotConfigureRequest): Promise<DsBotAuthStatus> => {
+  ipcMain.handle(DS_BOT_CHANNELS.configure, async (event, req: DsBotConfigureRequest): Promise<DsBotAuthStatus> => {
+    assertPrimaryWindowSender(event, getWindow)
     const accountId = (req?.accountId ?? '').trim()
     if (!accountId) throw new Error('accountId required')
     const revision = getDsBotAccountRevision(accountId)
@@ -412,16 +405,19 @@ export function registerDsBotIpc(): void {
     }
   })
 
-  ipcMain.handle(DS_BOT_CHANNELS.authStatus, async (_event, accountId: string): Promise<DsBotAuthStatus> => {
+  ipcMain.handle(DS_BOT_CHANNELS.authStatus, async (event, accountId: string): Promise<DsBotAuthStatus> => {
+    assertPrimaryWindowSender(event, getWindow)
     return statusFor(accountId, true)
   })
 
-  ipcMain.handle(DS_BOT_CHANNELS.listAccounts, async (): Promise<DsBotAuthStatus[]> => {
+  ipcMain.handle(DS_BOT_CHANNELS.listAccounts, async (event): Promise<DsBotAuthStatus[]> => {
+    assertPrimaryWindowSender(event, getWindow)
     const records = listDsBotAccountRecords()
     return Promise.all(records.map((rec) => statusFor(rec.accountId, false)))
   })
 
-  ipcMain.handle(DS_BOT_CHANNELS.clearAuth, async (_event, accountId: string): Promise<DsBotAuthStatus> => {
+  ipcMain.handle(DS_BOT_CHANNELS.clearAuth, async (event, accountId: string): Promise<DsBotAuthStatus> => {
+    assertPrimaryWindowSender(event, getWindow)
     cancelAllDsBotRuns(accountId)
     await clearDsBotAccount(accountId)
     if (accountId !== '*') {
@@ -432,14 +428,14 @@ export function registerDsBotIpc(): void {
   })
 
   ipcMain.handle(DS_BOT_CHANNELS.rpc, async (event, req: DsBotRpcRequest): Promise<DsBotRpcResponse> => {
-    assertMainFrame(event)
+    assertPrimaryWindowSender(event, getWindow)
     return runDsBotRpc(req)
   })
 
   ipcMain.handle(
     DS_BOT_CHANNELS.secretWrite,
     async (event, req: DsBotSecretWriteRequest): Promise<DsBotSecretWriteResponse> => {
-      assertMainFrame(event)
+      assertPrimaryWindowSender(event, getWindow)
       return writeDsBotSecret(req)
     }
   )

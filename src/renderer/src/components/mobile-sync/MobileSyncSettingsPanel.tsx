@@ -11,8 +11,10 @@ import {
 } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
 import { SwitchPill } from '@/components/ui/Controls'
+import { IconButton } from '@/components/ui/IconButton'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
+import { t } from '@/lib/i18n'
 
 function formatTime(ms: number): string {
   try {
@@ -35,6 +37,7 @@ export function MobileSyncSettingsPanel() {
   } | null>(null)
   const [error, setError] = useState<string>()
   const [bindModeNotice, setBindModeNotice] = useState<string>()
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null)
 
   const loadState = useCallback(async () => {
     const sync = getBridge()?.mobileSync
@@ -397,17 +400,16 @@ export function MobileSyncSettingsPanel() {
           <div className="flex flex-wrap items-center gap-2">
             {state?.running && (
               <>
-                <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleRotate()}>
-                  <RefreshCw className="size-3.5" />{desktopCopy("轮换二维码", "Refresh QR code")}</Button>
+                <IconButton label={t('Refresh QR code')} disabled={busy} onClick={() => void handleRotate()}>
+                  <RefreshCw />
+                </IconButton>
                 {state.pairUri && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
+                  <IconButton
+                    label={copiedKey === 'uri' ? t('Copied') : t('Copy pairing link')}
                     onClick={() => copyText(state.pairUri!, 'uri')}
                   >
-                    {copiedKey === 'uri' ? <Check className="size-3.5 text-status-online" /> : <Copy className="size-3.5" />}
-                    {copiedKey === 'uri' ? desktopCopy("已复制链接", "Link copied") : desktopCopy("复制配对链接", "Copy pairing link")}
-                  </Button>
+                    {copiedKey === 'uri' ? <Check className="text-status-online" /> : <Copy />}
+                  </IconButton>
                 )}
               </>
             )}
@@ -428,14 +430,12 @@ export function MobileSyncSettingsPanel() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-semibold text-status-online-ink">{desktopCopy("同步包已生成 · 指纹 ", "Sync package created · Fingerprint: ")}{exportedBundle.fingerprint}
             </p>
-            <Button
-              size="sm"
-              variant="secondary"
+            <IconButton
+              label={copiedKey === 'bundle' ? t('Copied') : t('Copy one-time key')}
               onClick={() => copyText(exportedBundle.transferKey, 'bundle')}
             >
-              {copiedKey === 'bundle' ? <Check className="size-3.5 text-status-online" /> : <Copy className="size-3.5" />}
-              {copiedKey === 'bundle' ? desktopCopy("已复制密钥", "Key copied") : desktopCopy("复制一次性密钥", "Copy one-time key")}
-            </Button>
+              {copiedKey === 'bundle' ? <Check className="text-status-online" /> : <Copy />}
+            </IconButton>
           </div>
           <p className="mt-1 break-all font-mono text-[11px] text-ink-secondary">{exportedBundle.filePath}</p>
         </div>
@@ -486,14 +486,28 @@ export function MobileSyncSettingsPanel() {
                       </p>
                     </div>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void handleRevoke(dev.deviceId)}
-                    title={desktopCopy("移除授权", "Revoke access")}
-                  >
-                    <Trash2 className="size-3.5 text-status-error" />
-                  </Button>
+                  {confirmRevokeId === dev.deviceId ? (
+                    <Button
+                      size="sm"
+                      variant="danger-confirm"
+                      onBlur={() => setConfirmRevokeId(null)}
+                      onClick={() => {
+                        setConfirmRevokeId(null)
+                        void handleRevoke(dev.deviceId)
+                      }}
+                    >
+                      <Trash2 className="size-3.5" aria-hidden />
+                      {t('Confirm delete')}
+                    </Button>
+                  ) : (
+                    <IconButton
+                      tone="danger"
+                      label={t('Revoke access')}
+                      onClick={() => setConfirmRevokeId(dev.deviceId)}
+                    >
+                      <Trash2 />
+                    </IconButton>
+                  )}
                 </li>
               ))}
             </ul>

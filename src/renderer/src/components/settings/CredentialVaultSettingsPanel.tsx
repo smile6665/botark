@@ -12,6 +12,7 @@ import {
   type CredentialVaultStateView
 } from '@shared/credentialVault'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
@@ -135,6 +136,7 @@ export function CredentialVaultSettingsPanel() {
   const [autofillBotId, setAutofillBotId] = useState('')
   const [autofillUrl, setAutofillUrl] = useState('')
   const [autofillSubmit, setAutofillSubmit] = useState(false)
+  const [confirmDeleteEntryId, setConfirmDeleteEntryId] = useState<string | null>(null)
 
   useLayoutEffect(() => {
     mounted.current = true
@@ -950,18 +952,38 @@ export function CredentialVaultSettingsPanel() {
                         <Button size="sm" variant="secondary" disabled={busy} onClick={() => openAutofillForm(entry)}>
                           <Eye className="size-3.5" /> {tr('Fill in web session')}
                         </Button>
-                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => openEditEntryForm(entry)}>
-                          <Pencil className="size-3.5" /> {tr('Edit scopes')}
-                        </Button>
+                        <IconButton
+                          label={tr('Edit scopes')}
+                          disabled={busy}
+                          onClick={() => openEditEntryForm(entry)}
+                        >
+                          <Pencil />
+                        </IconButton>
                         {!entry.readOnly && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={() => void runAction({ op: 'deleteLocalEntry', entryId: entry.id })}
-                          >
-                            <Trash2 className="size-3.5 text-status-error" /> {tr('Delete')}
-                          </Button>
+                          confirmDeleteEntryId === entry.id ? (
+                            <Button
+                              size="sm"
+                              variant="danger-confirm"
+                              disabled={busy}
+                              onBlur={() => setConfirmDeleteEntryId(null)}
+                              onClick={() => {
+                                setConfirmDeleteEntryId(null)
+                                void runAction({ op: 'deleteLocalEntry', entryId: entry.id })
+                              }}
+                            >
+                              <Trash2 className="size-3.5" aria-hidden />
+                              {tr('Confirm delete')}
+                            </Button>
+                          ) : (
+                            <IconButton
+                              tone="danger"
+                              label={tr('Delete')}
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteEntryId(entry.id)}
+                            >
+                              <Trash2 />
+                            </IconButton>
+                          )
                         )}
                       </div>
                     </div>
@@ -1022,9 +1044,9 @@ export function CredentialVaultSettingsPanel() {
             </div>
           </div>
           <div className="flex items-center gap-1.5">
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void send({ op: 'listAuditLog' })}>
-              <RefreshCw className="size-3.5" /> {tr('Refresh')}
-            </Button>
+            <IconButton label={tr('Refresh')} disabled={busy} onClick={() => void send({ op: 'listAuditLog' })}>
+              <RefreshCw />
+            </IconButton>
             <Button size="sm" variant="ghost" disabled={busy || auditLog.length === 0} onClick={() => void runAction({ op: 'clearAuditLog' })}>
               {tr('Clear')}
             </Button>

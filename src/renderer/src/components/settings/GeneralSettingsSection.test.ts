@@ -208,12 +208,28 @@ type TestNode = {
   nodeName: string
   childNodes: TestNode[]
   textContent: string
+  attributes: Record<string, string>
+  disabled: boolean
   dispatchEvent: (event: unknown) => boolean
 }
 
 function findButton(root: TestNode, label: string): TestNode | undefined {
   const walk = (node: TestNode): TestNode | undefined => {
     if (node.nodeName === 'BUTTON' && node.textContent.trim() === label) return node
+    for (const child of node.childNodes) {
+      const found = walk(child)
+      if (found) return found
+    }
+    return undefined
+  }
+  return walk(root)
+}
+
+function findSwitch(root: TestNode, ariaLabel: string): TestNode | undefined {
+  const walk = (node: TestNode): TestNode | undefined => {
+    if (node.nodeName === 'BUTTON' && node.attributes['role'] === 'switch' && node.attributes['aria-label'] === ariaLabel) {
+      return node
+    }
     for (const child of node.childNodes) {
       const found = walk(child)
       if (found) return found
@@ -371,5 +387,71 @@ describe('GeneralSettingsSection cleanup flows with seeded prompt templates', ()
 
     expect(onCleanupSuccess).not.toHaveBeenCalled()
     expect(setError).toHaveBeenCalledWith('Could not remove the saved prompt templates')
+  })
+
+  it('loads autoCheckForUpdates, toggles it via the bridge, and keeps manual Check for updates working', async () => {
+    let enabled = false
+    const getAutoCheck = vi.fn(async () => ({ autoCheckForUpdates: enabled }))
+    const setAutoCheck = vi.fn(async (next: boolean) => {
+      enabled = next
+      return { autoCheckForUpdates: enabled }
+    })
+    const check = vi.fn(async () => ({ ok: true as const }))
+    ;((window as unknown as { electron: { updates: Record<string, unknown> } }).electron).updates = {
+      version: async () => '0.29.0',
+      getAutoCheck,
+      setAutoCheck,
+      check
+    }
+
+    const { setError } = await renderSection()
+    expect(getAutoCheck).toHaveBeenCalledOnce()
+    const toggle = () => findSwitch(container, 'Automatically check for updates')!
+    expect(toggle().attributes['aria-checked']).toBe('false')
+
+    await act(async () => {
+      toggle().dispatchEvent(new Event('click'))
+      await Promise.resolve()
+    })
+    expect(setAutoCheck).toHaveBeenCalledWith(true)
+    expect(toggle().attributes['aria-checked']).toBe('true')
+
+    // Manual check still works independently of the auto-check toggle.
+    enabled = false
+    await act(async () => {
+      toggle().dispatchEvent(new Event('click'))
+      await Promise.resolve()
+    })
+    expect(toggle().attributes['aria-checked']).toBe('false')
+    await act(async () => {
+      findButton(container, 'Check for updates')!.dispatchEvent(new Event('click'))
+      await Promise.resolve()
+    })
+    expect(check).toHaveBeenCalledOnce()
+    expect(setError).not.toHaveBeenCalledWith(expect.any(String))
+  })
+
+  it('rolls back the auto-check switch and reports an error when persisting fails', async () => {
+    const getAutoCheck = vi.fn(async () => ({ autoCheckForUpdates: true }))
+    const setAutoCheck = vi.fn(async () => {
+      throw new Error('disk full')
+    })
+    ;((window as unknown as { electron: { updates: Record<string, unknown> } }).electron).updates = {
+      version: async () => '0.29.0',
+      getAutoCheck,
+      setAutoCheck
+    }
+
+    const { setError } = await renderSection()
+    const toggle = () => findSwitch(container, 'Automatically check for updates')!
+    expect(toggle().attributes['aria-checked']).toBe('true')
+
+    await act(async () => {
+      toggle().dispatchEvent(new Event('click'))
+      await Promise.resolve()
+    })
+    expect(setAutoCheck).toHaveBeenCalledWith(false)
+    expect(toggle().attributes['aria-checked']).toBe('true')
+    expect(setError).toHaveBeenCalledWith('Could not update automatic update checks: disk full')
   })
 })

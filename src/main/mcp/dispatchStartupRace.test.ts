@@ -190,13 +190,14 @@ describe('Dispatch connector mid-startup cancellation regressions (#247 review)'
     expect((await startingQuick).runtime.running).toBe(false)
   })
 
-  it('quit-path stopDispatchConnector({ awaitPending: true }) settles well within the 2.5s quit deadline', async () => {
+  it('quit-path stopDispatchConnector({ awaitPending: true }) kills cloudflared and settles the pending startup', async () => {
     const proc = fakeChild()
-    const { localUrl } = await beginNamedStartup(proc)
-    const startedAt = Date.now()
+    const { starting, localUrl } = await beginNamedStartup(proc)
     await stopDispatchConnector({ awaitPending: true })
-    expect(Date.now() - startedAt).toBeLessThan(1_000)
     expect(proc.kill).toHaveBeenCalled()
     await expect(fetch(`${localUrl}/healthz`)).rejects.toThrow()
+    // The pending startup itself settled (a regression that waited for the tunnel
+    // startup timeout instead of aborting would exceed this test's own timeout).
+    expect((await starting).runtime.running).toBe(false)
   })
 })

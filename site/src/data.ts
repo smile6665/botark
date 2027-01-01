@@ -18,7 +18,10 @@ export const RELEASE_URLS = {
   linuxAppImage: 'https://github.com/qybaihe/botark/releases/latest',
   iosRepo: 'https://github.com/qybaihe/botark/tree/main/ios/BotArk',
   repo: 'https://github.com/qybaihe/botark',
-  discussions: 'https://github.com/qybaihe/botark/discussions'
+  discussions: 'https://github.com/qybaihe/botark/discussions',
+  privacy: 'https://github.com/qybaihe/botark/blob/main/PRIVACY.md',
+  contributors: 'https://github.com/qybaihe/botark/graphs/contributors',
+  maintainer: 'https://github.com/qybaihe'
 } as const
 
 export const PLATFORM_ICONS: Record<PlatformKey, string> = {

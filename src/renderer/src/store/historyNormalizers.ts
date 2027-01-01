@@ -4,6 +4,7 @@ import { splitGeminiWebFollowUps, withGeminiWebFollowUpsWidget } from '@shared/g
 import type { MuseHistoryMessageView } from '@shared/ipc'
 import { canonicalMediaPath, isSameMediaPart, preferredMediaPath } from '@shared/mediaIdentity'
 import { orcaHistoryHash } from '@shared/orcaHistory'
+import { PROJECT_BRIEF_OPEN, stripProjectBrief } from '@shared/projects'
 import { asArray, asObj, str, trimStr } from '@shared/parse'
 import type { Bot, ChatMediaPart, ChatMessage, ChatRichWidget } from '@/types'
 import { SEND_STILL_PENDING_TEXT } from './delivery'
@@ -681,6 +682,8 @@ export function mergeHydratedMessages(
   options?: HydratedMergeOptions
 ): ChatMessage[] {
   if (hydrated.length === 0) return existing
+  // A provider may echo the per-turn project brief back as part of the user's text.
+  hydrated = hydrated.map((m) => (m.role === 'user' && m.text.includes(PROJECT_BRIEF_OPEN) ? { ...m, text: stripProjectBrief(m.text) } : m))
   const { accountId, agentId } = hydrated[0]!
   // Message identity distinguishes updated turns from the request's original snapshot.
   const baseline = beforeRequest && new Set(beforeRequest)

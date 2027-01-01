@@ -24,6 +24,7 @@ import {
   ArkWorkspaceVaultSvg
 } from '@/components/ui/ArkGlyphs'
 import { PlatformGlyph } from '@/components/ui/PlatformGlyph'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { cleanSidebarError } from '@/lib/sidebarCompat'
 import { t } from '@/lib/i18n'
@@ -97,15 +98,13 @@ export function AntigravityAccountAndModelSection({ accountId }: { accountId: st
     <Section
       title={desktopCopy("Antigravity 模型与配额", "Antigravity Model & Quota")}
       action={
-        <button
-          type="button"
+        <IconButton
+          label={t('Refresh')}
           onClick={() => void refresh()}
           disabled={loading}
-          className="press-icon inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-hover hover:text-ink"
         >
-          <RefreshCw className={cn('size-3', loading && 'animate-spin')} />
-          {t('Refresh')}
-        </button>
+          <RefreshCw className={cn(loading && 'animate-spin')} />
+        </IconButton>
       }
     >
       {profile && (
@@ -240,15 +239,13 @@ export function AntigravityConversationsSection({
             className="press-icon inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
           >
             <ArkComposeNewSvg className="size-3" />{desktopCopy("新建", "New")}</button>
-          <button
-            type="button"
+          <IconButton
+            label={t('Refresh')}
             onClick={() => void refresh()}
             disabled={loading}
-            className="press-icon inline-flex items-center rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
-            aria-label={t('Refresh')}
-          >
-            <RefreshCw className={cn('size-3', loading && 'animate-spin')} />
-          </button>
+            >
+              <RefreshCw className={cn(loading && 'animate-spin')} />
+            </IconButton>
         </div>
       }
     >
@@ -358,14 +355,13 @@ export function AntigravityEnvironmentsSection({ accountId }: { accountId: strin
         title={desktopCopy("云端沙盒环境 (Capsules)", "Cloud Sandbox Environment (Capsules)")}
         count={envs.length}
         action={
-          <button
-            type="button"
+          <IconButton
+            label={t('Refresh')}
             onClick={() => void refresh()}
             disabled={loading}
-            className="press-icon inline-flex items-center rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
-          >
-            <RefreshCw className={cn('size-3', loading && 'animate-spin')} />
-          </button>
+            >
+              <RefreshCw className={cn(loading && 'animate-spin')} />
+            </IconButton>
         }
       >
         {envs.length === 0 ? (
@@ -467,14 +463,13 @@ export function AntigravityAgentsSection({ accountId }: { accountId: string }) {
       title={desktopCopy("云端 Agents", "Cloud agents")}
       count={agents.length}
       action={
-        <button
-          type="button"
+        <IconButton
+          label={t('Refresh')}
           onClick={() => void refresh()}
           disabled={loading}
-          className="press-icon inline-flex items-center rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
-        >
-          <RefreshCw className={cn('size-3', loading && 'animate-spin')} />
-        </button>
+          >
+            <RefreshCw className={cn(loading && 'animate-spin')} />
+          </IconButton>
       }
     >
       {agents.length === 0 ? (

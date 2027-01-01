@@ -211,6 +211,36 @@ class UiTextTest {
     }
 
     @Test
+    fun roomEligibilityStringsNameTodayInsteadOfOrcaAcrossLocales() {
+        val emptyMembers = "暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Today Bot 暂不支持协作群聊）。"
+        val todayRejected = "Today Bot 暂不支持加入协作群聊"
+
+        assertEquals(
+            "No eligible members. Connect at least two agents in BotArk on your desktop first (Today bots can't join collaboration rooms yet).",
+            en(emptyMembers)
+        )
+        assertEquals(
+            "利用可能なメンバーがいません。先に PC 側 BotArk で2つ以上のエージェントを接続してください（Today Bot は協働グループチャットにまだ対応していません）。",
+            ja(emptyMembers)
+        )
+        assertEquals(
+            "사용할 수 있는 멤버가 없어요. 먼저 데스크톱 BotArk에서 Bot을 두 개 이상 연결해 주세요(Today Bot은 아직 협업 대화방에 참여할 수 없어요).",
+            ko(emptyMembers)
+        )
+
+        assertEquals("Today bots aren't supported in collaboration rooms yet", en(todayRejected))
+        assertEquals("Today Bot は協働グループチャットにまだ対応していません", ja(todayRejected))
+        assertEquals("Today Bot은 아직 협업 대화방에 참여할 수 없어요", ko(todayRejected))
+
+        for (zh in listOf(emptyMembers, todayRejected)) {
+            for (localized in listOf(en(zh), ja(zh), ko(zh))) {
+                assertTrue("Should name Today: $localized", localized.contains("Today"))
+                assertTrue("Should not exclude Orca: $localized", !localized.contains("Orca"))
+            }
+        }
+    }
+
+    @Test
     fun chineseLocaleKeepsSourceCopy() {
         assertEquals("离线 · 3 位成员", UiText.tr("离线 · 3 位成员", AppLanguage.ZH))
         assertEquals("决策收件箱", UiText.tr("决策收件箱", AppLanguage.ZH))

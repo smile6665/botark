@@ -10,7 +10,20 @@ export const DISPATCH_AUDIT_MAX_ENTRIES = 200
 export const DISPATCH_AUDIT_SUMMARY_MAX_CHARS = 160
 
 const SECRET_KEY_SOURCE =
-  '(?:password|passwd|pwd|secret|token|tunnel[_-]?token|cf[_-]?access[_-]?[a-z0-9_-]*|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?(?:token|id|key)|auth(?:[_-]?token|[_-]?key|orization)?|cookie|bearer|private[_-]?key|client[_-]?secret|otp|passcode|passkey|cvv|cvc|card[_-]?number)'
+  '(?:password|passwd|pwd|secret|token|tunnel[_-]?token|cf[_-]?access[_-]?[a-z0-9_-]*|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?(?:token|id|key)|auth(?:[_-]?token|[_-]?key|orization)?|cookie|bearer|private[_-]?key|client[_-]?secret|otp|passcode|passkey|cvv|cvc|card[_-]?number|signature|googleaccessid|awsaccesskeyid)'
+
+/**
+ * Presigned / signed URL credential & signature query parameters (AWS SigV4 S3, GCS, CloudFront).
+ * Applied BEFORE prefix redaction so an embedded `AKIA...` / `eyJ...` prefix cannot leave the
+ * remainder of a credential or signature behind, and the unquoted value stops at `"`/`'` so a
+ * quoted URL keeps its closing quote intact.
+ */
+const PRESIGNED_URL_PARAM_SOURCE =
+  '(?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|googleaccessid|awsaccesskeyid|signature|key-pair-id|policy)'
+const PRESIGNED_URL_PARAM_RE = new RegExp(
+  `(\\b${PRESIGNED_URL_PARAM_SOURCE}\\b\\s*=\\s*)(?!\\[REDACTED\\])("[^"]*"|'[^']*'|[^\\s,;&}"'\\]]+)`,
+  'gi'
+)
 
 // `(?!\[REDACTED\])` keeps an earlier prefix-redacted value (e.g. `api_key=sk-...` -> `api_key=[REDACTED]`)
 // from being matched a second time and leaving a stray `]` behind.
@@ -42,7 +55,7 @@ function redactKeyValue(_match: string, prefix: string, value: string): string {
  * multi-line untrusted text (e.g. room messages) keeps its line structure.
  */
 export function redactDispatchSecrets(raw: string): string {
-  let redacted = raw
+  let redacted = raw.replace(PRESIGNED_URL_PARAM_RE, redactKeyValue)
   for (const pattern of PREFIX_SECRET_PATTERNS) {
     redacted = redacted.replace(pattern, '[REDACTED]')
   }
@@ -76,6 +89,11 @@ function isRecord(raw: unknown): raw is Record<string, unknown> {
 
 const VALID_DECISIONS = new Set(['allow', 'approved', 'denied', 'timeout', 'revoked', 'out_of_scope'])
 const VALID_OUTCOMES = new Set(['ok', 'error', 'pending'])
+const VALID_TARGET_MODES = new Set(['fresh', 'continue'])
+
+function sanitizeTargetMode(raw: unknown): DispatchAuditEntry['targetMode'] | undefined {
+  return typeof raw === 'string' && VALID_TARGET_MODES.has(raw) ? (raw as DispatchAuditEntry['targetMode']) : undefined
+}
 
 function sanitizeStoredEntry(raw: unknown): DispatchAuditEntry | undefined {
   if (!isRecord(raw)) return undefined
@@ -92,6 +110,7 @@ function sanitizeStoredEntry(raw: unknown): DispatchAuditEntry | undefined {
     ? (raw['outcome'] as DispatchAuditEntry['outcome'])
     : undefined
   if (!decision || !outcome) return undefined
+  const targetMode = sanitizeTargetMode(raw['targetMode'])
   return {
     id: raw['id'].slice(0, 80),
     timestampMs: raw['timestampMs'],
@@ -106,6 +125,7 @@ function sanitizeStoredEntry(raw: unknown): DispatchAuditEntry | undefined {
     ...(typeof raw['target'] === 'string' && raw['target']
       ? { target: redactDispatchSummary(raw['target'], 256) }
       : {}),
+    ...(targetMode ? { targetMode } : {}),
     ...(typeof raw['summary'] === 'string' && raw['summary']
       ? { summary: redactDispatchSummary(raw['summary']) }
       : {}),
@@ -166,6 +186,7 @@ export class DispatchAuditLog {
       tool: input.tool.slice(0, 80),
       category: input.category,
       ...(input.target ? { target: redactDispatchSummary(input.target, 256) } : {}),
+      ...(input.targetMode === 'fresh' || input.targetMode === 'continue' ? { targetMode: input.targetMode } : {}),
       ...(input.summary ? { summary: redactDispatchSummary(input.summary) } : {}),
       decision: input.decision,
       outcome: input.outcome,

@@ -4,6 +4,7 @@ import { app, BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent } from 'ele
 import { autoUpdater, type UpdateInfo } from 'electron-updater'
 import { UPDATE_CHANNELS, type UpdateStatusEvent } from '@shared/ipc'
 import {
+  UPDATE_CHECK_PREFERENCES_FILE,
   UPDATE_PREFERENCES_FILE,
   UpdatePromptGate,
   normalizeSemver,
@@ -12,6 +13,7 @@ import {
 } from '@shared/updatePrompt'
 import { checkFailedMessage, interpretLatestRelease, canPlatformAutoInstall, isNewerVersion } from './updateCheck'
 import { inspectMacCodeSignature } from './securityVault'
+import { UpdateCheckPreferencesStore } from './updateCheckPreferencesStore'
 import { UpdatePromptStore } from './updatePromptStore'
 import {
   closeUpdateWindow,
@@ -21,6 +23,7 @@ import {
   type UpdatePromptDraft
 } from './updateWindow'
 
+const STARTUP_DELAY_MS = 8_000
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 const GITHUB_OWNER = 'qybaihe'
 const GITHUB_REPO = 'botark'
@@ -44,9 +47,17 @@ let promptManualInstall = false
 let promptPhase: UpdatePromptPhase = 'available'
 let promptWasSkipped = false
 let lastSentPercent = -1
+let startupTimer: ReturnType<typeof setTimeout> | undefined
+let periodicTimer: ReturnType<typeof setInterval> | undefined
+let autoCheckStore: UpdateCheckPreferencesStore | null = null
+let autoCheckEnabled = true
+let autoInstallSupported = false
+let backgroundAbort: AbortController | undefined
 
 interface UpdateCheck {
   manual: boolean
+  cancelled?: boolean
+  abortController?: AbortController
   done: Promise<void>
 }
 
@@ -109,6 +120,67 @@ function getPromptGate(): UpdatePromptGate {
   return promptGate
 }
 
+function getAutoCheckStore(): UpdateCheckPreferencesStore {
+  if (!autoCheckStore) {
+    autoCheckStore = new UpdateCheckPreferencesStore(join(app.getPath('userData'), UPDATE_CHECK_PREFERENCES_FILE))
+    autoCheckEnabled = autoCheckStore.getAutoCheckForUpdates()
+  }
+  return autoCheckStore
+}
+
+function clearAutoCheckTimers(): void {
+  if (startupTimer !== undefined) {
+    clearTimeout(startupTimer)
+    startupTimer = undefined
+  }
+  if (periodicTimer !== undefined) {
+    clearInterval(periodicTimer)
+    periodicTimer = undefined
+  }
+}
+
+function scheduleAutoChecks(): void {
+  clearAutoCheckTimers()
+  if (!started || !autoCheckEnabled) return
+  // Delay first background check so the window can load; start the 4h interval once it fires
+  // so at most one background timer is ever active.
+  startupTimer = setTimeout(() => {
+    startupTimer = undefined
+    if (!autoCheckEnabled) return
+    void check(false)
+    if (autoCheckEnabled && periodicTimer === undefined) {
+      periodicTimer = setInterval(() => {
+        void check(false)
+      }, CHECK_INTERVAL_MS)
+      periodicTimer.unref?.()
+    }
+  }, STARTUP_DELAY_MS)
+  startupTimer.unref?.()
+}
+
+function setAutoCheckEnabled(enabled: boolean): boolean {
+  getAutoCheckStore().setAutoCheckForUpdates(enabled)
+  const changed = autoCheckEnabled !== enabled
+  autoCheckEnabled = enabled
+  if (!enabled) {
+    clearAutoCheckTimers()
+    // An explicit manual check (including a promoted background attempt) is user-initiated:
+    // opting out of automatic checks must not abort its fetch or disable its download.
+    if (!activeCheck?.manual) {
+      backgroundAbort?.abort()
+      backgroundAbort = undefined
+      if (activeCheck) activeCheck.cancelled = true
+      if (autoInstallSupported) autoUpdater.autoDownload = false
+    }
+    return autoCheckEnabled
+  }
+  if (autoInstallSupported) autoUpdater.autoDownload = true
+  if (started && (changed || (startupTimer === undefined && periodicTimer === undefined))) {
+    scheduleAutoChecks()
+  }
+  return autoCheckEnabled
+}
+
 function buildPromptDraft(version: string): UpdatePromptDraft {
   const normalized = normalizeSemver(version) ?? version.trim()
   const notes =
@@ -134,6 +206,7 @@ function maybeShowUpdatePopup(
   version: string,
   opts: { manual: boolean; releaseNotes?: unknown; manualInstall: boolean; phase?: UpdatePromptPhase }
 ): void {
+  if (!opts.manual && !autoCheckEnabled) return
   const gate = getPromptGate()
   const decision = gate.evaluate(version, { manual: opts.manual })
   promptRawNotes = opts.releaseNotes
@@ -197,16 +270,25 @@ function assertPrimarySender(event: IpcMainInvokeEvent): void {
 }
 
 async function checkViaGitHubApi(attempt: UpdateCheck): Promise<void> {
+  if (!attempt.manual && (!autoCheckEnabled || attempt.cancelled)) return
   const currentVersion = app.getVersion()
+  const controller = attempt.manual ? undefined : new AbortController()
+  if (controller) {
+    attempt.abortController = controller
+    backgroundAbort = controller
+  }
+  const timeout = AbortSignal.timeout(12_000)
+  const signal = controller ? AbortSignal.any([timeout, controller.signal]) : timeout
   try {
     const res = await fetch(GITHUB_API_LATEST, {
       headers: {
         Accept: 'application/vnd.github+json',
         'User-Agent': `BotArk/${currentVersion}`
       },
-      signal: AbortSignal.timeout(12_000)
+      signal
     })
     const data: unknown = res.ok ? await res.json().catch(() => null) : null
+    if (!attempt.manual && (!autoCheckEnabled || attempt.cancelled)) return
     const outcome = interpretLatestRelease(res, data, currentVersion, isNewerVersion)
     if (outcome.type === 'available') {
       if (
@@ -246,11 +328,14 @@ async function checkViaGitHubApi(attempt: UpdateCheck): Promise<void> {
     }
   } catch (error) {
     if (attempt.manual) broadcast({ type: 'error', message: checkFailedMessage(error) })
+  } finally {
+    if (controller && backgroundAbort === controller) backgroundAbort = undefined
   }
 }
 
 async function configure(): Promise<void> {
   const auto = !AUTO_UPDATE_DISABLED && (await canAutoInstall()) && hasAppUpdateConfig()
+  autoInstallSupported = auto
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.allowPrerelease = false
@@ -258,16 +343,19 @@ async function configure(): Promise<void> {
 
   autoUpdater.on('update-available', (info) => {
     nativeCheckInFlight = false
+    const manual = activeCheck?.manual ?? false
+    if (!manual && (!autoCheckEnabled || activeCheck?.cancelled)) return
+    const willDownload = auto && Boolean(autoUpdater.autoDownload)
     lastInfo = info
     latestVersionTag = info.version
     downloaded = false
-    downloadInFlight = auto
+    downloadInFlight = willDownload
     lastSentPercent = -1
     maybeShowUpdatePopup(info.version, {
-      manual: activeCheck?.manual ?? false,
+      manual,
       releaseNotes: info.releaseNotes,
       manualInstall: !auto,
-      phase: auto ? 'downloading' : 'available'
+      phase: willDownload ? 'downloading' : 'available'
     })
     broadcast({
       type: 'available',
@@ -348,10 +436,17 @@ async function configure(): Promise<void> {
 
 async function runCheck(attempt: UpdateCheck): Promise<void> {
   await configured
+  if (!attempt.manual && (!autoCheckEnabled || attempt.cancelled)) return
   if ((await canAutoInstall()) && hasAppUpdateConfig()) {
+    if (!attempt.manual && (!autoCheckEnabled || attempt.cancelled)) return
+    if (autoInstallSupported) autoUpdater.autoDownload = attempt.manual || autoCheckEnabled
     nativeCheckInFlight = true
     try {
       const result = await autoUpdater.checkForUpdates()
+      if (!attempt.manual && (!autoCheckEnabled || attempt.cancelled)) {
+        void result?.downloadPromise?.catch(() => undefined)
+        return
+      }
       if (result) {
         if (!result.isUpdateAvailable && attempt.manual) {
           broadcast({ type: 'not-available', version: result.updateInfo.version || app.getVersion() })
@@ -370,16 +465,24 @@ async function runCheck(attempt: UpdateCheck): Promise<void> {
 }
 
 function check(manual = false): Promise<void> {
-  if (activeCheck) {
+  if (activeCheck && !activeCheck.cancelled) {
     if (manual && !activeCheck.manual) {
       activeCheck.manual = true
+      if (backgroundAbort && backgroundAbort === activeCheck.abortController) {
+        backgroundAbort = undefined
+      }
+      if (autoInstallSupported) autoUpdater.autoDownload = true
       broadcast({ type: 'checking' })
     }
     return activeCheck.done
   }
   const attempt: UpdateCheck = {
     manual,
-    done: Promise.resolve().then(() => runCheck(attempt)).finally(() => { activeCheck = undefined })
+    done: Promise.resolve()
+      .then(() => runCheck(attempt))
+      .finally(() => {
+        if (activeCheck === attempt) activeCheck = undefined
+      })
   }
   activeCheck = attempt
   if (manual) broadcast({ type: 'checking' })
@@ -447,10 +550,25 @@ export function registerUpdaterIpc(getWindow: () => BrowserWindow | null): void 
     }
     return { ok: true as const }
   })
+  ipcMain.handle(UPDATE_CHANNELS.getAutoCheck, (event) => {
+    assertPrimarySender(event)
+    return { autoCheckForUpdates: getAutoCheckStore().getAutoCheckForUpdates() }
+  })
+  ipcMain.handle(UPDATE_CHANNELS.setAutoCheck, (event, enabled: unknown) => {
+    assertPrimarySender(event)
+    if (typeof enabled !== 'boolean') throw new Error('autoCheckForUpdates must be a boolean')
+    return { autoCheckForUpdates: setAutoCheckEnabled(enabled) }
+  })
 }
 
 export function resetUpdaterForTests(): void {
   closeUpdateWindow()
+  clearAutoCheckTimers()
+  backgroundAbort?.abort()
+  backgroundAbort = undefined
+  autoCheckStore = null
+  autoCheckEnabled = true
+  autoInstallSupported = false
   started = false
   configured = undefined
   lastInfo = null
@@ -473,7 +591,9 @@ export function resetUpdaterForTests(): void {
     UPDATE_CHANNELS.check,
     UPDATE_CHANNELS.install,
     UPDATE_CHANNELS.version,
-    UPDATE_CHANNELS.openPrompt
+    UPDATE_CHANNELS.openPrompt,
+    UPDATE_CHANNELS.getAutoCheck,
+    UPDATE_CHANNELS.setAutoCheck
   ]) {
     try {
       ipcMain.removeHandler(channel)
@@ -485,16 +605,9 @@ export function resetUpdaterForTests(): void {
 
 export function startAutoUpdater(): void {
   if (started) return
+  autoCheckEnabled = getAutoCheckStore().getAutoCheckForUpdates()
   started = true
   configured = configure()
   if (AUTO_UPDATE_DISABLED) return
-
-  // Delay first background check so the window can load.
-  setTimeout(() => {
-    void check(false)
-  }, 8_000)
-
-  setInterval(() => {
-    void check(false)
-  }, CHECK_INTERVAL_MS)
+  scheduleAutoChecks()
 }

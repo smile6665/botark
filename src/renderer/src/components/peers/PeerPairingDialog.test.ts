@@ -321,4 +321,102 @@ describe('PeerPairingDialog clipboard invite banner', () => {
     const textarea = allNodes(container).find((node) => node.nodeName === 'TEXTAREA')!
     expect(textarea.value).toBe(otherToken)
   })
+
+  it('pre-fills a botark:// deep-link invite for review and waits for an explicit Pair click', async () => {
+    const pair = vi.fn(async () => peerMock.state)
+    ;(window as unknown as { electron: unknown }).electron = { peerSync: { pair } }
+    const otherId = PeerSyncIdentity.generate({ createdAt: NOW - 20_000 })
+    const otherToken = issueInvite(otherId, 5)
+    const otherPeerId = otherId.peerId
+    otherId.destroy()
+    peerMock.state = {
+      peerId: 'self-peer',
+      running: false,
+      disabledReason: null,
+      port: null,
+      hosts: [],
+      inviteToken: null,
+      inviteExpiresAt: null,
+      peers: [],
+      transcripts: {},
+      rooms: [],
+      roomTranscripts: {},
+      localBots: [],
+      pendingBots: [],
+      botApprovals: [],
+      relay: { enabled: false, url: null, status: 'off', error: null }
+    }
+    usePeerSelection.getState().openPairingWithInvite({
+      token: otherToken,
+      peerId: otherPeerId,
+      label: 'Grace',
+      expiresAt: Date.now() + 290_000
+    })
+
+    await act(async () => {
+      root.render(createElement(PeerPairingDialog))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    const textarea = allNodes(container).find((node) => node.nodeName === 'TEXTAREA')!
+    expect(textarea.value).toBe(otherToken)
+    expect(container.textContent).toContain('Invite link received')
+    expect(container.textContent).toContain('Grace')
+    expect(container.textContent).toContain(otherPeerId.slice(0, 12))
+    expect(container.textContent).toContain('Review the invite, then select Pair.')
+    expect(container.textContent).toContain('Select Listen first if PeerSync is not running yet.')
+    expect(pair).not.toHaveBeenCalled()
+
+    const pairButton = allNodes(container).find((node) => node.nodeName === 'BUTTON' && node.textContent.trim() === 'Pair')!
+    await act(async () => {
+      pairButton.dispatchEvent(new Event('click'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(pair).toHaveBeenCalledTimes(1)
+    expect(pair).toHaveBeenCalledWith(otherToken)
+    expect(usePeerSelection.getState().pairingOpen).toBe(false)
+    expect(usePeerSelection.getState().pairingInvite).toBeNull()
+    delete (window as unknown as { electron?: unknown }).electron
+  })
+
+  it('does not overwrite text the user already typed when a deep-link invite arrives', async () => {
+    const firstId = PeerSyncIdentity.generate({ createdAt: NOW - 20_000 })
+    const secondId = PeerSyncIdentity.generate({ createdAt: NOW - 20_000 })
+    const typedToken = issueInvite(firstId, 6)
+    const linkToken = issueInvite(secondId, 7)
+    const linkPeerId = secondId.peerId
+    firstId.destroy()
+    secondId.destroy()
+
+    usePeerSelection.getState().openPairingWithInvite({
+      token: typedToken,
+      peerId: 'first-peer',
+      expiresAt: Date.now() + 290_000
+    })
+    await act(async () => {
+      root.render(createElement(PeerPairingDialog))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    const textarea = allNodes(container).find((node) => node.nodeName === 'TEXTAREA')!
+    expect(textarea.value).toBe(typedToken)
+
+    await act(async () => {
+      usePeerSelection.getState().openPairingWithInvite({
+        token: linkToken,
+        peerId: linkPeerId,
+        expiresAt: Date.now() + 290_000
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(textarea.value).toBe(typedToken)
+    expect(container.textContent).toContain('Invite link received')
+
+    const useButton = allNodes(container).find((node) => node.nodeName === 'BUTTON' && node.textContent.trim() === 'Use invite')!
+    await act(async () => {
+      useButton.dispatchEvent(new Event('click'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(textarea.value).toBe(linkToken)
+    expect(container.textContent).toContain(linkPeerId.slice(0, 12))
+  })
 })

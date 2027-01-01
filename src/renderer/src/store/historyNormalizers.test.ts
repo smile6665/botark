@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
 import { orcaHash, orcaHistoryHash } from '@shared/orcaHistory'
+import { MessageBubble } from '@/components/chat/MessageBubble'
 import type { ChatMessage } from '@/types'
-import { mergeHydratedMessages, orcaHistory, reconcileOrcaHistory, visibleGeminiWebMessages } from './historyNormalizers'
+import { geminiWebHistory, mergeHydratedMessages, orcaHistory, reconcileOrcaHistory, visibleGeminiWebMessages } from './historyNormalizers'
 
 function referenceMatchesHydratedOrcaMessage(prev: ChatMessage, item: ChatMessage, sessionId?: string): boolean {
   if (prev.role !== item.role || prev.text !== item.text) return false
@@ -349,5 +352,55 @@ describe('Gemini Web refresh and live reply identity', () => {
     const fallbackRemote = msg('remote_q1', '测试一下', 36000, 'user')
     expect(mergeHydratedMessages([queuedPrompt], [fallbackRemote]).map((m) => m.id))
       .toEqual(['remote_q1'])
+  })
+})
+
+describe('geminiWebHistory FollowUp widgets (#342)', () => {
+  it('preserves extracted follow-up richWidgets and renders them as optional Send actions without raw tags', () => {
+    const messages = geminiWebHistory(
+      {
+        messages: [
+          {
+            id: 'rc_fu_1',
+            role: 'assistant',
+            text: 'OK',
+            createdAt: 1_700_000_000_000,
+            richWidgets: [
+              {
+                kind: 'generic_list',
+                widgetId: 'geminiweb_followup_rc_fu_1',
+                items: [
+                  {
+                    id: 'followup_0',
+                    title: '需要继续吗？',
+                    subtitle: '请继续。',
+                    sendText: '请继续。'
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      'bot_gw',
+      'acc_gw'
+    )
+    expect(messages).toHaveLength(1)
+    expect(messages![0]!.richWidgets).toHaveLength(1)
+
+    const html = renderToStaticMarkup(
+      createElement(MessageBubble, {
+        message: messages![0]!,
+        isFirstInRun: true,
+        isLastInRun: true,
+        onRetry: vi.fn()
+      })
+    )
+    expect(html).toContain('OK')
+    expect(html).toContain('需要继续吗？')
+    expect(html).toContain('请继续。')
+    expect(html).toContain('Send')
+    expect(html).not.toContain('&lt;FollowUp')
+    expect(html).not.toContain('<FollowUp')
   })
 })

@@ -15,6 +15,7 @@ import {
 import { Button } from '@/components/ui/Button'
 import { SwitchPill } from '@/components/ui/Controls'
 import { Dialog } from '@/components/ui/Dialog'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { desktopNotice } from '@/lib/desktopCopy'
 import { useLocale, useT, type TFn } from '@/lib/i18n'
@@ -560,20 +561,34 @@ export function SchedulesSectionView({
                     {tr('Run history')}
                     {expanded ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
                   </Button>
-                  <div className="ml-auto flex items-center gap-1.5">
-                    <Button size="sm" variant="ghost" disabled={busy || !available} onClick={() => onEdit(item)}>
-                      <Pencil className="size-3.5" aria-hidden />
-                      {tr('Edit')}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant={confirming ? 'danger-confirm' : 'ghost'}
+                  <div className="ml-auto flex items-center gap-1">
+                    <IconButton
+                      label={tr('Edit')}
                       disabled={busy || !available}
-                      onClick={() => onDelete(item.id)}
+                      onClick={() => onEdit(item)}
                     >
-                      <Trash2 className="size-3.5" aria-hidden />
-                      {confirming ? tr('Confirm delete') : tr('Delete')}
-                    </Button>
+                      <Pencil />
+                    </IconButton>
+                    {confirming ? (
+                      <Button
+                        size="sm"
+                        variant="danger-confirm"
+                        disabled={busy || !available}
+                        onClick={() => onDelete(item.id)}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden />
+                        {tr('Confirm delete')}
+                      </Button>
+                    ) : (
+                      <IconButton
+                        tone="danger"
+                        label={tr('Delete')}
+                        disabled={busy || !available}
+                        onClick={() => onDelete(item.id)}
+                      >
+                        <Trash2 />
+                      </IconButton>
+                    )}
                   </div>
                 </div>
 

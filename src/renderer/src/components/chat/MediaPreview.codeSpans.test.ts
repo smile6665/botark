@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { getMessageMedia } from './MediaPreview'
 
 /** Straightforward CommonMark single-line code-span matcher used as a parity oracle. */
@@ -71,21 +71,34 @@ describe('inline code span stripping parity & linear-time scaling', () => {
     }
   })
 
-  it('extracts media in linear time on a 300+ KB adversarial line of distinct backtick-run lengths', () => {
-    const parts: string[] = ['prose ![before](workspace/before.png) ']
-    for (let len = 1; len <= 780; len += 1) {
-      parts.push('`'.repeat(len), ' x ')
+  it('extracts media in a single indexed pass on a 300+ KB adversarial line of distinct backtick-run lengths', () => {
+    const buildAdversarial = (maxRun: number) => {
+      const parts: string[] = ['prose ![before](workspace/before.png) ']
+      for (let len = 1; len <= maxRun; len += 1) {
+        parts.push('`'.repeat(len), ' x ')
+      }
+      parts.push('![real](workspace/real.png)')
+      return parts.join('')
     }
-    parts.push('![real](workspace/real.png)')
-    const adversarial = parts.join('')
+    const adversarial = buildAdversarial(780)
     expect(adversarial.length).toBeGreaterThan(300_000)
 
     getMessageMedia({ role: 'bot', text: 'warmup `![a](workspace/a.png)`' })
-    const start = performance.now()
-    const partsOut = getMessageMedia({ role: 'bot', text: adversarial })
-    const elapsed = performance.now() - start
+    // Structural guard: runs are indexed by length in one pass, so the scanner
+    // never searches the remainder with `indexOf` for a closing backtick run.
+    const indexOfSpy = vi.spyOn(String.prototype, 'indexOf')
+    let partsOut: ReturnType<typeof getMessageMedia>
+    let backtickSearches: number
+    try {
+      partsOut = getMessageMedia({ role: 'bot', text: adversarial })
+      backtickSearches = indexOfSpy.mock.calls.filter(
+        (call) => typeof call[0] === 'string' && call[0].includes('`')
+      ).length
+    } finally {
+      indexOfSpy.mockRestore()
+    }
 
     expect(partsOut.map((p) => p.path)).toEqual(['workspace/before.png', 'workspace/real.png'])
-    expect(elapsed).toBeLessThan(150)
+    expect(backtickSearches).toBe(0)
   })
 })

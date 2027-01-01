@@ -565,4 +565,76 @@ describe('Area 4: MCP Management & One-Click Workspace Ready', () => {
     expect(broken?.running).toBe(false)
     expect(broken?.lastError || res!.lastReport?.failed?.length).toBeTruthy()
   })
+
+  it('E2E-343: Room [TOOL] reads auto-approve under a directory rule, audit each call, and prompt again after revoke', async () => {
+    await mkdir(join(workDir, 'docs'), { recursive: true })
+    await mkdir(join(workDir, 'docs-secret'), { recursive: true })
+    await writeFile(join(workDir, 'docs', 'task.md'), 'TASK-SPEC', 'utf8')
+    await writeFile(join(workDir, 'docs', 'fields.md'), 'FIELD-SPEC', 'utf8')
+    await writeFile(join(workDir, 'docs-secret', 'hidden.md'), 'HIDDEN-SPEC', 'utf8')
+
+    const bridge = electronHarness.buildRendererBridge()
+    vi.stubGlobal('window', { electron: bridge })
+
+    let emit!: (m: IncomingMessage) => void
+    const turns = [
+      '[TOOL] {"name":"read","args":{"path":"docs/task.md"}}',
+      '[TOOL] {"name":"read","args":{"path":"docs/fields.md"}}',
+      '[FINAL] 已读取全部规范'
+    ]
+    vi.spyOn(adapterRegistry, 'get').mockReturnValue({
+      getStatus: () => 'online',
+      onMessage: (fn: typeof emit) => {
+        emit = fn
+        return () => {}
+      },
+      sendMessage: async (m: OutgoingMessage) => {
+        emit({ id: `m_${turns.length}`, conversationId: m.conversationId, accountId: m.accountId, text: turns.shift()!, createdAt: 1 })
+        return { messageId: 'rcpt', acceptedAt: 1 }
+      }
+    } as unknown as PlatformAdapter)
+
+    useBotStore.setState({
+      bots: [
+        { id: 'b1', name: 'Muse', platformId: 'dot', accountIds: ['a1'], activeAccountId: 'a1' } as Bot,
+        { id: 'b2', name: 'Dot', platformId: 'dot', accountIds: ['a2'], activeAccountId: 'a2' } as Bot
+      ],
+      accounts: {
+        a1: { id: 'a1', platformId: 'dot', displayName: 'Muse', handle: '1', status: 'online' },
+        a2: { id: 'a2', platformId: 'dot', displayName: 'Dot', handle: '2', status: 'online' }
+      }
+    })
+
+    const room = addRoom('Rule Room', ['b1', 'b2'], 'auto', 8)
+    await callWorkspace(room.id, { op: 'bind', directory: workDir })
+    const withRule = await callWorkspace(room.id, {
+      op: 'setApprovalRule',
+      relativeDir: 'docs',
+      ops: ['read'],
+      persistence: 'session'
+    })
+    const ruleId = withRule.approvalRules?.[0]?.id
+    expect(ruleId).toBeTruthy()
+
+    electronHarness.showMessageBoxMock.mockClear()
+    await submitBrief(room.id, '@Muse read docs/task.md and docs/fields.md')
+    expect(electronHarness.showMessageBoxMock).not.toHaveBeenCalled()
+    const transcript = useRooms.getState().rooms.find((r) => r.id === room.id)?.messages ?? []
+    expect(transcript.some((m) => m.author === 'Tool' && m.text === 'TASK-SPEC')).toBe(true)
+    expect(transcript.some((m) => m.author === 'Tool' && m.text === 'FIELD-SPEC')).toBe(true)
+
+    const audited = (await callWorkspace(room.id, { op: 'status' })).autoApprovalAudit ?? []
+    expect(audited.map((e) => e.path)).toEqual(['docs/fields.md', 'docs/task.md'])
+    expect(audited.every((e) => e.ruleId === ruleId)).toBe(true)
+
+    // Sibling folder is outside the rule and prompts; after revoke, docs/ prompts again too.
+    const runRead = (path: string) =>
+      electronHarness.invokeIpc(WORKSPACE_CHANNEL, room.id, { op: 'run', tool: 'read', args: { path }, recipient: 'Tester' })
+    expect(await runRead('docs-secret/hidden.md')).toBe('HIDDEN-SPEC')
+    expect(electronHarness.showMessageBoxMock).toHaveBeenCalledTimes(1)
+
+    await callWorkspace(room.id, { op: 'revokeApprovalRule', ruleId: ruleId! })
+    expect(await runRead('docs/task.md')).toBe('TASK-SPEC')
+    expect(electronHarness.showMessageBoxMock).toHaveBeenCalledTimes(2)
+  })
 })

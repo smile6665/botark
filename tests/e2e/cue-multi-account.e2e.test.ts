@@ -37,9 +37,9 @@ describe('Area 2: Cue Multi-Account Management (grokbot Blueprint)', () => {
 
   it('E2E-T1-A2-01: Cue safeStorage Encrypted Vault & Main-Only Secret Isolation', async (ctx) => {
     const cue = await probeCueContracts(ctx)
-    const registerCueIpc = cue.ipcMod.registerCueIpc as (() => void) | undefined
+    const registerCueIpc = cue.ipcMod.registerCueIpc as ((getWindow: () => Electron.BrowserWindow | null) => void) | undefined
     expect(typeof registerCueIpc).toBe('function')
-    registerCueIpc!()
+    registerCueIpc!(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
 
     const ipcShared = await import('@shared/ipc')
     const CUE_CHANNELS = (ipcShared as Record<string, unknown>).CUE_CHANNELS as Record<string, string>
@@ -135,8 +135,8 @@ describe('Area 2: Cue Multi-Account Management (grokbot Blueprint)', () => {
 
   it('E2E-T1-A2-04: Universal Cue Credential Import (5 Formats)', async (ctx) => {
     const cue = await probeCueContracts(ctx)
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string
@@ -174,8 +174,8 @@ describe('Area 2: Cue Multi-Account Management (grokbot Blueprint)', () => {
     const cue = await probeCueContracts(ctx)
     cueServer = await createMockCueServer()
 
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string
@@ -276,8 +276,8 @@ describe('Area 2: Cue Multi-Account Management (grokbot Blueprint)', () => {
 
   it('E2E-T1-A2-07: Cue Account Lifecycle IPC & Clear Auth', async (ctx) => {
     const cue = await probeCueContracts(ctx)
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string
@@ -307,8 +307,8 @@ describe('Area 2: Cue Multi-Account Management (grokbot Blueprint)', () => {
 
   it('E2E-T2-A2-01: Cue Vault Fail-Closed When safeStorage Unavailable', async (ctx) => {
     const cue = await probeCueContracts(ctx)
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string
@@ -335,8 +335,8 @@ describe('Area 2: Cue Multi-Account Management (grokbot Blueprint)', () => {
     const recoveredId = getOrCreate('acc_corrupt_recover')
     expect(recoveredId).toMatch(/^[0-9a-f-]{36}$/i)
 
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string
@@ -349,8 +349,8 @@ describe('Area 2: Cue Multi-Account Management (grokbot Blueprint)', () => {
 
   it('E2E-T2-A2-03: Malformed / Empty / Ambiguous Credential Import Strings', async (ctx) => {
     const cue = await probeCueContracts(ctx)
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string
@@ -402,8 +402,8 @@ describe('Area 2: Cue Multi-Account Management (grokbot Blueprint)', () => {
   it('E2E-T2-A2-05: cueWatchManager Concurrent 401 Refresh Deduplication & Shutdown Cleanup', async (ctx) => {
     const cue = await probeCueContracts(ctx)
     cueServer = await createMockCueServer()
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string
@@ -456,8 +456,8 @@ describe('Area 2: Cue Multi-Account Management (grokbot Blueprint)', () => {
 
   it('E2E-T1-A2-08: Cue Web Session Cookie Login & Direct RPC Without API Key', async (ctx) => {
     const cue = await probeCueContracts(ctx)
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string

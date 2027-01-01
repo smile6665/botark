@@ -274,13 +274,18 @@ export class OrcaAdapter implements PlatformAdapter {
     this.setStatus(accountId, 'busy')
     this.emit({ type: 'typing', conversationId, accountId, isTyping: true })
     try {
+      // Collaboration-room turns target the member's dedicated Orca chat
+      // (passed as `sessionId`) instead of the owner's Home chat: main
+      // validates the chat and never resolves Home on the room path.
+      const isRoomTurn = conversationId.startsWith('room-turn-')
       const res = (await invokeOrcaRpc({
         accountId,
         op: 'sendMessage',
         botId: conversationId,
         requestId,
         sessionId: message.sessionId || this.sessionsByAccount.get(accountId)?.get(conversationId),
-        text
+        text,
+        ...(isRoomTurn ? { roomChat: true, chatId: message.sessionId } : {})
       })) as { messageId?: string; sessionId?: string; replyText?: string; noReply?: boolean }
       markAccepted()
       if (res?.sessionId) this.rememberSession(accountId, conversationId, res.sessionId)

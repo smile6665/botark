@@ -2,6 +2,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopLiveRunView, DesktopLiveRunsSnapshot } from '@shared/dispatchMcp'
+import type { MuseQuotaSnapshot } from '@shared/ipc'
 import type { CollabRoom, RoomMember } from '@/rooms/model'
 import { useRooms } from '@/rooms/roomStore'
 import { LiveRunsNavButton } from '@/components/sidebar/LiveRunsNavButton'
@@ -13,6 +14,7 @@ import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { usePrefsStore, type Locale } from '@/store/prefsStore'
 import type { Bot, BotAccount } from '@/types'
 import { LiveRunsOverviewPanel } from './LiveRunsOverviewPanel'
+import { useQuotaSnapshotStore } from './quotaSnapshotStore'
 
 // Deliberately do NOT mock @radix-ui/react-dialog: exercise the real Radix mount/exit
 // lifecycle so focus management and the rapid double-click stop guard are tested for real.
@@ -187,6 +189,11 @@ vi.hoisted(() => {
         cursor = cursor.parentNode
       }
       return false
+    }
+    getRootNode(): FakeNode {
+      let cursor: FakeNode = this
+      while (cursor.parentNode) cursor = cursor.parentNode
+      return cursor
     }
     closest(): FakeNode | null { return null }
     matches(): boolean { return false }
@@ -414,6 +421,34 @@ function seedRuns(runs: DesktopLiveRunView[], stuckThresholdMs = 120_000): void 
   useDesktopLiveRunsStore.getState().applySnapshot({ runs, stuckThresholdMs, now: NOW })
 }
 
+function museSnap(percentUsed: number, resetsInMs: number): MuseQuotaSnapshot {
+  return {
+    fetchedAt: NOW,
+    stale: false,
+    success: true,
+    subscription: {
+      tier: { tierId: 'pro', name: 'Muse Pro', tierCode: 'PRO', isPaid: true, rank: 1 },
+      usage: {
+        state: 'METERED',
+        percentUsed,
+        resetsAt: (NOW + resetsInMs) / 1000,
+        quotaStatus: 'SUFFICIENT'
+      },
+      statusSubtitle: null,
+      usageRowLabel: null,
+      usageRowValueLabel: null,
+      usageRowFooter: null,
+      billingSubtitle: null,
+      topupBalance: null,
+      topupTotal: null,
+      topupRowLabel: null,
+      topupRowValueLabel: null,
+      topupEligible: null,
+      entryPointCtaLabel: null
+    }
+  }
+}
+
 describe('LiveRunsOverviewPanel', () => {
   let host: TestNode
   let root: Root | undefined
@@ -421,6 +456,7 @@ describe('LiveRunsOverviewPanel', () => {
   beforeEach(() => {
     usePrefsStore.setState({ locale: 'en' })
     resetDesktopLiveRunsSyncForTests()
+    useQuotaSnapshotStore.getState().reset()
     const accounts: Record<string, BotAccount> = {
       'acc-bot-1': { id: 'acc-bot-1', platformId: 'meta-muse', displayName: 'Muse', handle: '@muse', status: 'online' }
     }
@@ -450,6 +486,7 @@ describe('LiveRunsOverviewPanel', () => {
     }
     ;(host as unknown as Node).parentNode?.removeChild(host as unknown as Node)
     resetDesktopLiveRunsSyncForTests()
+    useQuotaSnapshotStore.getState().reset()
     flushWorkspacePersistence()
     useRooms.setState({ rooms: [] })
     useBotStore.setState({ liveRunsOpen: false, selectedBotId: null, bots: [] })
@@ -491,6 +528,84 @@ describe('LiveRunsOverviewPanel', () => {
     expect(findByTestId(botRow, 'live-run-elapsed')!.attributes['aria-label']).toBe('Elapsed 42s')
     expect(findByTestId(botRow, 'live-run-stop-bot:bot-1')!.attributes['aria-label']).toBe('Stop Muse Writer')
     expect(findByTestId(botRow, 'live-run-jump-bot:bot-1')!.attributes['aria-label']).toBe('Jump to Muse Writer')
+  })
+
+  it('wires fleet quota summary and per-run headroom into the Live Runs overview', async () => {
+    useBotStore.setState({
+      bots: [makeBot('bot-1', 'Muse Writer')],
+      accounts: {
+        'acc-bot-1': {
+          id: 'acc-bot-1',
+          platformId: 'meta-muse',
+          label: 'Muse #2',
+          displayName: 'Muse #2',
+          handle: '@muse2',
+          status: 'online'
+        },
+        'acc-other': {
+          id: 'acc-other',
+          platformId: 'meta-muse',
+          label: 'Other',
+          displayName: 'Other',
+          handle: '@other',
+          status: 'online'
+        }
+      }
+    })
+    useQuotaSnapshotStore.setState({
+      muse: {
+        'acc-bot-1': museSnap(92, 42 * 60_000),
+        'acc-other': museSnap(10, 60 * 60_000)
+      },
+      loadedAt: { 'acc-bot-1': NOW, 'acc-other': NOW }
+    })
+    seedRuns([BOT_RUN])
+
+    await act(async () => {
+      root!.render(createElement(LiveRunsOverviewPanel, { now: NOW, sync: false }))
+    })
+
+    expect(findByTestId(host, 'live-runs-fleet-summary')!.textContent).toBe(
+      '1/2 accounts healthy · Muse #2 resets in 42m'
+    )
+    const row = findByTestId(host, 'live-run-bot:bot-1')!
+    const quotaBadge = findByTestId(row, 'live-run-quota')!
+    expect(quotaBadge.textContent).toBe('8% Muse #2')
+    expect(findByTestId(row, 'quota-account-hint')!.textContent).toContain('Recommended: Other (90% left)')
+  })
+
+  it('omits quota badges and switch hints for room runs whose platform matches no room member', async () => {
+    useBotStore.setState({
+      bots: [makeBot('bot-1', 'Muse Writer')],
+      accounts: {
+        'acc-bot-1': {
+          id: 'acc-bot-1',
+          platformId: 'meta-muse',
+          label: 'Muse #2',
+          displayName: 'Muse #2',
+          handle: '@muse2',
+          status: 'online'
+        }
+      }
+    })
+    useQuotaSnapshotStore.setState({
+      muse: { 'acc-bot-1': museSnap(92, 42 * 60_000) },
+      loadedAt: { 'acc-bot-1': NOW }
+    })
+    const crossPlatformRoomRun: DesktopLiveRunView = {
+      ...ROOM_RUN,
+      botId: '',
+      botName: 'Grok',
+      platformId: 'grok'
+    }
+    seedRuns([crossPlatformRoomRun])
+    await act(async () => {
+      root!.render(createElement(LiveRunsOverviewPanel, { now: NOW, sync: false }))
+    })
+
+    const row = findByTestId(host, 'live-run-room:room-1')!
+    expect(findByTestId(row, 'live-run-quota')).toBeUndefined()
+    expect(findByTestId(row, 'quota-account-hint')).toBeUndefined()
   })
 
   it('renders the localized empty state across all 6 locales', async () => {

@@ -4,7 +4,13 @@ name: Release
 # publish. Flow, designed so parallel jobs never race to create the release
 # (the old 422 "already_exists" error):
 #   1. prepare  – check the tag matches package.json, create a DRAFT release
-#   2. build    – macOS, Windows, and Linux upload into that draft (releaseType: draft)
+#   2. build    – macOS, Windows, and Linux upload into that draft (releaseType: draft).
+#                 When SignPath secrets/variables are configured (see
+#                 docs/release-signing.md), the Windows leg builds without
+#                 publishing, submits the .exe files to SignPath (manual
+#                 approval, up to 2 h), rebuilds .blockmap + latest.yml,
+#                 verifies Authenticode, and only then uploads. Without them it
+#                 publishes unsigned Windows artifacts exactly as before.
 #   3. publish  – once every file is there, flip the draft to published
 on:
   push:
@@ -12,6 +18,9 @@ on:
 
 permissions:
   contents: write
+  # SignPath's submit-signing-request action reads workflow job details and
+  # downloads the uploaded unsigned artifact with GITHUB_TOKEN.
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -99,10 +108,52 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      # `secrets` is not allowed in step `if:` expressions, so map the SignPath
+      # secret + variables into env here and gate every Windows signing step on
+      # `steps.signpath.outputs.enabled`. All absent → unsigned build (today's
+      # behavior). Partially configured → fail closed so a typo never ships an
+      # unsigned release silently.
+      - name: Check SignPath Windows signing configuration
+        id: signpath
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+        run: |
+          set -euo pipefail
+          required=(
+            SIGNPATH_API_TOKEN
+            SIGNPATH_ORGANIZATION_ID
+            SIGNPATH_PROJECT_SLUG
+            SIGNPATH_SIGNING_POLICY_SLUG
+            SIGNPATH_ARTIFACT_CONFIGURATION_SLUG
+          )
+          present=()
+          missing=()
+          for name in "${required[@]}"; do
+            if [ -n "${!name:-}" ]; then present+=("$name"); else missing+=("$name"); fi
+          done
+          if [ "${#present[@]}" -eq 0 ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SignPath Windows code signing is not configured; publishing unsigned Windows artifacts (see docs/release-signing.md)."
+          elif [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::SignPath Windows code signing is partially configured; missing: ${missing[*]}. Refusing to publish unsigned Windows binaries."
+            exit 1
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "SignPath Windows code signing is enabled (project=$SIGNPATH_PROJECT_SLUG, policy=$SIGNPATH_SIGNING_POLICY_SLUG, artifact-configuration=$SIGNPATH_ARTIFACT_CONFIGURATION_SLUG)."
+          fi
       - name: Build and upload to the draft release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # When SignPath is enabled on Windows, build locally (--publish never)
+          # so unsigned .exe files never reach the draft release.
+          PUBLISH_MODE: ${{ steps.signpath.outputs.enabled == 'true' && 'never' || 'always' }}
           # Optional signing. Empty secrets → unsigned build.
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -127,10 +178,145 @@ jobs:
             trap 'rm -f "$KEY_FILE"' EXIT
           fi
           if [ -z "$WIN_CSC_LINK" ]; then unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; fi
+          if [ "$PUBLISH_MODE" = "never" ]; then
+            # SignPath is the single Windows signer; do not also PFX-sign in electron-builder.
+            unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
+          fi
           # electron-builder falls back to CSC_LINK on Windows: never sign the
           # .exe with the Apple certificate.
           if [ "$RUNNER_OS" = "Windows" ]; then unset CSC_LINK CSC_KEY_PASSWORD; fi
-          npx electron-builder --config electron-builder.config.cjs ${{ matrix.target }} --publish always
+          npx electron-builder --config electron-builder.config.cjs ${{ matrix.target }} --publish "$PUBLISH_MODE"
+      - name: Stage unsigned Windows executables for SignPath
+        id: win_stage
+        if: runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          SETUP_EXE="BotArk-Setup-${VERSION}-x64.exe"
+          PORTABLE_EXE="BotArk-Portable-${VERSION}-x64.exe"
+          STAGE_DIR="$RUNNER_TEMP/signpath-unsigned"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          for name in "$SETUP_EXE" "$PORTABLE_EXE"; do
+            if [ ! -f "release/$name" ]; then
+              echo "::error::expected Windows artifact release/$name was not built"
+              ls -la release
+              exit 1
+            fi
+            cp "release/$name" "$STAGE_DIR/$name"
+          done
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "setup_exe=$SETUP_EXE" >> "$GITHUB_OUTPUT"
+          echo "portable_exe=$PORTABLE_EXE" >> "$GITHUB_OUTPUT"
+          echo "stage_dir=$STAGE_DIR" >> "$GITHUB_OUTPUT"
+          ls -la "$STAGE_DIR"
+      # Uploading a directory places the two .exe files at the root of the
+      # artifact ZIP, matching the <zip-file> Artifact Configuration in
+      # docs/release-signing.md.
+      - name: Upload unsigned Windows executables for SignPath
+        id: signpath_upload
+        if: runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: botark-windows-unsigned-${{ steps.win_stage.outputs.version }}
+          path: ${{ steps.win_stage.outputs.stage_dir }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Submit SignPath signing request (waits for manual approval)
+        id: signpath_submit
+        if: runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.signpath_upload.outputs.artifact-id }}
+          wait-for-completion: true
+          # SignPath Foundation OSS releases require manual approval by an Approver.
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed
+          parameters: |
+            version: ${{ toJSON(steps.win_stage.outputs.version) }}
+      - name: Record SignPath signing request link
+        if: always() && runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true' && steps.signpath_upload.outcome == 'success'
+        shell: bash
+        env:
+          SIGNING_REQUEST_URL: ${{ steps.signpath_submit.outputs.signing-request-web-url }}
+          SIGNING_REQUEST_ID: ${{ steps.signpath_submit.outputs.signing-request-id }}
+        run: |
+          {
+            echo "### SignPath Windows signing request"
+            if [ -n "$SIGNING_REQUEST_URL" ]; then
+              echo "- Approval / status page: $SIGNING_REQUEST_URL"
+            else
+              echo "- No signing request URL was returned (the submit step failed before SignPath created a request)."
+            fi
+            if [ -n "$SIGNING_REQUEST_ID" ]; then
+              echo "- Signing request ID: \`$SIGNING_REQUEST_ID\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Install signed executables and refresh blockmap + latest.yml
+        if: runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/signpath-finalize-windows.mjs \
+            --release-dir release \
+            --signed-dir "$RUNNER_TEMP/signpath-signed" \
+            --version "${{ steps.win_stage.outputs.version }}"
+          cat release/latest.yml
+      - name: Verify Authenticode signatures on Windows executables
+        if: runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exes = @(Get-ChildItem -Path 'release' -Filter '*.exe' -File)
+          if ($exes.Count -eq 0) {
+            Write-Host '::error::No .exe files found in release/ to verify'
+            exit 1
+          }
+          $failed = $false
+          foreach ($exe in $exes) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<none>' }
+            Write-Host "$($exe.Name): Status=$($sig.Status) Signer=$subject"
+            if ($sig.Status -ne 'Valid') {
+              Write-Host "::error::$($exe.Name) Authenticode status is '$($sig.Status)' ($($sig.StatusMessage)); expected 'Valid'"
+              $failed = $true
+            } elseif ($subject -notmatch 'SignPath Foundation') {
+              Write-Host "::error::$($exe.Name) signer '$subject' does not contain 'SignPath Foundation'"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+      - name: Upload signed Windows artifacts to the draft release
+        if: runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SETUP_EXE: ${{ steps.win_stage.outputs.setup_exe }}
+          PORTABLE_EXE: ${{ steps.win_stage.outputs.portable_exe }}
+        run: |
+          set -euo pipefail
+          files=("release/$SETUP_EXE" "release/$SETUP_EXE.blockmap" "release/$PORTABLE_EXE" "release/latest.yml")
+          for f in "${files[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::expected signed artifact $f is missing"
+              exit 1
+            fi
+          done
+          gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          echo "$assets"
+          for name in "$SETUP_EXE" "$SETUP_EXE.blockmap" "$PORTABLE_EXE" "latest.yml"; do
+            if ! grep -Fxq "$name" <<<"$assets"; then
+              echo "::error::uploaded asset $name was not found on release $TAG"
+              exit 1
+            fi
+          done
 
   android:
     needs: prepare

@@ -64,7 +64,34 @@ later wait/read failure is reported as "accepted, no reply" so the message
 is never silently re-sent. A `timed_out` wait likewise resolves as
 no-reply rather than an error.
 
-## Limitations (first slice)
+## Collaboration rooms
+
+Orca bots join collaboration rooms like any other platform. Every room
+turn goes through a **dedicated per-room chat** — never the owner's Home
+chat:
+
+- Before a member's first turn, BotArk resolves its room chat: an existing
+  chat id persisted with the room member is re-validated (`orca bot chats
+  --bot <name> --json`), and must still exist, be open, and explicitly not
+  Home (`home: false`); otherwise a fresh dedicated chat is created with
+  `orca orchestration send --to bot:<name> --chat new --type handoff`, and
+  the exact created chat is verified from the send result / before-after
+  chat-list diff (never guessed by recency).
+- The turn itself is sent with `orca agent send orca_session_id:<chatId>`
+  and awaited with `orca agent wait` exactly like a 1-1 chat. The member's
+  persisted session id doubles as its room chat binding, so follow-up turns
+  reuse the same dedicated chat; clearing the room transcript (or branching
+  a room) resets it and the next turn ensures a chat again.
+- Main-side validation re-lists the bot's chats before every room send and
+  rejects missing, closed, Home (`home: true`), or home-unspecified chats as
+  room targets, so room prompts can never land in the owner's Home
+  conversation even if a stale binding is somehow persisted. Writing a
+  replacement chat resets the member's context cursor so the new chat gets
+  the full brief and room history, not a delta prompt.
+- History sync stays on the Home chat for the 1-1 conversation; room
+  transcripts are local to BotArk.
+
+## Limitations
 
 - **Approvals / "needs you"** are not exposed by the documented CLI
   surface yet; answer them in the Orca app. This is the main follow-up.
@@ -76,9 +103,7 @@ no-reply rather than an error.
   rejects `--`-prefixed bot names, paired hosts, and message texts with a
   clear validation error instead of letting the CLI reinterpret them.
 - One Orca bot per BotArk bot; add the platform again for another bot/host.
-- Orca bots are 1-1 only for now: they are excluded from collaboration rooms
-  (so room transcripts and `[TOOL]` prompts never land in a bot's personal
-  Home chat).
+- Today bots stay 1-1 only (no room support).
 
 ## Phone sync (iOS / Android companions)
 
@@ -100,8 +125,8 @@ entries) in favor of full filtered snapshots, and skips Orca live events.
 The offline `.botark-sync` bundle likewise omits Orca, since bundle import
 has no capability handshake; live sync adds Orca back for updated apps.
 When creating collaboration rooms from the phone (`room-create-v1`), Orca bots
-remain excluded because they are 1-1 only on desktop, keeping room transcripts
-and `[TOOL]` prompts out of their personal Home chat.
+are eligible members like any other platform; their room traffic follows the
+same dedicated-chat routing described above.
 
 ## Schema verification
 

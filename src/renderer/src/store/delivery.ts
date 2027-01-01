@@ -1,4 +1,6 @@
 import { isSupersededTurnError as isSupersededTransportError } from "@adapters/sendFailure"
+import type { PlatformId } from "@adapters/types"
+import { FO_SEND_HARD_TIMEOUT_MS } from "@shared/fo"
 import type { BotAccount, ChatMessage } from "@/types"
 
 /**
@@ -7,6 +9,15 @@ import type { BotAccount, ChatMessage } from "@/types"
  * only catches a call that never settles at all.
  */
 export const SEND_HARD_TIMEOUT_MS = 12 * 60_000
+
+/**
+ * Hard send timeout per platform. Fo's adapter waits up to `ask_fo` (75 s)
+ * plus a 15 min polling deadline, so the store must outlast it and let the
+ * adapter's own terminal status (reply / no-reply / stopped) win.
+ */
+export function sendHardTimeoutMs(platformId?: PlatformId): number {
+  return platformId === 'fo' ? FO_SEND_HARD_TIMEOUT_MS : SEND_HARD_TIMEOUT_MS
+}
 
 export const SEND_TIMEOUT_TEXT = "发送超时，可能已经送达；重试前先确认对方是否收到"
 export const SEND_STILL_PENDING_TEXT = "发送超时，可能已经送达；正在等待原发送完成"

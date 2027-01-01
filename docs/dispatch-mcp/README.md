@@ -1,17 +1,21 @@
 # Dispatch MCP Connector: Cloudflare Tunnel, Tailscale & Cloudflare Access
 
-BotArk's **Cross-platform dispatch (MCP connector)** lets ChatGPT / Dot (or any MCP client that sends a Bearer token) delegate single tasks to your allowlisted Grok Bot agents.
+BotArk's **Cross-platform dispatch (MCP connector)** lets ChatGPT / Dot, Claude, Cursor, or any MCP client / local script that sends a Bearer token delegate single tasks to your allowlisted **Grok Bot agents**, **stateless API-key bots** (Google Gemini, Qwen, Doubao), and **local collaboration rooms**.
 
 You can publish the connector in four ways (Settings → Cross-platform dispatch → **Public tunnel & Cloudflare Access**):
 
 | Mode | Endpoint | Best for |
 | :--- | :--- | :--- |
-| **Off** | Loopback only (`http://127.0.0.1:<port>/mcp`) | Local MCP clients / reverse proxies on the same machine. Switching to **Off** immediately kills any running tunnel or `tailscale serve` rule BotArk created. |
-| **Quick tunnel** | `https://<random>.trycloudflare.com/mcp` | Zero-setup temporary testing. New URL on every start; auto-closes after 15 minutes of inactivity. |
-| **Named domain** | `https://mcp.example.com/mcp` (your domain) | Stable MCP URL for ChatGPT / Dot custom connectors, with optional **Cloudflare Access (Zero Trust)** origin verification. |
+| **Off (default)** | Loopback only (`http://127.0.0.1:<port>/mcp`) | Local MCP clients / reverse proxies on the same machine. Enabling the connector uses this mode by default; switching to **Off** immediately kills any running tunnel or `tailscale serve` rule BotArk created and revokes public quick-tunnel opt-in. |
+| **Quick tunnel (explicit opt-in)** | `https://<random>.trycloudflare.com/mcp` | Zero-setup temporary testing over the public internet. Requires clicking **Expose via public Cloudflare tunnel** (or selecting **Quick tunnel**) and approving a risk confirmation. New URL on every start; auto-closes after 15 minutes of inactivity. |
+| **Named domain** | `https://mcp.example.com/mcp` (your domain) | Stable public MCP URL for ChatGPT / Dot custom connectors, with optional **Cloudflare Access (Zero Trust)** origin verification. |
 | **Tailscale** | `http://<100.x.y.z>:<port>/mcp` or `https://<machine>.<tailnet>.ts.net/mcp` | Private access from devices on your **tailnet only** — never exposed to the public internet. |
 
-Named tunnels and Tailscale mode are **off by default** and only start when you explicitly click **Enable connector** (and approve the desktop confirmation). BotArk stops and kills `cloudflared` (and removes any `tailscale serve` rule it created) immediately when you click **Stop connector**, switch modes, purge/sign out an allowlisted Grok account, or quit BotArk.
+All public and tailnet tunnels are **off by default**: clicking **Enable connector** alone listens on `127.0.0.1` only and never spawns `cloudflared`.
+
+- **Public Cloudflare quick tunnels require explicit opt-in:** Clicking **Expose via public Cloudflare tunnel** (or selecting **Quick tunnel**) opens a desktop risk confirmation explaining that the `trycloudflare.com` URL is reachable from the public internet, that every request still requires your 256-bit Bearer token (only allowlisted agents and category approval policies apply), and that the tunnel auto-closes when idle or stopped. Your explicit choice (`publicTunnelOptIn`) is stored separately from the connector's running state, so stopping and re-enabling the connector respects that preference, while switching Tunnel mode to **Off** revokes it (returning to **Quick tunnel** prompts for confirmation again).
+- **Upgrade migration:** Older BotArk versions defaulted `tunnelMode` to `'quick'` and wrote it to disk on any settings save, so an existing `tunnelMode: 'quick'` without an explicit `publicTunnelOptIn: true` record is ambiguous. On upgrade, BotArk safely migrates that implicit default to **Off** (local-only) and displays a one-line notice in Settings with a one-click path to opt back in. Explicit **Named domain** and **Tailscale** configurations are preserved unchanged.
+- BotArk stops and kills `cloudflared` (and removes any `tailscale serve` rule it created) immediately when you click **Stop connector**, switch modes, purge/sign out an allowlisted Grok account, or quit BotArk.
 
 ## Tailscale Mode (Tailnet-Only)
 
@@ -98,10 +102,11 @@ Cloudflare Access adds identity-aware authentication at Cloudflare's edge, and *
 
 ## 3. Connect from ChatGPT / Dot
 
-1. Check at least one Grok Bot agent under **Allowed Grok Bot agents**.
-2. Click **Enable connector** and confirm the desktop prompt.
-3. Copy the **HTTPS MCP URL** (e.g. `https://mcp.example.com/mcp`) and **Bearer token**.
-4. In ChatGPT / Dot → **Settings → Connectors → Developer mode**, add a custom MCP server with that URL and Bearer token authentication.
+1. Check at least one bot or room under **Allowed bots & rooms**.
+2. Under **Public tunnel & Cloudflare Access**, explicitly choose how ChatGPT / Dot will reach BotArk — **Expose via public Cloudflare tunnel** (and approve the risk confirmation), **Named domain**, or **Tailscale**. Leaving Tunnel mode at **Off** keeps the connector on `127.0.0.1` only for local MCP clients.
+3. Click **Enable connector** and confirm the desktop prompt.
+4. Copy the **HTTPS MCP URL** (e.g. `https://mcp.example.com/mcp` or `https://<random>.trycloudflare.com/mcp`) and **Bearer token**.
+5. In ChatGPT / Dot → **Settings → Connectors → Developer mode**, add a custom MCP server with that URL and Bearer token authentication.
 
 ## 4. Agent-Built Mini Apps (Compute-Only Sandbox)
 
@@ -133,15 +138,16 @@ Authorized external AI callers can inspect local collaboration rooms, read redac
 
 ### Exact scope-derivation rules (fail-closed)
 
-Dispatch tokens scope **agents** (`{ accountId, agentId }` pairs); there is no separate room-scope list. Room and run visibility is derived conservatively from the caller's live effective scope (`connector allowlist ∩ token allowlist`):
+Dispatch tokens scope **typed delegation targets** (see §7): Grok Bot agents (`{ accountId, agentId }`), stateless API-key bots (`{ kind: 'bot', platformId, accountId }` for `gemini` / `qwen` / `doubao`), and explicitly allowlisted local collaboration rooms (`{ kind: 'room', roomId }`). Room and run visibility is derived conservatively from the caller's live effective scope (`connector allowlist ∩ token allowlist`):
 
-1. **Local room visibility (`isRoomVisibleToScope`):** A local collaboration room is visible **if and only if** it has at least one bot member **and every bot member's exact `(accountId, agentId)` pair** is in the caller's effective scope.
-   - A room containing even one unauthorized bot, a bot on a platform outside the connector allowlist, or a bot with no pinned `agentId` is **completely invisible** — it cannot be listed, read, or stopped by that token.
-   - An empty room (0 bot members) is never visible (removing the last member never widens access).
+1. **Local room visibility (`isRoomVisibleToScope`):** A local collaboration room is visible when **either** it is explicitly allowlisted as a `{ kind: 'room', roomId }` target in the caller's effective scope, **or** it has at least one bot member **and every bot member** matches an allowlisted bot target (exact `(accountId, agentId)` for Grok, exact `(platformId, accountId)` for stateless API bots).
+   - A room that is neither explicitly allowlisted nor fully covered by allowed member bots — including a room containing even one unauthorized bot or a bot with no pinned `agentId` — is **completely invisible**; it cannot be listed, read, delegated to, or stopped by that token.
+   - An empty room (0 bot members) is never visible via member derivation (removing the last member never widens access).
    - Out-of-scope and nonexistent rooms return the identical `room_not_found` error so callers cannot probe for room existence.
 2. **Live run visibility (`isRunInScope`):**
-   - **`bot` runs** (direct bot sends and delegated `delegate_task` runs) are visible/stoppable only when their exact `(accountId, agentId)` pair is in the caller's effective scope.
-   - **`room` runs** are visible/stoppable only when the entire room is visible under rule 1. If the room cannot be resolved (deleted or desktop window unavailable), the run is treated as out of scope.
+   - **Main-owned delegated runs** (`delegate_task`) are visible/stoppable only when their exact canonical target id is in the caller's effective scope — a token scoped to a fresh Meta Muse target (`bot:meta-muse:<accountId>`) can never see or stop a continuable-conversation delegation (`session:meta-muse:<accountId>:<sessionId>`) on the same account, and vice versa.
+   - **Renderer-reported `bot` runs** (direct bot sends) are visible/stoppable only when their exact bot target (`(accountId, agentId)` for Grok, `(platformId, accountId)` for stateless API bots and fresh Meta Muse, or exact `(meta-muse, accountId, sessionId)` for a continuable conversation) is in the caller's effective scope.
+   - **`room` runs** are visible/stoppable only when the room is visible under rule 1. If the room cannot be resolved (deleted or desktop window unavailable), the run is treated as out of scope. A continuable-conversation target never grants room visibility via member derivation.
 3. **PeerSync multi-owner rooms are excluded by default.** `list_rooms` and `get_room_messages` read only local collaboration rooms (`useRooms`); PeerSync rooms live in a separate multi-owner store and have no per-token room scope, so they are never exposed.
 4. **`stop_run` pre-flight and re-validation:** `stop_run` verifies token state, run existence, and scope **before** opening any Decision Inbox card (out-of-scope and unknown runs return the identical `run_not_found`), then re-validates token revocation, the latest `manage` policy, live scope, and run existence again after approval.
 
@@ -212,3 +218,105 @@ Truthiness accepts `1`, `true`, `yes`, or `on` (case-insensitive).
   # Verify liveness
   curl -fsS http://127.0.0.1:18765/healthz
   ```
+
+## 7. Supported Delegation Targets (#376)
+
+Beyond Grok Bot agents, the Dispatch MCP connector can delegate `delegate_task` calls to **Meta Muse accounts** (fresh isolated sessions), **explicitly allowlisted continuable Meta Muse conversations**, **stateless API-key bots**, and **local collaboration rooms**. Every target must still be explicitly allowlisted in **Settings → Cross-platform dispatch → Allowed bots & rooms** (and, for scoped named tokens, included in that token's target scope).
+
+### Target model & canonical `agent_id`
+
+`list_agents` returns `{ agents: [{ id, name, description, kind, platform, mode? }] }` where `kind` is `"bot"`, `"session"`, or `"room"`, and `mode` is `"fresh"` (isolated per task) or `"continue"` (appends to an existing Meta Muse conversation):
+
+| Target | Persisted allowlist entry | Canonical `agent_id` | `mode` | Execution path |
+| :--- | :--- | :--- | :--- | :--- |
+| **Grok Bot agent** | `{ accountId, agentId }` | `<accountId>:<agentId>` | `fresh` | Fresh `StartFreshGrokBotConversation` per task (existing path) |
+| **Google Gemini (API Key)** | `{ kind: "bot", platformId: "gemini", accountId }` | `bot:gemini:<accountId>` | `fresh` | `isolatedGeminiComplete` — history-free, tool-free, file-free, ephemeral |
+| **Qwen (API Key)** | `{ kind: "bot", platformId: "qwen", accountId }` | `bot:qwen:<accountId>` | `fresh` | `isolatedQwenComplete` — history-free, tool-free, file-free, ephemeral |
+| **Doubao (API Key)** | `{ kind: "bot", platformId: "doubao", accountId }` | `bot:doubao:<accountId>` | `fresh` | `isolatedDoubaoComplete` — history-free, tool-free, file-free, ephemeral |
+| **Meta Muse (fresh)** | `{ kind: "bot", platformId: "meta-muse", accountId }` | `bot:meta-muse:<accountId>` | `fresh` | `runDelegatedMuseTask` — brand-new Muse `session.start` per task, task text only, Sentinel approvals fail closed |
+| **Meta Muse conversation (continuable, explicit opt-in)** | `{ kind: "session", platformId: "meta-muse", accountId, sessionId }` | `session:meta-muse:<accountId>:<sessionId>` | `continue` | `runDelegatedMuseSessionTask` — appends only the new task text to that exact `sessionId`, returns only the post-delegation reply, single-flight per conversation, Sentinel approvals fail closed |
+| **Local collaboration room** | `{ kind: "room", roomId }` | `room:<roomId>` | *(omitted)* | Posts only the single task text through the room's normal orchestration (`submitBrief`) |
+
+- **Migration (fail closed, zero widening):** existing Grok-only configs (`{ accountId, agentId }`) and existing fresh Meta Muse targets load and round-trip **byte-identically**; no room, Meta Muse, continuable conversation, or other target is ever synthesized on upgrade. A `bot:meta-muse:<accountId>` target never grants access to any existing conversation. Unknown `kind` values, non-delegatable `platformId` values (including `fo`), an unexpected `agentId` on an account-scoped or session platform, and malformed ids (`__proto__`, `constructor`, `prototype`, `.`/`..` or any `..` segment in a `sessionId`, `/`, `\`, `:`, control characters, lone surrogates, overlong strings) are dropped on load.
+- **Bare-id shorthand:** a bare `agentId` (Grok), `accountId` (stateless bot or fresh Meta Muse), or `roomId` (room) is accepted by `delegate_task` only when it uniquely matches exactly one allowlisted target across all kinds. **Continuable conversations have no bare-id shorthand**: callers must pass the exact `session:meta-muse:<accountId>:<sessionId>` id returned by `list_agents`, so neither a bare `accountId` nor a bare `sessionId` can ever resolve to a continuable conversation.
+- **Per-account proxy (fail closed):** Grok, Gemini, Qwen, Doubao, and Meta Muse tasks resolve that account's proxy before any network I/O; an unreadable configured proxy throws `ProxyConfigUnreadableError` and **never** silently falls back to a direct connection. For Meta Muse, BotArk additionally locks the account's Chromium partition to a blackhole proxy (`applyProxyToPartition`) before the HTTPS control plane is touched, and the native Noise WebSocket resolves its own proxy agent (`createProxyAgent`) on every connect.
+- **Account removal:** removing or signing out a Grok, Gemini, Qwen, Doubao, or Meta Muse account tears down a running connector and strips that account's targets — including its continuable conversations — from the allowlist and every token scope; a removed account is also re-checked at execution time and refused.
+
+### Room delegation semantics
+
+- Allowlisting a room in **Allowed bots & rooms → Collaboration rooms** lets external callers delegate a single task to that room via `delegate_task` with `agent_id: "room:<roomId>"`.
+- The task runs through the existing room orchestration loop, so the room's own **mode** (Auto / Manual @), **coordinator**, **round limit** (#258), **relay caps** (#339), **stall reminder** (#367), and **per-directory workspace auto-approval rules** (#347) all apply unchanged.
+- **Manual @ rooms:** if a room is in Manual @ mode without a coordinator, the task text must `@mention` a member; otherwise the call fails with a clear error.
+- **Busy / paused rooms fail safely:** delegation never interrupts an active turn, never clears queued room messages, and refuses a room paused on a round/relay/stall guard with a clear error.
+- **Reply & isolation:** `get_task_result` returns only the non-excluded messages appended **after** the delegated post (formatted as `Author: text`, with `[TOOL]` rows, `Tool` results, secret/vault rows, and notices stripped and secret-shaped values redacted). Earlier room history and every other room's transcript are never returned.
+- **Abort on revocation / stop:** revoking the caller's token, calling `stop_run`, or stopping the connector immediately stops the room run **only if** it is still that delegation's tagged run, so a later user turn in the same room is never interrupted.
+
+### Meta Muse delegation semantics & isolation boundary
+
+Meta Muse is **opt-in**: existing configs never gain Muse access on upgrade, and a Muse account is only reachable after you check it under **Allowed bots & rooms → Other platform bots** (and include it in a scoped named token's scope, when used).
+
+- **What is isolated:** every `delegate_task` call to `bot:meta-muse:<accountId>` allocates a **brand-new Muse session** via `session.start` (`{ origin: "fresh", lifecycle: "persistent" }`) with **no prior session id**, and sends **only** the single delegated task text into it. BotArk never lists the account's sessions, never reads the user's active Muse session id, never reads BotArk chat messages, and never reads `chat.history` for any pre-existing conversation (the streamer's own reply-recovery read is scoped strictly to the freshly created session id). Concurrent delegations each get their own distinct session, and each reply is matched strictly to its own session id.
+- **Your open Muse chat is untouched:** delegated Muse turns run in the main process against the shared native Noise gateway — they never enter `MuseSessionManager`'s single-flight interactive turn slot, never change the selected session in the BotArk UI, and never inject the delegated exchange into your visible BotArk transcript (matching Grok's fresh-conversation delegation).
+- **What is NOT isolated (Muse cloud side):** the new session is a real session **created inside your Muse account** (one per delegated task, visible in your Muse session list and subject to Muse's own retention). Muse's servers still apply your account-level cloud settings — such as memories, instructions/briefs, connected connectors, trust levels, and usage quota — to that new session. BotArk cannot strip server-side account context; it only guarantees that no local BotArk/Muse conversation history is sent.
+- **Sentinel approvals fail closed:** BotArk has no auto-approval path for Muse Sentinel cards, and Dispatch MCP exposes no tool that can decide one (`credentials` and `payment` remain hard-denied). If a delegated Muse turn raises a Sentinel approval (`needs_approval` activity or an approval task status), BotArk **immediately cancels that Muse run upstream (`chat.cancel`) and fails the task** with an explanatory error instead of waiting on or granting the operation. The approval card still appears in your Decision Inbox so you can inspect what Muse attempted and run the task interactively if you actually want it. Interactive Muse chats and local room turns keep their normal Decision Inbox approval flow unchanged.
+- **Abort on revocation / stop:** revoking or rotating the caller's token, calling `stop_run`, hitting the delegation timeout, or stopping the connector aborts the delegated turn and sends `chat.cancel` for that fresh session id so the Muse run does not keep running unattended.
+- **Requires the desktop window:** Muse account discovery and the shared native gateway live with the BotArk desktop window; if it is closed, Muse targets fail closed with a clear error rather than falling back to any other transport.
+
+### Continuable Meta Muse conversations (explicit per-conversation opt-in)
+
+By default every Muse delegation is a fresh isolated session (`mode: "fresh"`). If you want an external agent to build on an **existing** Muse conversation, you can allowlist that **specific conversation** under **Settings → Cross-platform dispatch → Allowed bots & rooms → Continuable Meta Muse conversations**. The picker lists your signed-in Muse accounts' conversations (title + last-updated time) via Muse `sessions.list`.
+
+- **Privacy implication (read before checking a conversation):** the external agent **participates in that conversation's history** — Muse's server-side continuity means the conversation's earlier messages shape its replies, and every delegated task and reply is appended to that conversation in your Muse account. Settings shows a localized warning next to the picker. There is **no** "expose all conversations" switch: each continuable conversation is allowlisted individually, and unchecking one (or removing it from a scoped token) revokes access immediately.
+- **What `delegate_task` sends and returns:** BotArk sends **only** the new task text to that exact `sessionId` (`chat.stream` with `session_id`, zero `session.start` calls). `delegate_task` / `get_task_result` return **only** the assistant reply produced **after** that delegation — BotArk never dumps earlier conversation history to the caller, its reply-recovery read refuses timestamp-based backfill of earlier bubbles, and no MCP history-reading tool is exposed for Muse conversations.
+- **Busy-session rule (`session_busy`):** BotArk never interleaves two turns into one Muse conversation. If you are actively chatting in that conversation in BotArk (direct chat, room turn, or option-widget tap) or another delegation to that same conversation is still in flight, `delegate_task` fails cleanly with `error_code: "session_busy"` (re-checked immediately before the send is dispatched). Conversations on the same account remain independent, and fresh-session delegations are unaffected.
+- **Deleted conversation / signed-out account:** if Muse reports the conversation no longer exists (or acknowledges a different session), the task fails cleanly with `error_code: "session_not_found"` — BotArk never falls back to creating a fresh draft session. A conversation that disappears upstream is omitted from `list_agents` and shown as unavailable in Settings so you can uncheck it; signing out or removing the Muse account strips all of its targets.
+- **Every fresh-mode safeguard still applies:** fail-closed Sentinel approvals (`chat.cancel` for that exact `sessionId` + `MUSE_DISPATCH_APPROVAL_ERROR`, zero `egress.approval.decide`, even under concurrent activity on the same account), immediate abort on token revocation/rotation or `stop_run`, fail-closed per-account proxy, `send = Ask every time` default, hard-denied `credentials`/`payment`, and strict per-token target scoping (a token scoped to `bot:meta-muse:<accountId>` cannot reach `session:meta-muse:<accountId>:<sessionId>`, and vice versa).
+- **Audit trail:** every `delegate_task` entry in the local `0600` redacted audit log records `targetMode: "fresh"` or `"continue"` (shown as a **Fresh** / **Continue** badge in Settings) alongside the canonical target id.
+
+### Included vs excluded platforms (Phase 1)
+
+| Platform | Direct `delegate_task` target | Inside a delegated room | Reason |
+| :--- | :--- | :--- | :--- |
+| Grok Bot (`grok`) | ✅ | ✅ | Fresh isolated conversation per task |
+| Google Gemini API (`gemini`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
+| Qwen API (`qwen`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
+| Doubao API (`doubao`) | ✅ | ✅ | Existing stateless, history-free, tool-free completion; fail-closed proxy |
+| Meta Muse (`meta-muse`) | ✅ (opt-in; fresh per task, or explicit per-conversation continuation) | ✅ | Default: brand-new Muse `session.start` per task with only the task text (no BotArk/user chat history shared; your open Muse chat is untouched). Optional: explicitly allowlist individual existing conversations (`mode: "continue"`) so external agents can append to them. Sentinel approvals fail closed (`chat.cancel`, never auto-approved); fail-closed proxy. Subject to the Muse account's own cloud-side settings/quota. |
+| **Fo by Wajo (`fo`)** | ❌ | ❌ | Places real-world phone calls, sends email, and makes bookings/purchases (side-effecting). Refused as a direct target and as a member of any delegated room (Fo is also excluded from collaboration rooms generally). |
+| **Gemini Web (`gemini-web`)** | ❌ | ❌ | Send path drives an interactive embedded `WebContentsView` session and reuses Google account threads and web tools. Refused as a direct target and as a member of any delegated room (hidden from Settings and `list_agents`, and refused at execution time). |
+| Antigravity, Cue, Dot, DS Bot, Hark, Hermes, Orca, Today | ❌ | ✅ (existing local room behavior) | Their only send path reuses the user's active conversation/session (and may prepend project briefs or run host/cloud tools), which would violate the fresh-isolated-session invariant for direct external delegation. Inside a room they continue to run under the room's own local orchestration rules. |
+
+### Local CLI / script usage (loopback or headless mode)
+
+The connector speaks standard MCP **Streamable HTTP** (`POST /mcp`, stateless JSON responses), so any local script or CLI agent can call it directly with `curl` — no tunnel required:
+
+1. In **Settings → Cross-platform dispatch**, leave **Tunnel mode = Off** (loopback `127.0.0.1` only), check your targets under **Allowed bots & rooms**, click **Enable connector**, and copy the **MCP URL** (`http://127.0.0.1:<port>/mcp`) and **Bearer token** (or issue a scoped named token per script). For unattended servers, use `BOTARK_DISPATCH_AUTOSTART=1` with `BOTARK_DISPATCH_PORT` and `BOTARK_DISPATCH_TOKEN_SHA256` (see section 6).
+2. Call `list_agents`, `delegate_task`, and `get_task_result`:
+
+   ```bash
+   MCP_URL="http://127.0.0.1:18765/mcp"
+   TOKEN="<your-bearer-token>"
+
+   # 1. Discover allowlisted bots and rooms (id, kind, platform)
+   curl -fsS "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}'
+
+   # 2. Delegate one self-contained task to a room (or "bot:meta-muse:<accountId>" / "bot:qwen:<accountId>" / "<acc>:<agentId>")
+   curl -fsS "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delegate_task","arguments":{"agent_id":"room:<roomId>","task":"Draft the release checklist"}}}'
+
+   # 3. If status is "running", poll with the returned task_id
+   curl -fsS "$MCP_URL" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json, text/event-stream" \
+     -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_task_result","arguments":{"task_id":"<task_id>"}}}'
+   ```
+
+Every CLI/script call goes through the exact same Bearer auth, per-token scope, per-category Decision Inbox policies (`send = Ask every time` by default), hard-denied `credentials`/`payment` categories, and local `0600` redacted audit log as ChatGPT / Dot.

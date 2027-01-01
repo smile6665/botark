@@ -5,6 +5,9 @@ import { BrowserWindow, dialog, ipcMain } from 'electron'
 import {
   DISPATCH_MCP_CHANNEL,
   DISPATCH_MCP_DECISIONS_CHANGED_CHANNEL,
+  dispatchBotPlatform,
+  isDispatchBotTarget,
+  isDispatchRoomTarget,
   type DispatchAgentTarget,
   type DispatchMcpRequest,
   type DispatchMcpStateView,
@@ -33,7 +36,6 @@ import {
 } from './cloudflaredTunnel'
 import { DispatchApprovalCoordinator, DISPATCH_APPROVAL_DEFAULT_TIMEOUT_MS } from './dispatchApprovals'
 import { DispatchAuditLog } from './dispatchAuditLog'
-import { listGrokAgentsForAccounts, runDelegatedGrokTask } from './dispatchGrok'
 import { effectiveDispatchTargets, isHardDeniedDispatchCategory, resolveDispatchCategoryPolicy, sanitizeDispatchCategoryPolicies } from './dispatchPolicy'
 import {
   clearDispatchRuntimeState,
@@ -43,6 +45,11 @@ import {
   registerDispatchRuntimeIpc,
   stopRendererRun
 } from './dispatchRuntimeBridge'
+import {
+  listAllDispatchTargetOptions,
+  listAllowedDispatchTargets,
+  runDelegatedDispatchTask
+} from './dispatchTargets'
 import {
   dispatchTokenHashMatches,
   extractDispatchBearerToken,
@@ -508,6 +515,8 @@ function stateView(
       ...(def ? { tokenCreatedAtMs: def.createdAtMs } : {}),
       tokens: tokenViews(cfg),
       tunnelMode: cfg.tunnelMode,
+      publicTunnelOptIn: cfg.publicTunnelOptIn,
+      ...(cfg.legacyQuickTunnelNotice ? { legacyQuickTunnelNotice: true } : {}),
       namedTunnel: {
         publicUrl: cfg.namedTunnel.publicUrl,
         hasToken: hasVaultTunnelToken,
@@ -559,6 +568,43 @@ function tailscaleUnavailableMessage(status: DispatchTailscaleStatusView): strin
   )
 }
 
+async function confirmQuickTunnelOptIn(owner: BrowserWindow): Promise<boolean> {
+  const idleMinutes = Math.max(1, Math.round(idleTimeoutMs / 60_000))
+  const choice = await dialog.showMessageBox(owner, {
+    type: 'warning',
+    message: nativeDisplayCopy(
+      '通过公网 Cloudflare 隧道暴露调度连接器？',
+      'Expose the dispatch connector via a public Cloudflare tunnel?'
+    ),
+    detail:
+      nativeDisplayCopy(
+        '开启后，任何知道该临时 URL（https://<随机子域>.trycloudflare.com/mcp）的人都可从公共互联网访问此 MCP 端点。\n\n',
+        'Anyone who has the temporary URL (https://<random>.trycloudflare.com/mcp) can reach this MCP endpoint from the public internet.\n\n'
+      ) +
+      nativeDisplayCopy(
+        '• 每个请求仍必须携带随机 256 位 Bearer Token（本地仅存哈希），且仅可访问你允许的智能体与群聊并遵守类别审批策略。\n',
+        '• Every request still requires your random 256-bit Bearer token (only its hash is stored on disk), and only your allowlisted bots, rooms, and category approval policies apply.\n'
+      ) +
+      nativeDisplayCopy(
+        '• 空闲 {0} 分钟后，或点击停止连接器、切换为关闭、退出 BotArk 时自动关闭。\n',
+        '• The tunnel closes automatically after {0} minutes of inactivity, or immediately when you click Stop connector, switch tunnel mode Off, or quit BotArk.\n',
+        [idleMinutes]
+      ) +
+      nativeDisplayCopy(
+        '• 切换为“关闭”会撤销此授权；仅开启连接器本身绝不会自动打开公网隧道。',
+        '• Switching tunnel mode Off revokes this opt-in; enabling the connector alone never opens a public tunnel.'
+      ),
+    buttons: [
+      nativeDisplayCopy('取消', 'Cancel'),
+      nativeDisplayCopy('通过公网 Cloudflare 隧道暴露', 'Expose via public Cloudflare tunnel')
+    ],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  })
+  return choice.response === 1
+}
+
 async function confirmPublicTunnel(
   owner: BrowserWindow,
   agentCount: number,
@@ -573,24 +619,24 @@ async function confirmPublicTunnel(
     mode === 'tailscale' && tailscaleInfo
       ? tailscaleInfo.serveOrigin
         ? nativeDisplayCopy(
-            '开启后将仅在你的 Tailscale Tailnet 内通过 {0}/mcp 发布专用 MCP 连接器（绝不暴露到公网），供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 Grok Bot 智能体。\n\n',
-            'This publishes a dedicated MCP connector at {0}/mcp exclusively on your Tailscale tailnet (never the public internet) so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed Grok Bot agents.\n\n',
+            '开启后将仅在你的 Tailscale Tailnet 内通过 {0}/mcp 发布专用 MCP 连接器（绝不暴露到公网），供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 BotArk 委派目标（智能体与群聊）。\n\n',
+            'This publishes a dedicated MCP connector at {0}/mcp exclusively on your Tailscale tailnet (never the public internet) so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed BotArk targets (bots and rooms).\n\n',
             [tailscaleInfo.serveOrigin, agentCount]
           )
         : nativeDisplayCopy(
-            '开启后将把专用 MCP 连接器绑定到本机 Tailscale 地址（{0}）及 127.0.0.1，仅你的 Tailnet 内设备可访问（绝不暴露到公网），供你把任务委派给已授权的 {1} 个 Grok Bot 智能体。\n\n',
-            'This binds a dedicated MCP connector to your Tailscale interface ({0}) and 127.0.0.1 — reachable only from devices on your Tailscale tailnet, never from the public internet — so you can delegate tasks to your {1} allowed Grok Bot agents.\n\n',
+            '开启后将把专用 MCP 连接器绑定到本机 Tailscale 地址（{0}）及 127.0.0.1，仅你的 Tailnet 内设备可访问（绝不暴露到公网），供你把任务委派给已授权的 {1} 个 BotArk 委派目标（智能体与群聊）。\n\n',
+            'This binds a dedicated MCP connector to your Tailscale interface ({0}) and 127.0.0.1 — reachable only from devices on your Tailscale tailnet, never from the public internet — so you can delegate tasks to your {1} allowed BotArk targets (bots and rooms).\n\n',
             [tailscaleInfo.ipv4, agentCount]
           )
       : mode === 'named' && publicUrl
         ? nativeDisplayCopy(
-            '开启后将通过你自己的 Cloudflare 命名隧道在 {0}/mcp 发布专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 Grok Bot 智能体。\n\n',
-            'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed Grok Bot agents.\n\n',
+            '开启后将通过你自己的 Cloudflare 命名隧道在 {0}/mcp 发布可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {1} 个 BotArk 委派目标（智能体与群聊）。\n\n',
+            'This publishes a dedicated MCP connector at {0}/mcp through your own named Cloudflare Tunnel, reachable from the public internet, so you can delegate tasks from a ChatGPT / Dot private chat to your {1} allowed BotArk targets (bots and rooms).\n\n',
             [publicUrl, agentCount]
           )
         : nativeDisplayCopy(
-            '开启后将通过临时 HTTPS 隧道（trycloudflare.com）发布一个专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {0} 个 Grok Bot 智能体。\n\n',
-            'This publishes a dedicated MCP connector through a temporary HTTPS tunnel (trycloudflare.com) so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed Grok Bot agents.\n\n',
+            '开启后将通过临时公网 HTTPS 隧道（trycloudflare.com）发布一个可从公共互联网访问的专用 MCP 连接器，供你在 ChatGPT / Dot 私聊中把任务委派给已授权的 {0} 个 BotArk 委派目标（智能体与群聊）。\n\n',
+            'This publishes a dedicated MCP connector through a temporary public HTTPS tunnel (trycloudflare.com) reachable from the public internet so you can delegate tasks from a ChatGPT / Dot private chat to your {0} allowed BotArk targets (bots and rooms).\n\n',
             [agentCount]
           )
   const closing =
@@ -605,7 +651,7 @@ async function confirmPublicTunnel(
             '• Runs persistently (no idle auto-shutdown); closes immediately when you click Stop, switch tunnel Off, remove an account, or quit BotArk.'
           )
         : nativeDisplayCopy(
-            '• 空闲 {0} 分钟后或点击停止、退出应用时自动关闭',
+            '• 空闲 {0} 分钟后或点击停止、退出 BotArk 时自动关闭',
             '• Closes automatically after {0} minutes of inactivity, when you click Stop, or when BotArk quits.',
             [idleMinutes]
           )
@@ -624,8 +670,8 @@ async function confirmPublicTunnel(
     detail:
       intro +
       nativeDisplayCopy(
-        '• 仅允许访问你在设置中勾选的智能体，每次任务都在全新独立对话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
-        '• Only the agents you checked in Settings are reachable; each task runs in a fresh, isolated conversation.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n'
+        '• 仅允许访问你在设置中勾选的目标；除非你明确勾选了可续接的 Meta Muse 会话，否则智能体任务都在全新独立会话中运行\n• 每个请求都必须携带随机 256 位 Bearer Token（本地仅存哈希）\n',
+        '• Only the targets you checked in Settings are reachable; bot tasks run in a fresh, isolated session unless you explicitly allowlisted a continuable Meta Muse conversation.\n• Every request requires a random 256-bit Bearer token (only its hash is stored on disk).\n'
       ) +
       closing +
       accessNote,
@@ -641,11 +687,7 @@ async function confirmPublicTunnel(
 }
 
 async function listAllowedAgents(targets: readonly DispatchAgentTarget[]) {
-  if (targets.length === 0) return []
-  const allowedKeys = new Set(targets.map((t) => `${t.accountId}:${t.agentId}`))
-  const accountIds = [...new Set(targets.map((t) => t.accountId))]
-  const agents = await listGrokAgentsForAccounts(accountIds)
-  return agents.filter((agent) => allowedKeys.has(`${agent.accountId}:${agent.agentId}`))
+  return listAllowedDispatchTargets(targets)
 }
 
 async function startConnectorInternal(
@@ -661,13 +703,16 @@ async function startConnectorInternal(
   const envCfg = isHeadless ? (options.envConfig ?? readDispatchServerEnvConfig()) : undefined
   let host = envCfg?.host ?? LOOPBACK_HOST
   const port = envCfg?.port ?? 0
-  const tunnelMode: DispatchTunnelMode = envCfg
+  const requestedTunnelMode: DispatchTunnelMode = envCfg
     ? envCfg.tunnel
       ? 'quick'
       : 'off'
     : tunnelEnabled
       ? cfg.tunnelMode
       : 'off'
+  // Fail closed: interactive starts never open a public quick tunnel without an explicit opt-in.
+  const tunnelMode: DispatchTunnelMode =
+    !envCfg && requestedTunnelMode === 'quick' && !cfg.publicTunnelOptIn ? 'off' : requestedTunnelMode
   const namedPersistent = !envCfg && tunnelMode === 'named' && cfg.namedTunnel.persistent
   const effectiveIdleTimeoutMs = envCfg
     ? (envCfg.persistent ? 0 : (envCfg.idleTimeoutMs ?? idleTimeoutMs))
@@ -685,8 +730,8 @@ async function startConnectorInternal(
   if (cfg.allowedTargets.length === 0) {
     return failStart(
       nativeDisplayCopy(
-        '请先在下方勾选至少一个允许委派的 Grok Bot 智能体。',
-        'Select at least one Grok Bot agent below before enabling the connector.'
+        '请先在下方勾选至少一个允许委派的智能体或群聊。',
+        'Select at least one bot or room below before enabling the connector.'
       )
     )
   }
@@ -803,7 +848,7 @@ async function startConnectorInternal(
       getCallerMiniAppScope: resolveCallerMiniAppScope,
       getPolicy: (category) => resolveDispatchCategoryPolicy(config().categoryPolicies, category),
       listAgents: listAllowedAgents,
-      runTask: runDelegatedGrokTask,
+      runTask: (target, task, signal) => runDelegatedDispatchTask(target, task, signal),
       requestApproval: (request) => getApprovals().requestApproval({ ...request, timeoutMs: approvalTimeoutMs }),
       onAudit: (entry) => getAuditLog().record(entry),
       submitMiniApp: (input, caller, clientAddress, accessIdentity) =>
@@ -1034,19 +1079,27 @@ export async function stopDispatchConnector(opts: { awaitPending?: boolean } = {
 }
 
 /**
- * Immediately tears down any running public tunnel / connector when a Grok account
- * backing the allowlist is signed out or purged (`'*'` clears all targets).
+ * Immediately tears down any running public tunnel / connector when an account backing the
+ * allowlist is signed out or purged (`'*'` clears all targets, including rooms).
  */
 export async function handleDispatchAccountPurged(accountId: string): Promise<void> {
   const id = typeof accountId === 'string' ? accountId.trim() : ''
   if (!id) return
   if (id === '*') miniAppService?.purge()
   const cfg = config()
-  const affectsAllowlist = id === '*' || cfg.allowedTargets.some((t) => t.accountId === id)
-  const noGrokAccountsLeft = id !== '*' && listGrokAccountIds().length === 0
+  const hasGrokTargets = cfg.allowedTargets.some(
+    (t) => isDispatchBotTarget(t) && dispatchBotPlatform(t) === 'grok'
+  )
+  const affectsAllowlist =
+    id === '*' || cfg.allowedTargets.some((t) => !isDispatchRoomTarget(t) && t.accountId === id)
+  const noGrokAccountsLeft = id !== '*' && hasGrokTargets && listGrokAccountIds().length === 0
   if (!affectsAllowlist && !noGrokAccountsLeft) return
   await stopDispatchConnector({ awaitPending: true })
-  const matches = (target: DispatchAgentTarget): boolean => id !== '*' && target.accountId !== id
+  const matches = (target: DispatchAgentTarget): boolean => {
+    if (id === '*') return false
+    if (isDispatchRoomTarget(target)) return true
+    return target.accountId !== id
+  }
   persist({
     ...cfg,
     allowedTargets: cfg.allowedTargets.filter(matches),
@@ -1087,7 +1140,7 @@ export function registerDispatchMcpIpc(owner: () => BrowserWindow | null): void 
         await ensureVaultTunnelTokenLoaded()
         return withTailscaleStatus()
       case 'listAgents': {
-        const [agents] = await Promise.all([listGrokAgentsForAccounts(), ensureVaultTunnelTokenLoaded()])
+        const [agents] = await Promise.all([listAllDispatchTargetOptions(), ensureVaultTunnelTokenLoaded()])
         return { ...(await withTailscaleStatus()), agents }
       }
       case 'setAllowlist': {
@@ -1285,11 +1338,29 @@ export function registerDispatchMcpIpc(owner: () => BrowserWindow | null): void 
         if (mode !== 'off' && mode !== 'quick' && mode !== 'named' && mode !== 'tailscale') {
           return withTailscaleStatus({ error: 'Invalid tunnel mode.' })
         }
+        if (mode === 'quick' && !config().publicTunnelOptIn) {
+          const approved = await confirmQuickTunnelOptIn(win)
+          if (!approved) {
+            return withTailscaleStatus()
+          }
+        }
         if (pendingStart || (active && active.tunnelMode !== mode)) {
           await stopDispatchConnector()
         }
-        persist({ ...config(), tunnelMode: mode })
+        persist({
+          ...config(),
+          tunnelMode: mode,
+          publicTunnelOptIn: mode === 'quick',
+          legacyQuickTunnelNotice: false
+        })
         return withTailscaleStatus()
+      }
+      case 'dismissLegacyTunnelNotice': {
+        const cfg = config()
+        if (cfg.legacyQuickTunnelNotice) {
+          persist({ ...cfg, legacyQuickTunnelNotice: false })
+        }
+        return stateView()
       }
       case 'setNamedTunnelConfig': {
         let publicUrl: string

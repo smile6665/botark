@@ -140,7 +140,7 @@ function installMockAntigravityServer(accountId: string, replyFor: (text: string
 describe('Antigravity multi-turn follow-ups (#167)', () => {
   beforeEach(() => {
     electronHarness.reset({ preserveIpcHandlers: true })
-    registerAntigravityIpc()
+    registerAntigravityIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     electronHarness.ensurePrimaryWindow()
     vi.stubGlobal('window', { electron: electronHarness.buildRendererBridge() })
     useRooms.setState({ rooms: [], speakers: {}, turnProgress: {}, errors: {}, externalAudiences: {} })

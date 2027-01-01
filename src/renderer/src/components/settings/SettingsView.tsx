@@ -7,6 +7,7 @@ import { MobileSyncSettingsPanel } from '@/components/mobile-sync/MobileSyncSett
 import { PeerSyncSettingsPanel } from '@/components/peers/PeerSyncSettingsPanel'
 import { ArkMobileLinkSvg } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
 import { platformIcon } from '@/lib/platformIcons'
@@ -111,14 +112,9 @@ export function SettingsView() {
     <div className="flex min-h-0 flex-1 flex-col bg-main">
       <PaneHeader className="justify-between px-4">
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(false)}
-            className="no-drag press inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-[13px] font-medium text-ink shadow-soft hover:bg-hover"
-          >
-            <ArrowLeft className="size-3.5" aria-hidden />
-            {tr('Back')}
-          </button>
+          <IconButton label={tr('Back')} onClick={() => setSettingsOpen(false)}>
+            <ArrowLeft />
+          </IconButton>
           <h1 className="text-[15px] font-semibold tracking-tight text-ink">{tr('Settings & Accounts')}</h1>
         </div>
         <div className="flex items-center gap-2">

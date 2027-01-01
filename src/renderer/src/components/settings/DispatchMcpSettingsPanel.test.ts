@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_DISPATCH_CATEGORY_POLICIES, type DispatchMcpBridge, type DispatchMcpStateView } from '@shared/dispatchMcp'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
+import { useRooms } from '@/rooms/roomStore'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
 import { usePrefsStore } from '@/store/prefsStore'
 import type { Bot, BotAccount } from '@/types'
@@ -128,6 +129,14 @@ vi.hoisted(() => {
 
     setAttribute(name: string, value: unknown) {
       this.attributes[name] = String(value)
+    }
+
+    getAttributeNames() {
+      return Object.keys(this.attributes)
+    }
+
+    getAttribute(name: string) {
+      return Object.hasOwn(this.attributes, name) ? this.attributes[name]! : null
     }
 
     removeAttribute(name: string) {
@@ -298,6 +307,7 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
 
   beforeEach(() => {
     usePrefsStore.setState({ locale: 'zh' })
+    useRooms.setState({ rooms: [] })
     consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     container = document.createElement('div') as unknown as TestNode
     document.body.appendChild(container as unknown as Node)
@@ -334,7 +344,7 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
     expect(request).toHaveBeenCalledWith({ op: 'getState' })
     expect(request).toHaveBeenCalledWith({ op: 'listAgents' })
     expect(container.textContent).toContain('跨平台调度 / MCP 连接器')
-    expect(container.textContent).toContain('暂未发现 Grok Bot 智能体')
+    expect(container.textContent).toContain('尚未找到可委派的智能体或群聊')
     expect(container.textContent).not.toContain('管理控制台渲染异常')
     expect(renderCount).toBeLessThan(10)
     expect(consoleError).not.toHaveBeenCalled()
@@ -348,12 +358,13 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
           ...state,
           agents: [
             {
-              accountId: 'acc_grok_1',
-              agentId: 'agent_remote',
               id: 'acc_grok_1:agent_remote',
+              kind: 'bot' as const,
+              platformId: 'grok',
               name: 'Remote Coder',
               description: 'Codes things',
-              accountLabel: '@grok_team'
+              accountLabel: '@grok_team',
+              target: { accountId: 'acc_grok_1', agentId: 'agent_remote' }
             }
           ]
         }
@@ -436,9 +447,334 @@ describe('DispatchMcpSettingsPanel render stability (#218)', () => {
     })
 
     expect(useBotStore.getState().settingsTab).toBe('dispatch-mcp')
-    expect(container.textContent).toContain('允许委派的 Grok Bot 智能体')
+    expect(container.textContent).toContain('允许委派的智能体与群聊')
     expect(container.textContent).toContain('连接器地址与访问令牌')
     expect(container.textContent).not.toContain('管理控制台渲染异常')
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('lists non-Grok bots and eligible collaboration rooms with labels and persists typed targets (#376)', async () => {
+    const state = baseState()
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      if (req.op === 'listAgents') {
+        return {
+          ...state,
+          agents: [
+            {
+              id: 'bot:qwen:qwen_1',
+              kind: 'bot' as const,
+              platformId: 'qwen',
+              name: 'Qwen (API Key)',
+              description: 'Stateless Qwen completion',
+              accountLabel: 'qwen_1',
+              target: { kind: 'bot' as const, platformId: 'qwen' as const, accountId: 'qwen_1' }
+            }
+          ]
+        }
+      }
+      if (req.op === 'setAllowlist') {
+        return { ...state, config: { ...state.config, allowedTargets: req.targets } }
+      }
+      return state
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    useBotStore.setState({
+      bots: [],
+      accounts: {},
+      settingsOpen: true,
+      settingsTab: 'dispatch-mcp'
+    })
+    useRooms.setState({
+      rooms: [
+        {
+          id: 'room_alpha',
+          title: 'Launch Squad',
+          brief: '',
+          members: [
+            { botId: 'b1', name: 'Alpha', platform: 'qwen', accountId: 'qwen_1', cursor: 0 },
+            { botId: 'b2', name: 'Beta', platform: 'gemini', accountId: 'gem_1', cursor: 0 }
+          ],
+          mode: 'auto',
+          limit: 4,
+          messages: []
+        },
+        {
+          id: 'room_fo',
+          title: 'Phone Errands',
+          brief: '',
+          members: [{ botId: 'b3', name: 'Caller', platform: 'fo', accountId: 'fo_1', cursor: 0 }],
+          mode: 'auto',
+          limit: 4,
+          messages: []
+        },
+        {
+          id: 'room_gemini_web',
+          title: 'Web Errands',
+          brief: '',
+          members: [{ botId: 'b4', name: 'GeminiWeb', platform: 'gemini-web', accountId: 'gw_1', cursor: 0 }],
+          mode: 'auto',
+          limit: 4,
+          messages: []
+        }
+      ]
+    })
+
+    await act(async () => {
+      root.render(renderPanel())
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('Launch Squad')
+    expect(container.textContent).toContain('Qwen (API Key)')
+    expect(container.textContent).toContain('其他平台智能体')
+    expect(container.textContent).toContain('协作群聊')
+    // Rooms containing an excluded Fo or Gemini Web member are never offered as delegation targets.
+    expect(container.textContent).not.toContain('Phone Errands')
+    expect(container.textContent).not.toContain('Web Errands')
+
+    const roomCheckbox = allNodes(container).find(
+      (node) => node.nodeName === 'LI' && node.textContent.includes('Launch Squad')
+    )
+    const input = allNodes(roomCheckbox!).find((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(input).toBeDefined()
+    await act(async () => {
+      input!.dispatchEvent(new Event('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(request).toHaveBeenCalledWith({
+      op: 'setAllowlist',
+      targets: [
+        { accountId: 'acc_grok_1', agentId: 'agent_cached' },
+        { kind: 'room', roomId: 'room_alpha' }
+      ]
+    })
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('renders opt-in Meta Muse targets in the platform-bot group with an isolation note and persists the typed target (#376)', async () => {
+    const state = baseState()
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      if (req.op === 'listAgents') {
+        return {
+          ...state,
+          agents: [
+            {
+              id: 'bot:meta-muse:muse_1',
+              kind: 'bot' as const,
+              platformId: 'meta-muse',
+              name: 'Meta Muse',
+              description: 'Fresh Meta Muse session per task (no BotArk chat history; Sentinel approvals fail closed)',
+              accountLabel: 'muse_alice',
+              target: { kind: 'bot' as const, platformId: 'meta-muse' as const, accountId: 'muse_1' }
+            }
+          ]
+        }
+      }
+      if (req.op === 'setAllowlist') {
+        return { ...state, config: { ...state.config, allowedTargets: req.targets } }
+      }
+      return state
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    useBotStore.setState({ bots: [], accounts: {}, settingsOpen: true, settingsTab: 'dispatch-mcp' })
+    useRooms.setState({ rooms: [] })
+
+    await act(async () => {
+      root.render(renderPanel())
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('其他平台智能体')
+    expect(container.textContent).toContain('Meta Muse')
+    expect(container.textContent).toContain('muse_alice')
+    // Honest isolation-boundary note is shown only when Muse targets are offered.
+    expect(container.textContent).toContain('Meta Muse 任务会在你的 Muse 账号中新建一个会话')
+
+    const museRow = allNodes(container).find(
+      (node) => node.nodeName === 'LI' && node.textContent.includes('muse_alice')
+    )
+    expect(museRow).toBeDefined()
+    expect(museRow!.textContent).toContain('Meta Muse')
+    const input = allNodes(museRow!).find((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(input).toBeDefined()
+    await act(async () => {
+      input!.dispatchEvent(new Event('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(request).toHaveBeenCalledWith({
+      op: 'setAllowlist',
+      targets: [
+        { accountId: 'acc_grok_1', agentId: 'agent_cached' },
+        { kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }
+      ]
+    })
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('renders the continuable Meta Muse conversation picker with title, updated time, and history warning, and persists/removes typed session targets (#376)', async () => {
+    const state = baseState()
+    const sessionOption = {
+      id: 'session:meta-muse:muse_1:sess_launch',
+      kind: 'session' as const,
+      platformId: 'meta-muse',
+      mode: 'continue' as const,
+      name: 'Launch plan',
+      description: 'Continues this existing Meta Muse conversation',
+      accountLabel: 'muse_alice',
+      sessionUpdatedAtMs: 1_800_000_002_000,
+      target: { kind: 'session' as const, platformId: 'meta-muse' as const, accountId: 'muse_1', sessionId: 'sess_launch' }
+    }
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      if (req.op === 'listAgents') {
+        return {
+          ...state,
+          agents: [
+            {
+              id: 'bot:meta-muse:muse_1',
+              kind: 'bot' as const,
+              platformId: 'meta-muse',
+              mode: 'fresh' as const,
+              name: 'Meta Muse',
+              description: 'Fresh Meta Muse session per task',
+              accountLabel: 'muse_alice',
+              target: { kind: 'bot' as const, platformId: 'meta-muse' as const, accountId: 'muse_1' }
+            },
+            sessionOption
+          ]
+        }
+      }
+      if (req.op === 'listAuditLog') {
+        return {
+          ...state,
+          auditLog: [
+            {
+              id: 'a1',
+              timestampMs: 1_800_000_003_000,
+              tokenId: 'default',
+              tokenLabel: 'Default',
+              clientAddress: '127.0.0.1',
+              tool: 'delegate_task',
+              category: 'send',
+              target: 'session:meta-muse:muse_1:sess_launch',
+              targetMode: 'continue',
+              decision: 'allow',
+              outcome: 'ok'
+            },
+            {
+              id: 'a2',
+              timestampMs: 1_800_000_002_500,
+              tokenId: 'default',
+              tokenLabel: 'Default',
+              clientAddress: '127.0.0.1',
+              tool: 'delegate_task',
+              category: 'send',
+              target: 'bot:meta-muse:muse_1',
+              targetMode: 'fresh',
+              decision: 'allow',
+              outcome: 'ok'
+            }
+          ]
+        }
+      }
+      if (req.op === 'setAllowlist') {
+        return { ...state, config: { ...state.config, allowedTargets: req.targets } }
+      }
+      return state
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    useBotStore.setState({ bots: [], accounts: {}, settingsOpen: true, settingsTab: 'dispatch-mcp' })
+    useRooms.setState({ rooms: [] })
+
+    await act(async () => {
+      root.render(renderPanel())
+      for (let i = 0; i < 6; i++) await Promise.resolve()
+    })
+
+    const nodes = allNodes(container)
+    expect(container.textContent).toContain('可续接的 Meta Muse 会话')
+    expect(container.textContent).toContain('Launch plan')
+    expect(container.textContent).toContain('更新于')
+    expect(container.textContent).toContain('续接')
+    // The localized privacy warning is rendered right next to the conversation picker.
+    const warning = nodes.find((node) => node.attributes['data-dispatch-muse-continue-warning'] === 'true')
+    expect(warning).toBeDefined()
+    expect(warning!.textContent).toContain('查看你在下方勾选的每个会话的历史记录')
+    // No blanket "expose all conversations" switch exists: one checkbox per target (fresh muse + 1 conversation).
+    const checkboxes = nodes.filter((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(checkboxes).toHaveLength(2)
+    // Audit log distinguishes fresh vs continue delegations.
+    expect(nodes.some((node) => node.attributes['data-audit-target-mode'] === 'continue')).toBe(true)
+    expect(nodes.some((node) => node.attributes['data-audit-target-mode'] === 'fresh')).toBe(true)
+
+    const sessionRow = nodes.find((node) => node.attributes['data-allowlist-target'] === sessionOption.id)
+    expect(sessionRow).toBeDefined()
+    const input = allNodes(sessionRow!).find((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(input!.checked).toBe(false)
+    await act(async () => {
+      input!.dispatchEvent(new Event('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(request).toHaveBeenCalledWith({
+      op: 'setAllowlist',
+      targets: [
+        { accountId: 'acc_grok_1', agentId: 'agent_cached' },
+        { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_launch' }
+      ]
+    })
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('keeps an allowlisted continuable conversation that disappeared upstream visible and removable (#376)', async () => {
+    const state = baseState()
+    const orphanTarget = { kind: 'session' as const, platformId: 'meta-muse' as const, accountId: 'muse_1', sessionId: 'sess_deleted' }
+    const withOrphan: DispatchMcpStateView = {
+      ...state,
+      config: { ...state.config, allowedTargets: [orphanTarget] }
+    }
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      if (req.op === 'listAgents') {
+        return {
+          ...withOrphan,
+          agents: [
+            {
+              id: 'bot:meta-muse:muse_1',
+              kind: 'bot' as const,
+              platformId: 'meta-muse',
+              mode: 'fresh' as const,
+              name: 'Meta Muse',
+              description: 'Fresh Meta Muse session per task',
+              accountLabel: 'muse_alice',
+              target: { kind: 'bot' as const, platformId: 'meta-muse' as const, accountId: 'muse_1' }
+            }
+          ]
+        }
+      }
+      if (req.op === 'setAllowlist') {
+        return { ...withOrphan, config: { ...withOrphan.config, allowedTargets: req.targets } }
+      }
+      return withOrphan
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    useBotStore.setState({ bots: [], accounts: {}, settingsOpen: true, settingsTab: 'dispatch-mcp' })
+    useRooms.setState({ rooms: [] })
+
+    await act(async () => {
+      root.render(renderPanel())
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('无法找到该 Meta Muse 会话')
+    const orphanRow = allNodes(container).find(
+      (node) => node.attributes['data-allowlist-target'] === 'session:meta-muse:muse_1:sess_deleted'
+    )
+    expect(orphanRow).toBeDefined()
+    const input = allNodes(orphanRow!).find((node) => node.nodeName === 'INPUT' && node.type === 'checkbox')
+    expect(input!.checked).toBe(true)
+    await act(async () => {
+      input!.dispatchEvent(new Event('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(request).toHaveBeenCalledWith({ op: 'setAllowlist', targets: [] })
     expect(consoleError).not.toHaveBeenCalled()
   })
 })

@@ -112,29 +112,39 @@ describe('grokSandAuth universal credential parser & wakeable poll', () => {
   })
 
   it('wakes pollSandAuth immediately without waiting for backoff timer', async () => {
-    const jwt = fakeJwt({ sub: 'user_wake', email: 'fast@grok.com' })
-    const wake = createSandPollWake()
-    let calls = 0
-    const start = Date.now()
-    const mockFetch = vi.fn(async () => {
-      calls += 1
-      if (calls === 1) {
-        setTimeout(() => wake.wake(), 10)
-        return new Response('not ready', { status: 404 })
-      }
-      return new Response(
-        JSON.stringify({ accessToken: jwt, refreshToken: 'rt_wake' }),
-        { status: 200, headers: { 'content-type': 'application/json' } }
-      )
-    })
+    vi.useFakeTimers()
+    try {
+      const jwt = fakeJwt({ sub: 'user_wake', email: 'fast@grok.com' })
+      const wake = createSandPollWake()
+      let calls = 0
+      const mockFetch = vi.fn(async () => {
+        calls += 1
+        if (calls === 1) {
+          return new Response('not ready', { status: 404 })
+        }
+        return new Response(
+          JSON.stringify({ accessToken: jwt, refreshToken: 'rt_wake' }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      })
 
-    const tokens = await pollSandAuth('uuid-1', 'verifier-1', {
-      fetchImpl: mockFetch as unknown as typeof fetch,
-      wake
-    })
-    expect(tokens.accessToken).toBe(jwt)
-    expect(tokens.authId).toBe('fast@grok.com')
-    expect(Date.now() - start).toBeLessThan(400)
+      const pending = pollSandAuth('uuid-1', 'verifier-1', {
+        fetchImpl: mockFetch as unknown as typeof fetch,
+        wake
+      })
+      // First poll returns 404 and enters the ~1.06 s backoff wait.
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      // Waking must trigger the second poll with zero backoff time elapsed.
+      wake.wake()
+      await vi.advanceTimersByTimeAsync(0)
+      const tokens = await pending
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(tokens.accessToken).toBe(jwt)
+      expect(tokens.authId).toBe('fast@grok.com')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('bounds a stalled /auth/poll request so closing the login window settles promptly', async () => {

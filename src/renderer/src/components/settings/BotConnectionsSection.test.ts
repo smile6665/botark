@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlatformId } from '@adapters/types'
+import type { PlatformConnectivityResult } from '@shared/platformConnectivity'
 import { translate } from '@/lib/i18n'
 import { useOverlayStore } from '@/lib/overlay'
 import { flushWorkspacePersistence, useBotStore } from '@/store/botStore'
@@ -433,6 +434,7 @@ describe('BotConnectionsSection row actions', () => {
       root.unmount()
     })
     ;(container as unknown as Node).parentNode?.removeChild(container as unknown as Node)
+    Reflect.deleteProperty(window, 'electron')
     flushWorkspacePersistence()
     useOverlayStore.setState({ count: 0 })
     useBotStore.setState({ bots: initialBots, groups: initialGroups, accounts: initialAccounts })
@@ -519,6 +521,55 @@ describe('BotConnectionsSection row actions', () => {
     expect(rows[0]!.textContent).toContain('Today Assistant')
     expect(findByAttr(container, 'aria-label', 'More actions for Grok Helper')).toBeUndefined()
     expect(findByAttr(container, 'aria-label', 'More actions for Today Assistant')).toBeDefined()
+  })
+
+  it('runs an on-demand platform connectivity probe from the row menu and renders the RTT badge', async () => {
+    const account: BotAccount = {
+      id: 'acc_grok',
+      platformId: 'grok',
+      status: 'online',
+      handle: '@grok',
+      displayName: 'Grok Account'
+    }
+    const bot = makeBot('grok-1', {
+      name: 'Grok Helper',
+      platformId: 'grok',
+      accountIds: ['acc_grok'],
+      activeAccountId: 'acc_grok'
+    })
+    let resolveProbe!: (value: PlatformConnectivityResult) => void
+    const testPlatformConnectivity = vi.fn(
+      () => new Promise<PlatformConnectivityResult>((resolve) => { resolveProbe = resolve })
+    )
+    Object.assign(window, { electron: { muse: { testPlatformConnectivity } } })
+    useBotStore.setState({ bots: [bot], accounts: { acc_grok: account } })
+    await renderSection()
+
+    await fire(findByAttr(container, 'aria-label', 'More actions for Grok Helper')!, 'click')
+    const item = findItem(container, 'Test connectivity')
+    expect(item).toBeDefined()
+    await fire(item!, 'click')
+    expect(testPlatformConnectivity).toHaveBeenCalledWith('acc_grok', 'grok')
+    expect(container.textContent).toContain('Testing…')
+
+    await act(async () => {
+      resolveProbe({
+        ok: true,
+        platformId: 'grok',
+        targetHost: 'api2.cursor.sh',
+        egress: 'proxy',
+        rttMs: 142,
+        statusCode: 404,
+        statusClass: '4xx',
+        checkedAt: 1
+      })
+      await Promise.resolve()
+    })
+
+    const badge = findByAttr(container, 'data-testid', 'connectivity-badge-acc_grok')
+    expect(badge).toBeDefined()
+    expect(badge!.textContent).toBe('142 ms')
+    expect(badge!.attributes['title']).toBe('Reachable · 142 ms · HTTP 4xx · via proxy · api2.cursor.sh')
   })
 
   it('keeps the Today platform brand name in the filter dropdown across locales', async () => {

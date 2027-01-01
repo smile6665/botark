@@ -8,6 +8,7 @@ import { BotAvatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
 import { SwitchPill } from '@/components/ui/Controls'
 import { Dialog } from '@/components/ui/Dialog'
+import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { StatusBadge } from '@/components/ui/Status'
 import { getBridge } from '@/lib/bridge'
@@ -58,7 +59,8 @@ export const PLATFORM_LABELS: Record<PlatformId, string> = {
   cue: 'Cue (Manus)',
   'ds-bot': 'DS Bot',
   orca: 'Orca',
-  today: 'Today'
+  today: 'Today',
+  fo: 'Fo'
 }
 
 export function errorMessage(error: unknown): string {
@@ -242,8 +244,9 @@ function MuseAccountsSection({
                     <Button size="sm" variant="secondary" disabled={busy} onClick={() => void assignMuseProxies()}>
                       <Shuffle className="size-3.5" />{desktopCopy(" 一键按代理池重新一对一匹配", " Rematch accounts and proxies")}</Button>
                   )}
-                  <Button size="sm" variant="ghost" onClick={() => void refreshProxiesAndPool()}>
-                    <RefreshCw className="size-3.5" />{desktopCopy(" 刷新", " Refresh")}</Button>
+                  <IconButton label={t('Refresh')} onClick={() => void refreshProxiesAndPool()}>
+                    <RefreshCw />
+                  </IconButton>
                 </div>
               </div>
               <ul className="divide-y divide-line">
@@ -318,6 +321,7 @@ function MuseAccountsSection({
                           variant="ghost"
                           disabled={acc.pending}
                           onClick={() => void signOutAccount(acc.id)}
+                          aria-label={t('Sign out')}
                           title={desktopCopy("退出登录", "Sign out")}
                         >
                           <LogOut className="size-3.5" />
@@ -327,6 +331,7 @@ function MuseAccountsSection({
                             size="sm"
                             variant="ghost"
                             onClick={() => void removeBot(ownerBot.id)}
+                            aria-label={t('Remove this account and its bots')}
                             title={desktopCopy("删除该账号与 Bot", "Remove this account and its bots")}
                           >
                             <Trash2 className="size-3.5 text-status-error" />
@@ -720,7 +725,8 @@ function DotAccountsSection({
                       variant="ghost"
                       disabled={acc.pending}
                       onClick={() => void signOutAccount(acc.id)}
-                      title={desktopCopy("退出登录", "Sign out")}
+                      aria-label={t('Sign out')}
+                          title={desktopCopy("退出登录", "Sign out")}
                     >
                       <LogOut className="size-3.5" />
                     </Button>
@@ -729,7 +735,8 @@ function DotAccountsSection({
                         size="sm"
                         variant="ghost"
                         onClick={() => void removeBot(ownerBot.id)}
-                        title={desktopCopy("删除该账号与 Bot", "Remove this account and its bots")}
+                        aria-label={t('Remove this account and its bots')}
+                            title={desktopCopy("删除该账号与 Bot", "Remove this account and its bots")}
                       >
                         <Trash2 className="size-3.5 text-status-error" />
                       </Button>
@@ -965,6 +972,7 @@ function GrokAccountsSection({
                         variant="ghost"
                         disabled={acc.pending}
                         onClick={() => void signOutAccount(acc.id)}
+                        aria-label={tr("Sign out")}
                         title={tr("Sign out")}
                       >
                         <LogOut className="size-3.5" />
@@ -977,6 +985,7 @@ function GrokAccountsSection({
                             await removeBot(b.id)
                           }
                         }}
+                        aria-label={tr("Remove this account and its bots")}
                         title={tr("Remove this account and its bots")}
                       >
                         <Trash2 className="size-3.5 text-status-error" />
@@ -1194,7 +1203,8 @@ function HarkAccountsSection({
                       variant="ghost"
                       disabled={acc.pending}
                       onClick={() => void signOutAccount(acc.id)}
-                      title={desktopCopy("退出登录", "Sign out")}
+                      aria-label={t('Sign out')}
+                          title={desktopCopy("退出登录", "Sign out")}
                     >
                       <LogOut className="size-3.5" />
                     </Button>
@@ -1203,6 +1213,7 @@ function HarkAccountsSection({
                         size="sm"
                         variant="ghost"
                         onClick={() => void removeBot(ownerBot.id)}
+                        aria-label={t('Delete')}
                         title={desktopCopy("删除", "Delete")}
                       >
                         <Trash2 className="size-3.5 text-status-error" />
@@ -1561,7 +1572,8 @@ function CueAccountsSection({
                         variant="ghost"
                         disabled={acc.pending}
                         onClick={() => void signOutAccount(acc.id)}
-                        title={desktopCopy("退出登录", "Sign out")}
+                        aria-label={t('Sign out')}
+                          title={desktopCopy("退出登录", "Sign out")}
                       >
                         <LogOut className="size-3.5" />
                       </Button>
@@ -1570,7 +1582,8 @@ function CueAccountsSection({
                           size="sm"
                           variant="ghost"
                           onClick={() => void removeBot(ownerBot.id)}
-                          title={desktopCopy("删除", "Delete")}
+                          aria-label={t('Delete')}
+                        title={desktopCopy("删除", "Delete")}
                         >
                           <Trash2 className="size-3.5 text-status-error" />
                         </Button>

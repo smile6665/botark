@@ -1572,6 +1572,79 @@ export function LandingApp() {
             </div>
           </div>
         </section>
+
+        {/* ===================================================================
+         * Code signing policy (required by SignPath Foundation on download pages)
+         * Heading and attribution sentence stay verbatim in every locale.
+         * ================================================================= */}
+        <section
+          id="code-signing-policy"
+          className="reveal-section mx-auto max-w-5xl px-4 pb-24 sm:px-6"
+        >
+          <div className="ark-card rounded-[28px] p-7 sm:p-9">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="size-5 text-emerald-300" />
+              <h2 className="text-[20px] font-bold tracking-tight text-white sm:text-[24px]">
+                Code signing policy
+              </h2>
+            </div>
+            <p className="mt-3 text-[14px] font-semibold text-emerald-200">
+              Free code signing provided by SignPath.io, certificate by SignPath Foundation
+            </p>
+            <p className="mt-3 text-[13.5px] leading-relaxed text-slate-300">
+              {L(
+                'BotArk 的 Windows 发布程序（NSIS 安装包与便携版 .exe）由 GitHub Actions 从本仓库源码构建，并提交至 SignPath 进行 Authenticode 签名；每次发布均需人工批准后才会发布。启用 SignPath 签名之前发布的历史版本仍为未签名版本。',
+                "BotArk's Windows release executables (NSIS installer and portable .exe) are built from this repository by GitHub Actions and submitted to SignPath for Authenticode signing. Every release signing request is manually approved before signed binaries are published. Releases published before SignPath signing was enabled remain unsigned."
+              )}
+            </p>
+            <ul className="mt-4 space-y-2 text-[13px] leading-relaxed text-slate-300">
+              <li>
+                <span className="font-semibold text-slate-100">
+                  {L('提交者与审阅者（Committers and reviewers）：', 'Committers and reviewers:')}
+                </span>{' '}
+                <a
+                  href={RELEASE_URLS.contributors}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-300 underline-offset-2 transition hover:text-sky-200 hover:underline"
+                >
+                  BotArk contributors
+                </a>
+              </li>
+              <li>
+                <span className="font-semibold text-slate-100">
+                  {L('签名批准者（Approvers）：', 'Approvers:')}
+                </span>{' '}
+                <a
+                  href={RELEASE_URLS.maintainer}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-300 underline-offset-2 transition hover:text-sky-200 hover:underline"
+                >
+                  BotArk maintainer (@qybaihe)
+                </a>
+              </li>
+              <li>
+                <span className="font-semibold text-slate-100">
+                  {L('隐私政策（Privacy policy）：', 'Privacy policy:')}
+                </span>{' '}
+                {L(
+                  '零遥测、无 BotArk 自有后端；除你主动添加账号、开启功能或使用 GitHub Releases 更新检查（可在设置中关闭）外，不会向任何网络系统传输信息。详见经代码核实的',
+                  'Zero telemetry and no BotArk backend; BotArk transfers no information to networked systems unless you add an account, enable a feature, or use the GitHub Releases update check (disableable in Settings). See the code-verified'
+                )}{' '}
+                <a
+                  href={RELEASE_URLS.privacy}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-300 underline-offset-2 transition hover:text-sky-200 hover:underline"
+                >
+                  PRIVACY.md
+                </a>
+                {L('出站网络清单。', ' outbound network inventory.')}
+              </li>
+            </ul>
+          </div>
+        </section>
       </main>
 
       {/* Footer */}
@@ -1607,6 +1680,9 @@ export function LandingApp() {
               className="transition hover:text-white"
             >
               Discussions
+            </a>
+            <a href="#code-signing-policy" className="transition hover:text-white">
+              Code signing policy
             </a>
           </div>
         </div>

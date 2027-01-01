@@ -1,5 +1,44 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { canFastPathCleanRoomReplyText, cleanRoomReplyText } from './model'
+
+/**
+ * Deterministic work counter for the linear-scan guards below (replaces
+ * wall-clock budgets, which flake under parallel Vitest workers).
+ */
+function measureCleanWork(input: string) {
+  const charCodeAtSpy = vi.spyOn(String.prototype, 'charCodeAt')
+  const sliceSpy = vi.spyOn(String.prototype, 'slice')
+  const indexOfSpy = vi.spyOn(String.prototype, 'indexOf')
+  const execSpy = vi.spyOn(RegExp.prototype, 'exec')
+  const testSpy = vi.spyOn(RegExp.prototype, 'test')
+  try {
+    const cleaned = cleanRoomReplyText(input)
+    return {
+      cleaned,
+      charCodeAtCalls: charCodeAtSpy.mock.calls.length,
+      sliceCalls: sliceSpy.mock.calls.length,
+      backtickSearches: indexOfSpy.mock.calls.filter(
+        (call) => typeof call[0] === 'string' && call[0].includes('`')
+      ).length,
+      // V8 routes `RegExp.prototype.test` through a patched `exec`, so `exec`
+      // counts every regex evaluation; `regexSources` unions both to be safe.
+      regexCalls: execSpy.mock.calls.length,
+      regexSources: [
+        ...execSpy.mock.contexts.map((re) => (re as RegExp).source),
+        ...testSpy.mock.contexts.map((re) => (re as RegExp).source)
+      ]
+    }
+  } finally {
+    charCodeAtSpy.mockRestore()
+    sliceSpy.mockRestore()
+    indexOfSpy.mockRestore()
+    execSpy.mockRestore()
+    testSpy.mockRestore()
+  }
+}
+
+/** Wildcard / negated-class quantifiers that let a tag or code-span regex backtrack (ReDoS). */
+const BACKTRACKING_REGEX_FRAGMENT_RE = /\[\\s\\S\]|\[\^>\]|\[\^"\]|\.\*|\.\+/
 
 describe('cleanRoomReplyText', () => {
   it('strips event-ref and Elicitation tags from prose', () => {
@@ -62,34 +101,48 @@ describe('cleanRoomReplyText', () => {
       .toBe('Use `<event-ref />` literally.')
   })
 
-  it('cleans a large unclosed ElicitationsGroup tag in linear time (no ReDoS)', () => {
+  it('cleans a large unclosed ElicitationsGroup tag in one scan (no ReDoS)', () => {
     const input = '<ElicitationsGroup ' + 'message="x" '.repeat(20_000)
-    const start = performance.now()
-    const cleaned = cleanRoomReplyText(input)
-    const elapsed = performance.now() - start
-    // The previous regex implementation needed ~15 s for this input.
-    expect(elapsed).toBeLessThan(1000)
-    expect(cleaned).toBe(input.trim())
+    // Defeats the fast path so the scanner itself is what runs.
+    expect(canFastPathCleanRoomReplyText(input)).toBe(false)
+    const small = measureCleanWork('<ElicitationsGroup ' + 'message="x" '.repeat(2_000))
+    const large = measureCleanWork(input)
+    // The previous regex implementation needed ~15 s for this input. Fail fast on
+    // any regex that can backtrack over tags, instead of waiting for a timeout.
+    expect(large.cleaned).toBe(input.trim())
+    expect(large.regexSources.filter((src) => BACKTRACKING_REGEX_FRAGMENT_RE.test(src))).toEqual([])
+    // Scanner path proof: a pure-regex implementation makes zero charCodeAt calls,
+    // while the scanner's work here is a small constant independent of tag length.
+    expect(large.charCodeAtCalls).toBeGreaterThanOrEqual(1)
+    expect(large.charCodeAtCalls).toBeLessThanOrEqual(16)
+    expect(large.sliceCalls).toBeGreaterThanOrEqual(1)
+    expect(large.sliceCalls).toBeLessThanOrEqual(4)
+    expect(large.regexCalls).toBeLessThanOrEqual(4)
+    expect(large.regexCalls).toBe(small.regexCalls)
+    expect(large.charCodeAtCalls).toBe(small.charCodeAtCalls)
+    expect(large.sliceCalls).toBe(small.sliceCalls)
   })
 
-  it('cleans repeated unclosed event-ref tags in linear time (no ReDoS)', () => {
+  it('cleans repeated unclosed event-ref tags in linear work (no ReDoS)', () => {
     const input = '<event-ref '.repeat(20_000)
-    const start = performance.now()
-    const cleaned = cleanRoomReplyText(input)
-    const elapsed = performance.now() - start
+    const small = measureCleanWork('<event-ref '.repeat(5_000))
+    const large = measureCleanWork(input)
     // The previous regex implementation needed ~9 s for this input.
-    expect(elapsed).toBeLessThan(1000)
-    expect(cleaned).toBe(input.trim())
+    expect(large.cleaned).toBe(input.trim())
+    expect(large.charCodeAtCalls).toBeLessThanOrEqual(2 * 20_000)
+    // 4x the input must cost ~4x the work, never ~16x (quadratic rescanning).
+    expect(large.charCodeAtCalls).toBeLessThanOrEqual(5 * small.charCodeAtCalls)
+    expect(large.sliceCalls).toBeLessThanOrEqual(5 * small.sliceCalls)
   })
 
   it('does not rescan for a closing group tag whose > is missing (no ReDoS)', () => {
     // Every opening group re-ran an unbounded indexOf('>') search when the
     // only closing tag lacked its '>': 248 KB of this took ~3.3 s.
     const input = '<ElicitationsGroup message="m">'.repeat(8_000) + '</elicitationsgroup'
-    const start = performance.now()
-    const cleaned = cleanRoomReplyText(input)
-    const elapsed = performance.now() - start
-    expect(elapsed).toBeLessThan(1000)
+    const { cleaned, charCodeAtCalls } = measureCleanWork(input)
+    // One failed closing-tag scan sets `groupCloseMissing`, so the remaining
+    // 7,999 groups never search again (a rescan per group is ~2,000x this bound).
+    expect(charCodeAtCalls).toBeLessThanOrEqual(4 * input.length)
     // The opening tags are dropped; the unclosed closing tag stays literal.
     expect(cleaned).toBe('</elicitationsgroup')
   })
@@ -102,17 +155,29 @@ describe('cleanRoomReplyText', () => {
     expect(cleanRoomReplyText(input)).toBe('</ElicitationsGroup\n\nAfterwards: a > b and c < d')
   })
 
-  it('cleans unmatched backtick runs of every length in linear time (no rescan)', () => {
+  it('cleans unmatched backtick runs of every length in one indexed pass (no rescan)', () => {
     // "`".repeat(r) + "x" for r = 1..K with no blank line: each distinct
     // run length used to rescan the whole remainder (O(N^1.5); ~2.2 s at
-    // 1.28 MB). No run ever matches, so the text passes through unchanged.
-    let input = ''
-    for (let r = 1; r <= 1_000; r++) input += '`'.repeat(r) + 'x'
-    const start = performance.now()
-    const cleaned = cleanRoomReplyText(input)
-    const elapsed = performance.now() - start
-    expect(elapsed).toBeLessThan(1000)
-    expect(cleaned).toBe(input)
+    // 1.28 MB). The trailing protocol tag defeats the fast path so the inline
+    // code-span scanner actually runs; no run matches, so the runs pass through
+    // unchanged and only the tag is dropped.
+    let runs = ''
+    for (let r = 1; r <= 1_000; r++) runs += '`'.repeat(r) + 'x'
+    const input = runs + '<event-ref id="1" />'
+    expect(canFastPathCleanRoomReplyText(input)).toBe(false)
+    const { cleaned, charCodeAtCalls, sliceCalls, backtickSearches, regexSources } = measureCleanWork(input)
+    expect(cleaned).toBe(runs)
+    // Paragraph runs are indexed once by length: closing runs are never searched
+    // via indexOf, and no backtick-matching regex runs beyond the single-char
+    // prose stop class (a regex span matcher like /(`+)[\s\S]*?\1/ fails here).
+    expect(backtickSearches).toBe(0)
+    expect(regexSources.filter((src) => src.includes('`') && src !== '[<`~\\r\\n]')).toEqual([])
+    expect(regexSources.filter((src) => BACKTRACKING_REGEX_FRAGMENT_RE.test(src))).toEqual([])
+    // Non-vacuous linear band: every character of the 1,000 runs is scanned once
+    // (a fast-path or regex short-circuit scans 0), and never quadratically.
+    expect(charCodeAtCalls).toBeGreaterThanOrEqual(runs.length)
+    expect(charCodeAtCalls).toBeLessThanOrEqual(2 * input.length)
+    expect(sliceCalls).toBeLessThanOrEqual(3 * 1_000)
   })
 
   it('collapses CRLF blank lines', () => {

@@ -2,13 +2,13 @@ import { createServer, type Socket } from 'node:net'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { decodeInvite } from './invite'
 import { discoverPeerSyncHosts } from './hosts'
 import { PeerSyncIdentity, type IdentitySecretBox } from './identity'
 import { formatPeerEndpoint, LISTEN_PORT_FILE_NAME } from './listen-port'
-import { IP_ATTEMPT_LIMIT, PEER_SYNC_PATH, PEER_SYNC_PORT } from './limits'
+import { HANDSHAKE_TIMEOUT_MS, IP_ATTEMPT_LIMIT, PEER_SYNC_PATH, PEER_SYNC_PORT, PEER_SYNC_RECOVERY_TIMEOUT_MS } from './limits'
 import { openSocket, PeerSyncService } from './service'
 
 const dirs: string[] = []
@@ -214,9 +214,20 @@ describe('PeerSync recovery after a peer changed ports', () => {
     // Measured on a fresh sweep: the one from start() may already be running.
     await waitFor(() => internals(again.service).dialing.size === 0)
     internals(again.service).recoverySweeps.clear()
-    const started = performance.now()
-    await expect(internals(again.service).dialPeer(target.identity.peerId)).rejects.toThrow()
-    expect(performance.now() - started).toBeLessThan(5_000)
+    // Structural guard: every timer armed during the recovery dial must use the
+    // recovery timeout, never the 10 s handshake timeout.
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout')
+    let delays: number[]
+    try {
+      await expect(internals(again.service).dialPeer(target.identity.peerId)).rejects.toThrow()
+      delays = timerSpy.mock.calls.map((call) => call[1]).filter((ms): ms is number => typeof ms === 'number')
+    } finally {
+      timerSpy.mockRestore()
+    }
+    // Structural guard: the recovery dial arms the 400 ms recovery timeout and
+    // never the 10 s handshake timeout (unrelated housekeeping timers may coexist).
+    expect(delays).toContain(PEER_SYNC_RECOVERY_TIMEOUT_MS)
+    expect(delays).not.toContain(HANDSHAKE_TIMEOUT_MS)
   }, 20_000)
 
   it('backs off its sweeps, skips its own listener, and leaves other profiles able to pair', async () => {

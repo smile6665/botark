@@ -332,6 +332,26 @@ describe('MuseAdapter approvals', () => {
     expect(lastStatus.detail).toContain('同一个 Muse 账号')
   })
 
+  it('shows an idle signed-in account as online with its localized idle detail instead of the gateway-waiting copy', async () => {
+    const adapter = new MuseAdapter()
+    await adapter.ensureSession('acc_1')
+    const events: AdapterEvent[] = []
+    adapter.subscribe((e) => events.push(e))
+
+    mainEventListener?.({
+      type: 'status',
+      status: {
+        accountId: 'acc_1', signedIn: true, ready: false, hook: 'none', url: 'https://muse.ai',
+        pendingApprovals: 0, phase: 'idle', phaseDetail: '空闲：用到时再连接'
+      }
+    })
+
+    expect(adapter.getStatus('acc_1')).toBe('online')
+    const lastStatus = events.filter((e) => e.type === 'status').at(-1) as { status: string; detail?: string }
+    expect(lastStatus.status).toBe('online')
+    expect(lastStatus.detail).toBe('空闲：用到时再连接')
+  })
+
   const widget: MuseOptionWidget = {
     kind: 'option', widgetId: 'w1', baseVersion: 1, options: ['Option A', 'Option B'], buttonStyle: 'dotted_lines'
   }

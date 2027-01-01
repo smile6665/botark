@@ -2,7 +2,7 @@ import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Download, FileCode, FileText, Maximize2, Minimize2, RefreshCw, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { Dialog } from '@/components/ui/Dialog'
-import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { MarkdownText } from './MarkdownText'
 import { fetchPlatformMediaBytes, isGeminiWebMediaHost } from './MediaPreview'
 import { getBridge } from '@/lib/bridge'
@@ -372,30 +372,27 @@ function ZoomableImagePreview({ src, alt, maxHeightClass }: { src: string; alt: 
   return (
     <div className="flex flex-col gap-2 rounded-2xl border border-line bg-surface p-4 shadow-soft">
       <div className="flex items-center justify-end gap-1 text-[11px] text-ink-secondary">
-        <button
-          type="button"
+        <IconButton
+          label={t('Zoom out')}
           onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-          className="inline-flex items-center gap-0.5 rounded-md bg-hover px-2 py-1 hover:bg-active hover:text-ink"
-          title={desktopCopy("缩小", "Zoom Out")}
         >
-          <ZoomOut className="size-3.5" />
-        </button>
+          <ZoomOut />
+        </IconButton>
         <button
           type="button"
           onClick={() => setZoom(1)}
-          className="rounded-md bg-hover px-2 py-1 tabular-nums hover:bg-active hover:text-ink"
-          title={desktopCopy("重置缩放", "Reset zoom")}
+          aria-label={t('Reset zoom')}
+          className="h-8 rounded-md bg-hover px-2 tabular-nums hover:bg-active hover:text-ink"
+          title={t('Reset zoom')}
         >
           {Math.round(zoom * 100)}%
         </button>
-        <button
-          type="button"
+        <IconButton
+          label={t('Zoom In')}
           onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-          className="inline-flex items-center gap-0.5 rounded-md bg-hover px-2 py-1 hover:bg-active hover:text-ink"
-          title={desktopCopy("放大", "Zoom In")}
         >
-          <ZoomIn className="size-3.5" />
-        </button>
+          <ZoomIn />
+        </IconButton>
       </div>
       <div className="flex justify-center overflow-auto rounded-xl bg-sunken/50 p-3">
         <img
@@ -497,33 +494,33 @@ export function DocumentCanvasPane({
             </div>
           )}
           {target.path && (
-            <Button size="sm" variant="ghost" disabled={loading} onClick={() => void reload()} title={t('Refresh')}>
-              <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
-            </Button>
+            <IconButton label={t('Refresh')} disabled={loading} onClick={() => void reload()}>
+              <RefreshCw className={cn(loading && 'animate-spin')} />
+            </IconButton>
           )}
-          <Button size="sm" variant="ghost" disabled={!ready || !content} onClick={copyContent} title={copied ? desktopCopy("已复制", "Copied") : t('Copy')}>
-            {copied ? <Check className="size-3.5 text-status-online" /> : <Copy className="size-3.5" />}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
+          <IconButton
+            label={copied ? t('Copied') : t('Copy')}
+            disabled={!ready || !content}
+            onClick={copyContent}
+          >
+            {copied ? <Check className="text-status-online" /> : <Copy />}
+          </IconButton>
+          <IconButton
+            label={t('Download')}
             disabled={!ready}
             onClick={() => ready && triggerTargetDownload(target, content, rawBase64, mime, isHtml, isMarkdown)}
-            title={t('Download')}
           >
-            <Download className="size-3.5" />
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
+            <Download />
+          </IconButton>
+          <IconButton
+            label={t('Open in a larger window')}
             onClick={() => setExpandedModal(true)}
-            title={desktopCopy("弹窗大屏阅读", "Open in a larger window")}
           >
-            <Maximize2 className="size-3.5" />
-          </Button>
-          <Button size="sm" variant="ghost" onClick={onClose} title={desktopCopy("关闭文档侧栏", "Close Document Sidebar")}>
-            <X className="size-4" />
-          </Button>
+            <Maximize2 />
+          </IconButton>
+          <IconButton label={t('Close Document Sidebar')} onClick={onClose}>
+            <X />
+          </IconButton>
         </div>
       </div>
 
@@ -671,27 +668,30 @@ function OpenNativeDocumentDialog({ target, onClose }: { target: NativeDocumentT
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           {target.path && (
-            <Button size="sm" variant="ghost" disabled={loading} onClick={() => void reload()}>
-              <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} /> {t('Refresh')}
-            </Button>
+            <IconButton label={t('Refresh')} disabled={loading} onClick={() => void reload()}>
+              <RefreshCw className={cn(loading && 'animate-spin')} />
+            </IconButton>
           )}
-          <Button size="sm" variant="secondary" disabled={!ready || !content} onClick={copyContent}>
-            {copied ? <Check className="size-3.5 text-status-online" /> : <Copy className="size-3.5" />}
-            {copied ? desktopCopy("已复制", "Copied") : t('Copy')}
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
+          <IconButton
+            label={copied ? t('Copied') : t('Copy')}
+            disabled={!ready || !content}
+            onClick={copyContent}
+          >
+            {copied ? <Check className="text-status-online" /> : <Copy />}
+          </IconButton>
+          <IconButton
+            tone="primary"
+            label={t('Download')}
             disabled={!ready}
             onClick={() => ready && triggerTargetDownload(target, content, rawBase64, mime, isHtml, isMarkdown)}
           >
-            <Download className="size-3.5" /> {t('Download')}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={onClose} title={desktopCopy("收起至侧栏", "Collapse to Sidebar")}>
-            <Minimize2 className="size-3.5" />
-          </Button>
+            <Download />
+          </IconButton>
+          <IconButton label={t('Collapse to Sidebar')} onClick={onClose}>
+            <Minimize2 />
+          </IconButton>
         </div>
       </div>
 

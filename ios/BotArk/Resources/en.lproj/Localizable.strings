@@ -184,7 +184,7 @@
 "Goal or first brief (optional, starts the round)" = "Goal or first brief (optional, starts the round)";
 "Missing room ID" = "Missing room ID";
 "New Collaboration Room" = "New Collaboration Room";
-"No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Orca bots are 1-1 only)." = "No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Orca bots are 1-1 only).";
+"No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Today bots can't join collaboration rooms yet)." = "No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Today bots can't join collaboration rooms yet).";
 "Reply Mode" = "Reply Mode";
 "Room name (default: %@)" = "Room name (default: %@)";
 "Room name (optional)" = "Room name (optional)";

@@ -29,7 +29,8 @@ import { nativeDisplayCopy } from '../nativeDisplayCopy'
  *   GET  /v1/messages?threadId=  → list of canonical messages
  */
 
-const DEFAULT_API_BASE = 'https://api.today.ai'
+export const TODAY_API_BASE = 'https://api.today.ai'
+const DEFAULT_API_BASE = TODAY_API_BASE
 const DEFAULT_AUTH_BASE = 'https://auth.today.ai'
 const VAULT_PREFIX = 'internal.today.'
 const REQUEST_TIMEOUT_MS = 30_000

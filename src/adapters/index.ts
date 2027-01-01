@@ -13,6 +13,7 @@ import { createCueAdapter } from "./cue/CueAdapter"
 import { createDsBotAdapter } from "./dsbot/DsBotAdapter"
 import { createOrcaAdapter } from "./orca/OrcaAdapter"
 import { createTodayAdapter } from "./today/TodayAdapter"
+import { createFoAdapter } from "./fo/FoAdapter"
 import { adapterRegistry, type AdapterRegistry } from "./registry"
 
 export { adapterRegistry, AdapterRegistry } from "./registry"
@@ -54,4 +55,5 @@ export function registerBuiltInAdapters(registry: AdapterRegistry = adapterRegis
   if (!registry.has("ds-bot")) registry.register(createDsBotAdapter())
   if (!registry.has("orca")) registry.register(createOrcaAdapter())
   if (!registry.has("today")) registry.register(createTodayAdapter())
+  if (!registry.has("fo")) registry.register(createFoAdapter())
 }

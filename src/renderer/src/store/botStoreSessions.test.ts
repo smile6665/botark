@@ -104,7 +104,7 @@ describe('bot naming', () => {
 
   it('preserves existing proxy slots during targeted assignment', () => {
     const accounts = { dot: connected('dot', 'dot'), muse: connected('meta-muse', 'muse'), hermes: connected('hermes', 'hermes') }
-    expect([...PROXY_POOL_PLATFORMS]).toEqual(['meta-muse', 'grok', 'dot', 'hark', 'gemini', 'qwen', 'doubao', 'gemini-web', 'antigravity', 'cue', 'today'])
+    expect([...PROXY_POOL_PLATFORMS]).toEqual(['meta-muse', 'grok', 'dot', 'hark', 'gemini', 'qwen', 'doubao', 'gemini-web', 'antigravity', 'cue', 'today', 'fo'])
     expect(poolAccountIds(accounts)).toMatchObject({ assignableIds: ['muse', 'dot'], keepIds: ['dot', 'hermes'] })
     expect(proxyPoolArgsForAccounts(accounts, ['dot', 'new', 'dot', 'hermes'])).toEqual({
       accountIds: ['dot', 'new'], keepIds: ['muse', 'hermes']

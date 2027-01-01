@@ -462,8 +462,7 @@ describe('Cue native Engine.IO / Socket.IO chat client', () => {
       timers.add(t)
     }
     let userMessages = 0
-    let secondSendReceivedAt = 0
-    let secondSendInitiatedAt = 0
+    let joinSessions = 0
 
     wss.on('connection', (ws) => {
       ws.send('0{"sid":"eio_delayed_replay"}')
@@ -478,6 +477,7 @@ describe('Cue native Engine.IO / Socket.IO chat client', () => {
         const emit = (event: object) =>
           ws.send(encodeSocketIoEvent('message', { type: 'event', sessionId: payload.sessionId, event }))
         if (payload.type === 'join_session') {
+          joinSessions += 1
           later(() => {
             emit({ type: 'statusUpdate', agentStatus: 'running' })
             emit({ type: 'toolUsed', id: 'late_tool', tool: 'browser', title: 'Old tool' })
@@ -489,12 +489,12 @@ describe('Cue native Engine.IO / Socket.IO chat client', () => {
         }
         if (payload.type === 'user_message') {
           userMessages += 1
-          if (userMessages === 2) secondSendReceivedAt = Date.now()
+          const isWarmSend = userMessages === 2
           later(() => {
             ws.send(encodeSocketIoEvent('message', {
               type: 'agent_error', sessionId: payload.sessionId, code: 4001, message: 'Insufficient Cue credits'
             }))
-          }, joinDelayMs)
+          }, isWarmSend ? 0 : joinDelayMs)
         }
       })
     })
@@ -509,11 +509,14 @@ describe('Cue native Engine.IO / Socket.IO chat client', () => {
       expect(watchEvents.some((ev) => (ev as { type?: string }).type === 'accepted')).toBe(false)
       expect(watchEvents.some((ev) => (ev as { type?: string }).type === 'stream')).toBe(false)
 
-      // The session is now warm (already joined); sending must not wait on a cold-join drain.
-      secondSendInitiatedAt = Date.now()
-      await expect(sendCueNativeMessage({ ...opts, requestId: 'req_delayed_2', text: 'second' }))
+      // The session is now warm (already joined): it must not re-join, and its own
+      // 400 ms turn budget sits below the 500 ms cold-join drain cap — so a warm send
+      // that wrongly waited on a join drain would time out instead of returning the
+      // server's credit error.
+      await expect(sendCueNativeMessage({ ...opts, timeoutMs: 400, requestId: 'req_delayed_2', text: 'second' }))
         .rejects.toThrow('Insufficient Cue credits')
-      expect(secondSendReceivedAt - secondSendInitiatedAt).toBeLessThan(100)
+      expect(joinSessions).toBe(1)
+      expect(userMessages).toBe(2)
     } finally {
       for (const t of timers) clearTimeout(t)
       timers.clear()

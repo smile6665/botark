@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useBotStore } from '@/store/botStore'
 import { usePeerSelection } from '@/services/peerSelection'
 import { usePeerRoomPrefs } from './peerRoomPrefs'
-import { isViewingPeerRoom, markPeerRoomReadIfViewing } from './peerRoomRead'
+import { isViewingPeerDm, isViewingPeerRoom, markPeerDmReadIfViewing, markPeerRoomReadIfViewing } from './peerRoomRead'
 
 describe('PeerSync room read visibility', () => {
   beforeEach(() => {
@@ -57,5 +57,17 @@ describe('PeerSync room read visibility', () => {
     expect(usePeerRoomPrefs.getState().lastRead['room-a']).toBeUndefined()
     markPeerRoomReadIfViewing('room-b', 121)
     expect(usePeerRoomPrefs.getState().lastRead['room-b']).toBe(121)
+  })
+
+  it('keeps a person read time apart from room read times, and only while their chat is on screen', () => {
+    expect(isViewingPeerDm('ada')).toBe(false)
+    markPeerDmReadIfViewing('ada', 10)
+    expect(usePeerRoomPrefs.getState().lastRead).toEqual({})
+    usePeerSelection.getState().selectPeer('ada')
+    markPeerDmReadIfViewing('ada', 20)
+    expect(usePeerRoomPrefs.getState().lastRead).toEqual({ 'dm:ada': 20 })
+    vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => false })
+    markPeerDmReadIfViewing('ada', 30)
+    expect(usePeerRoomPrefs.getState().lastRead).toEqual({ 'dm:ada': 20 })
   })
 })

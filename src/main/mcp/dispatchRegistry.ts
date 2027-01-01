@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
+import { canonicalDispatchTargetId, isDispatchBotTarget, type DispatchAgentTarget } from '@shared/dispatchMcp'
 
 export type DispatchTaskStatus = 'running' | 'completed' | 'failed'
 
 export interface DispatchTaskRecord {
   taskId: string
-  accountId: string
-  agentId: string
+  /** Canonical allowlist target id (`acc:agent`, `bot:<platform>:<acc>`, `room:<roomId>`, or `session:meta-muse:<acc>:<sid>`). */
+  targetId: string
+  accountId?: string
+  agentId?: string
   /** Owning token id; tasks are only visible to the token that created them. */
   tokenId?: string
   status: DispatchTaskStatus
@@ -14,6 +17,8 @@ export interface DispatchTaskRecord {
   expiresAtMs: number
   result?: string
   error?: string
+  /** Machine-readable failure code (e.g. `session_busy`, `session_not_found`). */
+  errorCode?: string
 }
 
 export interface DispatchTaskView {
@@ -21,6 +26,7 @@ export interface DispatchTaskView {
   status: DispatchTaskStatus
   result?: string
   error?: string
+  error_code?: string
 }
 
 export const DISPATCH_TASK_TTL_MS = 60 * 60 * 1000
@@ -58,7 +64,7 @@ export class DispatchTaskRegistry {
   }
 
   create(
-    target: { accountId: string; agentId: string },
+    target: DispatchAgentTarget,
     taskId: string = randomUUID(),
     tokenId?: string
   ): DispatchTaskRecord {
@@ -72,10 +78,13 @@ export class DispatchTaskRegistry {
       this.entries.delete(oldest.taskId)
     }
     const now = this.now()
+    const accountId = target.kind === 'room' ? undefined : target.accountId
+    const agentId = isDispatchBotTarget(target) ? target.agentId : undefined
     const record: DispatchTaskRecord = {
       taskId,
-      accountId: target.accountId,
-      agentId: target.agentId,
+      targetId: canonicalDispatchTargetId(target),
+      ...(accountId ? { accountId } : {}),
+      ...(agentId ? { agentId } : {}),
       ...(tokenId ? { tokenId } : {}),
       status: 'running',
       createdAtMs: now,
@@ -105,11 +114,12 @@ export class DispatchTaskRegistry {
     return entry
   }
 
-  fail(taskId: string, error: string): DispatchTaskRecord | undefined {
+  fail(taskId: string, error: string, errorCode?: string): DispatchTaskRecord | undefined {
     const entry = this.get(taskId)
     if (!entry) return undefined
     entry.status = 'failed'
     entry.error = error
+    if (errorCode) entry.errorCode = errorCode.slice(0, 80)
     entry.updatedAtMs = this.now()
     return entry
   }
@@ -121,7 +131,8 @@ export class DispatchTaskRegistry {
       task_id: entry.taskId,
       status: entry.status,
       ...(entry.result !== undefined ? { result: entry.result } : {}),
-      ...(entry.error !== undefined ? { error: entry.error } : {})
+      ...(entry.error !== undefined ? { error: entry.error } : {}),
+      ...(entry.errorCode !== undefined ? { error_code: entry.errorCode } : {})
     }
   }
 

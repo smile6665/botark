@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react'
-import { ArrowLeft, LogOut, MoreHorizontal, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, ArrowLeft, Loader2, LogOut, MoreHorizontal, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import type { PlatformId } from '@adapters/types'
+import { redactProxyCredentials, type PlatformConnectivityResult } from '@shared/platformConnectivity'
 import { DsBotAccountsSettingsPanel } from '@/components/dsbot/DsBotAccountsSettingsPanel'
 import { GeminiAccountsSettingsPanel } from '@/components/gemini/GeminiAccountsSettingsPanel'
 import { QwenAccountsSettingsPanel } from '@/components/qwen/QwenAccountsSettingsPanel'
@@ -8,12 +9,15 @@ import { DoubaoAccountsSettingsPanel } from '@/components/doubao/DoubaoAccountsS
 import { HermesAccountsSettingsPanel } from '@/components/hermes/HermesAccountsSettingsPanel'
 import { OrcaAccountsSettingsPanel } from '@/components/orca/OrcaAccountsSettingsPanel'
 import { TodayAccountsSettingsPanel } from '@/components/today/TodayAccountsSettingsPanel'
+import { FoAccountsSettingsPanel } from '@/components/fo/FoAccountsSettingsPanel'
 import { BotAvatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/Menu'
 import { Select } from '@/components/ui/Select'
 import { StatusBadge } from '@/components/ui/Status'
+import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
+import { formatConnectivityBadge, formatConnectivitySummary } from '@/lib/connectivityCopy'
 import { useT } from '@/lib/i18n'
 import { platformIcon } from '@/lib/platformIcons'
 import { isGroupChatBot } from '@/lib/sidebarSections'
@@ -77,8 +81,55 @@ export function BotConnectionsSection({
   const [editingBotName, setEditingBotName] = useState('')
   const [openMenuBotId, setOpenMenuBotId] = useState<string | null>(null)
   const [confirmDeleteBotId, setConfirmDeleteBotId] = useState<string | null>(null)
+  const [connectivity, setConnectivity] = useState<Record<string, PlatformConnectivityResult>>({})
+  const [probingAccounts, setProbingAccounts] = useState<ReadonlySet<string>>(() => new Set())
   const cancelRename = useRef(false)
   const composingRename = useRef(false)
+  const mounted = useRef(true)
+  const inFlightProbes = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    mounted.current = true
+    const inFlight = inFlightProbes.current
+    return () => {
+      mounted.current = false
+      inFlight.clear()
+    }
+  }, [])
+
+  const probeAccountConnectivity = useCallback(async (accountId: string, platformId: PlatformId) => {
+    const testPlatformConnectivity = getBridge()?.muse?.testPlatformConnectivity
+    if (!testPlatformConnectivity || inFlightProbes.current.has(accountId)) return
+    inFlightProbes.current.add(accountId)
+    setProbingAccounts((prev) => new Set(prev).add(accountId))
+    try {
+      const result = await testPlatformConnectivity(accountId, platformId)
+      if (mounted.current) setConnectivity((prev) => ({ ...prev, [accountId]: result }))
+    } catch (err) {
+      if (mounted.current) {
+        setConnectivity((prev) => ({
+          ...prev,
+          [accountId]: {
+            ok: false,
+            platformId,
+            egress: 'direct',
+            reason: 'network',
+            detail: redactProxyCredentials(err instanceof Error ? err.message : String(err)),
+            checkedAt: Date.now()
+          }
+        }))
+      }
+    } finally {
+      inFlightProbes.current.delete(accountId)
+      if (mounted.current) {
+        setProbingAccounts((prev) => {
+          const next = new Set(prev)
+          next.delete(accountId)
+          return next
+        })
+      }
+    }
+  }, [])
 
   const filteredBots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -212,7 +263,8 @@ export function BotConnectionsSection({
                       { value: 'gemini-web', label: `Gemini Web (${botCounts.get('gemini-web') ?? 0})` },
                       { value: 'ds-bot', label: `DS Bot (${botCounts.get('ds-bot') ?? 0})` },
                       { value: 'orca', label: `Orca (${botCounts.get('orca') ?? 0})` },
-                      { value: 'today', label: `${PLATFORM_LABELS.today} (${botCounts.get('today') ?? 0})` }
+                      { value: 'today', label: `${PLATFORM_LABELS.today} (${botCounts.get('today') ?? 0})` },
+                      { value: 'fo', label: `Fo (${botCounts.get('fo') ?? 0})` }
                     ]}
                   />
                   <Select
@@ -335,6 +387,26 @@ export function BotConnectionsSection({
                                 </span>
                               )}
                               {acc && <StatusBadge status={acc.status} />}
+                              {acc && probingAccounts.has(acc.id) && (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-sunken px-1.5 py-0.5 text-[10.5px] text-ink-muted">
+                                  <Loader2 className="size-3 animate-spin" aria-hidden />
+                                  {tr('connectivity.testing')}
+                                </span>
+                              )}
+                              {acc && !probingAccounts.has(acc.id) && connectivity[acc.id] && (
+                                <span
+                                  data-testid={`connectivity-badge-${acc.id}`}
+                                  title={formatConnectivitySummary(connectivity[acc.id]!, tr)}
+                                  className={cn(
+                                    'inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums',
+                                    connectivity[acc.id]!.ok
+                                      ? 'bg-status-online/10 text-status-online-ink'
+                                      : 'bg-status-error/10 text-status-error'
+                                  )}
+                                >
+                                  {formatConnectivityBadge(connectivity[acc.id]!, tr)}
+                                </span>
+                              )}
                               {dotMeta?.hasRefreshToken && (
                                 <span className="rounded-md bg-status-online/10 px-1.5 py-0.5 text-[10.5px] font-medium text-status-online-ink">
                                   {tr('Automatic token renewal')}
@@ -395,6 +467,14 @@ export function BotConnectionsSection({
                                 <MenuItem onSelect={() => togglePinBot(bot.id)}>
                                   {bot.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
                                   {bot.pinned ? tr('Unpin') : tr('Pin to sidebar')}
+                                </MenuItem>
+                              )}
+                              {acc && getBridge()?.muse?.testPlatformConnectivity && (
+                                <MenuItem
+                                  disabled={probingAccounts.has(acc.id)}
+                                  onSelect={() => void probeAccountConnectivity(acc.id, bot.platformId)}
+                                >
+                                  <Activity aria-hidden /> {tr('connectivity.test')}
                                 </MenuItem>
                               )}
                               {acc && (
@@ -513,6 +593,7 @@ export function BotConnectionsSection({
       {tab === 'ds-bot-accounts' && <DsBotAccountsSettingsPanel />}
       {tab === 'orca-accounts' && <OrcaAccountsSettingsPanel />}
       {tab === 'today-accounts' && <TodayAccountsSettingsPanel />}
+      {tab === 'fo-accounts' && <FoAccountsSettingsPanel />}
     </div>
   )
 }

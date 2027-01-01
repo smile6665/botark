@@ -4,6 +4,7 @@ import type { DispatchRoomMessageSnapshot, DispatchRoomSnapshot } from '@shared/
 import {
   buildRoomMessagesPage,
   clampRoomMessagesLimit,
+  cleanDispatchRoomName,
   DISPATCH_ROOM_INLINE_FILE_PLACEHOLDER,
   DISPATCH_ROOM_MESSAGE_MAX_CHARS,
   DISPATCH_ROOM_MESSAGES_DEFAULT_LIMIT,
@@ -83,6 +84,49 @@ describe('dispatchRooms pagination & argument bounds', () => {
     // Keeps the newest rows when the byte budget forces a cut.
     expect(page.messages.at(-1)?.id).toBe('big-39')
     expect(page.nextBefore).toBe(page.messages[0]?.id)
+  })
+
+  it('derives hasMore from older rows beyond `limit` using the exact sanitized-visibility rule', () => {
+    const newest = msg('new', 'latest visible reply')
+    const blankOlder = [
+      msg('blank-ws', '   \t\r\n\u00a0\u3000\ufeff'),
+      msg('blank-ctrl', '\u0000\u0007\u001f\u007f\u061c\u200e\u200f\u202e\u2069'),
+      msg('blank-short-cap', ' '.repeat(DISPATCH_ROOM_MESSAGE_MAX_CHARS)),
+      msg('blank-stripped-long', '\u0001'.repeat(DISPATCH_ROOM_MESSAGE_MAX_CHARS + 200))
+    ]
+    for (const older of blankOlder) {
+      const page = buildRoomMessagesPage({ roomId: 'r', hasMore: false, messages: [older, newest] }, { limit: 1 })
+      expect(page.messages.map((m) => m.id), older.id).toEqual(['new'])
+      expect(page.hasMore, older.id).toBe(false)
+      expect(page.nextBefore, older.id).toBeUndefined()
+    }
+
+    const visibleOlder = [
+      msg('vis-text', 'an older answer'),
+      msg('vis-surrogate', '\ud800'),
+      msg('vis-data-url', 'data:image/png;base64,iVBORw0KGgo='),
+      msg('vis-secret', 'api_key=sk-1234567890abcdef'),
+      msg('vis-long-ws', ' '.repeat(DISPATCH_ROOM_MESSAGE_MAX_CHARS + 1)),
+      msg('vis-media', '   ', { hasMedia: true })
+    ]
+    for (const older of visibleOlder) {
+      const page = buildRoomMessagesPage({ roomId: 'r', hasMore: false, messages: [older, newest] }, { limit: 1 })
+      expect(page.messages.map((m) => m.id), older.id).toEqual(['new'])
+      expect(page.hasMore, older.id).toBe(true)
+      expect(page.nextBefore, older.id).toBe('new')
+    }
+
+    // Excluded older rows never flip hasMore on their own.
+    const excludedOlder = [msg('tool', '[TOOL]{"name":"read"}'), msg('notice', 'x', { notice: true }), msg('bad-id', 'x', { id: '' })]
+    const none = buildRoomMessagesPage({ roomId: 'r', hasMore: false, messages: [...excludedOlder, newest] }, { limit: 1 })
+    expect(none.hasMore).toBe(false)
+  })
+
+  it('cleanDispatchRoomName matches the public room view name projection', () => {
+    for (const name of ['Launch\u202e Room', '', '   ', `${'n'.repeat(119)}😀`, 'token=super-secret-value']) {
+      const room: DispatchRoomSnapshot = { roomId: 'r', name, mode: 'auto', messageCount: 0, members: [] }
+      expect(cleanDispatchRoomName(name)).toBe(toPublicRoomView(room).name)
+    }
   })
 })
 

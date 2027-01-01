@@ -427,15 +427,15 @@ final class SyncProtocolTests: XCTestCase {
         XCTAssertNil(legacyDesktop.serverCapabilities)
     }
 
-    func testRoomEligibilityExcludesOrcaAndToday() {
+    func testRoomEligibilityExcludesOnlyToday() {
         for platform in PlatformId.allCases {
             XCTAssertEqual(
                 platform.supportsCollabRooms,
-                platform != .orca && platform != .today,
+                platform != .today,
                 "Unexpected room eligibility for \(platform)"
             )
         }
-        XCTAssertFalse(PlatformId.orca.supportsCollabRooms)
+        XCTAssertTrue(PlatformId.orca.supportsCollabRooms)
         XCTAssertFalse(PlatformId.today.supportsCollabRooms)
         XCTAssertTrue(PlatformId.grok.supportsCollabRooms)
         XCTAssertTrue(PlatformId.metaMuse.supportsCollabRooms)

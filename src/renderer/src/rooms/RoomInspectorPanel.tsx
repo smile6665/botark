@@ -13,17 +13,35 @@ import {
   ArkSlackWeaveSvg,
   ArkWorkspaceVaultSvg
 } from '@/components/ui/ArkGlyphs'
-import { BotAvatar } from '@/components/ui/Avatar'
+import { AgentAvatar } from '@/avatars/AgentAvatar'
+import { roomMemberAvatarState } from '@/avatars/avatarState'
 import { Button } from '@/components/ui/Button'
-import { NumberStepper } from '@/components/ui/Controls'
+import { StatusDot } from '@/components/ui/Status'
+import { NumberStepper, SwitchPill } from '@/components/ui/Controls'
 import { IconButton } from '@/components/ui/IconButton'
 import { InlineEdit } from '@/components/ui/InlineEdit'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { cn } from '@/lib/cn'
+import { useT } from '@/lib/i18n'
 import { shortcutLabel } from '@/lib/shortcuts'
 import { useBotStore } from '@/store/botStore'
 import { deriveRoomTasks } from '@/workspace/roomTasks'
 import { roomRecipient, type CollabRoom } from './model'
+import {
+  MAX_MAX_RELAY_HOPS,
+  MAX_MAX_REVISITS_PER_MEMBER,
+  MIN_MAX_RELAY_HOPS,
+  MIN_MAX_REVISITS_PER_MEMBER,
+  resolveRoomRelayCaps
+} from './roomRelayCaps'
+import {
+  MAX_STALL_ESCALATE_AFTER,
+  MAX_STALL_REMIND_AFTER,
+  MIN_STALL_ESCALATE_AFTER,
+  MIN_STALL_REMIND_AFTER,
+  resolveRoomStallConfig,
+  stallEscalationTarget
+} from './roomStallReminder'
 import { RoomAvatarCluster } from './RoomAvatarCluster'
 import { collectOnlineBotIds, memberLiveStatusText } from './RoomGoalStrip'
 import { RoomAvatarEditorDialog } from './RoomAvatarEditorDialog'
@@ -37,6 +55,7 @@ import {
   removeMember,
   renameRoom,
   resetRoomAppearance,
+  roomProjectTarget,
   roomSlackDestination,
   setRoomAvatar,
   setRoomCharacter,
@@ -46,19 +65,40 @@ import {
 import { encodeRoomMemberDrag, ROOM_MEMBER_DRAG_MIME } from './roomDnd'
 import { SlackPanel } from './SlackPanel'
 import { WorkspaceTools } from './WorkspaceTools'
+import { ProjectAttachPanel } from '@/projects/ProjectAttachPanel'
+import { projectAccessFor } from '@/projects/projectsClient'
 
 type RoomTab = 'overview' | 'workspace' | 'slack'
 
 export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
   useDesktopLocale()
+  const t = useT()
   const toggleInfoPanel = useBotStore((s) => s.toggleInfoPanel)
   const bots = useBotStore((s) => s.bots)
   const accounts = useBotStore((s) => s.accounts)
   const selectBot = useBotStore((s) => s.selectBot)
   const speaker = useRooms((s) => s.speakers[room.id])
+  // Select the boolean directly: `liveReplies[room.id]` is replaced on every streamed token,
+  // and subscribing to the object would re-render the whole inspector per token.
+  const speakerHasLiveReply = useRooms((s) =>
+    Boolean(s.speakers[room.id] && s.liveReplies[room.id]?.author === s.speakers[room.id])
+  )
+  const relayPause = useRooms((s) => s.roundLimitPauses[room.id])
   const audience = useRooms((s) => s.externalAudiences[room.id])
+  const binding = useRooms((s) => s.slackDestinations[room.slackParent ?? room.id])
   const slackDestination = roomSlackDestination(room)
   const allRooms = useRooms((s) => s.rooms)
+  const relayCaps = resolveRoomRelayCaps(room)
+  const relayHops = room.relayChain?.hops ?? 0
+  const stallConfig = resolveRoomStallConfig(room)
+  const stallTurns = room.stallState?.turns ?? 0
+  const stallPaused = relayPause?.reason === 'stall-escalated'
+  const onStallRemindChange = (next: number) => {
+    // Stepping below the minimum toggles between Off (0) and the minimum threshold (2).
+    const stallRemindAfter =
+      next <= 0 ? 0 : next < MIN_STALL_REMIND_AFTER ? (stallConfig.enabled ? 0 : MIN_STALL_REMIND_AFTER) : next
+    updateRoomConfig(room.id, { stallRemindAfter })
+  }
   const [tab, setTab] = useState<RoomTab>('overview')
   const [editing, setEditing] = useState(false)
   const [avatarEditorOpen, setAvatarEditorOpen] = useState(false)
@@ -89,6 +129,7 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
     () => new Map(taskSnapshot.members.map((m) => [m.botId, m])),
     [taskSnapshot]
   )
+  const roomPaused = Boolean(relayPause) && !speaker
 
   return (
     <>
@@ -221,6 +262,111 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                       aria-label={desktopCopy("单轮上限", "Per-turn limit")}
                     />
                   </div>
+
+                  {room.mode === 'auto' && (
+                    <div
+                      data-testid="room-relay-caps"
+                      className="flex flex-col gap-2 rounded-lg border border-line bg-surface/60 p-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-medium text-ink-secondary">
+                          {t('Relay loop prevention')}
+                        </span>
+                        {(relayHops > 0 || relayPause) && (
+                          <span
+                            data-testid="room-inspector-relay-hops"
+                            className="text-[10.5px] text-ink-muted tabular-nums"
+                          >
+                            {t('Relay {hops}/{max}', { hops: relayHops, max: relayCaps.maxRelayHops })}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] leading-[15px] text-ink-muted">
+                        {t('Pause autonomous handoffs before bots get stuck in a loop.')}
+                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-ink-secondary">{t('Max relay hops')}</span>
+                        <NumberStepper
+                          value={relayCaps.maxRelayHops}
+                          onChange={(maxRelayHops) => updateRoomConfig(room.id, { maxRelayHops })}
+                          min={MIN_MAX_RELAY_HOPS}
+                          max={MAX_MAX_RELAY_HOPS}
+                          aria-label={t('Max relay hops')}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-ink-secondary">{t('Max turns per member')}</span>
+                        <NumberStepper
+                          value={relayCaps.maxRevisitsPerMember}
+                          onChange={(maxRevisitsPerMember) => updateRoomConfig(room.id, { maxRevisitsPerMember })}
+                          min={MIN_MAX_REVISITS_PER_MEMBER}
+                          max={MAX_MAX_REVISITS_PER_MEMBER}
+                          aria-label={t('Max turns per member')}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-ink-secondary">{t('Allow relay return')}</span>
+                        <SwitchPill
+                          size="sm"
+                          checked={relayCaps.allowRelayReturn}
+                          onCheckedChange={(allowRelayReturn) => updateRoomConfig(room.id, { allowRelayReturn })}
+                          aria-label={t('Allow relay return')}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {room.mode === 'auto' && (
+                    <div
+                      data-testid="room-stall-settings"
+                      className="flex flex-col gap-2 rounded-lg border border-line bg-surface/60 p-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-medium text-ink-secondary">
+                          {t('Stall reminder')}
+                        </span>
+                        {stallConfig.enabled && (stallTurns > 0 || stallPaused) && (() => {
+                          const stallTarget = stallEscalationTarget(room.stallState, stallConfig)
+                          return (
+                            <span
+                              data-testid="room-inspector-stall-turns"
+                              className="text-[10.5px] text-ink-muted tabular-nums"
+                            >
+                              {t('Idle turns {count}/{max}', {
+                                count: Math.min(stallTurns, stallTarget),
+                                max: stallTarget
+                              })}
+                            </span>
+                          )
+                        })()}
+                      </div>
+                      <p className="text-[11px] leading-[15px] text-ink-muted">
+                        {t('Nudge autonomous rooms that stop making progress, then pause for your review.')}
+                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-ink-secondary">{t('Remind after idle turns')}</span>
+                        <NumberStepper
+                          value={stallConfig.remindAfter}
+                          onChange={onStallRemindChange}
+                          min={0}
+                          max={MAX_STALL_REMIND_AFTER}
+                          suffix={stallConfig.enabled ? undefined : t('Off')}
+                          aria-label={t('Remind after idle turns')}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-ink-secondary">{t('Pause after extra idle turns')}</span>
+                        <NumberStepper
+                          value={stallConfig.escalateAfter}
+                          onChange={(stallEscalateAfter) => updateRoomConfig(room.id, { stallEscalateAfter })}
+                          min={MIN_STALL_ESCALATE_AFTER}
+                          max={MAX_STALL_ESCALATE_AFTER}
+                          disabled={!stallConfig.enabled}
+                          aria-label={t('Pause after extra idle turns')}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </Section>
 
@@ -254,6 +400,15 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                     const memberTaskStatus = memberStatusByBot.get(m.botId)
                     const liveStatusText = memberTaskStatus ? memberLiveStatusText(memberTaskStatus) : undefined
                     const isMoving = movingBotId === m.botId
+                    const isQueuedNext =
+                      memberTaskStatus?.state === 'waiting' ||
+                      Boolean(relayPause?.pending.some((pending) => pending.botId === m.botId))
+                    const avatarState = roomMemberAvatarState({
+                      isSpeaker: isSpeaking,
+                      hasLiveReply: speakerHasLiveReply,
+                      isQueuedNext,
+                      roomPaused
+                    })
                     const cannotRemove = Boolean(room.coordinatorId) || room.members.length <= 1
                     const eligibleTargets = otherRooms.filter(
                       (r) =>
@@ -280,18 +435,30 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                         )}
                       >
                         <div className="flex items-center gap-2.5">
-                          <BotAvatar
-                            emoji={bot?.emoji ?? '🤖'}
-                            seed={bot?.id ?? m.botId}
-                            avatar={bot?.avatar}
-                            avatarShape={bot?.avatarShape}
-                            avatarColor={bot?.avatarColor}
-                            platformId={m.platform}
-                            status={status}
-                            isWorking={isSpeaking}
-                            size="xs"
-                            ringClassName="ring-main"
-                          />
+                          <span
+                            className="relative inline-flex shrink-0"
+                            data-member-avatar-state={avatarState}
+                          >
+                            <AgentAvatar
+                              botId={m.botId}
+                              name={m.name}
+                              avatar={bot?.avatar}
+                              platformId={m.platform}
+                              state={avatarState}
+                              animate={avatarState !== 'idle' && avatarState !== 'sleep'}
+                              size={24}
+                              ringClassName="ring-main"
+                            />
+                            {status !== 'online' && (
+                              <StatusDot
+                                status={status}
+                                className={cn(
+                                  'absolute -top-0.5 -left-0.5 size-2 ring-[1.5px] ring-main',
+                                  status === 'busy' && 'animate-pulse'
+                                )}
+                              />
+                            )}
+                          </span>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
                               <p className="truncate text-[13px] font-medium text-ink">{m.name}</p>
@@ -476,9 +643,10 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                     variant="secondary"
                     disabled={room.messages.length === 0}
                     onClick={() => exportRoomMarkdownFile(room)}
-                    className="flex-1"
                   >
-                    <ArkExportDocSvg className="size-3.5" />{desktopCopy("导出", "Export")}</Button>
+                    <ArkExportDocSvg className="size-3.5" aria-hidden />
+                    {t('Export')}
+                  </Button>
                   <Button
                     size="sm"
                     variant="ghost"
@@ -487,32 +655,54 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                     title={desktopCopy("清空对话", "Clear conversation")}
                   >
                     <RotateCcw className="size-3.5" />{desktopCopy("清空", "Clear")}</Button>
-                  <Button
-                    size="sm"
-                    variant={confirmDelete ? 'danger-confirm' : 'danger'}
-                    onClick={() => {
-                      if (!confirmDelete) {
-                        setConfirmDelete(true)
-                        return
-                      }
-                      deleteRoom(room.id)
-                    }}
-                    onBlur={() => setConfirmDelete(false)}
-                  >
-                    <Trash2 className="size-3.5" />
-                    {confirmDelete ? desktopCopy("确认", "Confirm") : desktopCopy("删除", "Delete")}
-                  </Button>
+                  {confirmDelete ? (
+                    <Button
+                      size="sm"
+                      variant="danger-confirm"
+                      onClick={() => {
+                        setConfirmDelete(false)
+                        deleteRoom(room.id)
+                      }}
+                      onBlur={() => setConfirmDelete(false)}
+                    >
+                      <Trash2 className="size-3.5" />
+                      {desktopCopy("确认", "Confirm")}
+                    </Button>
+                  ) : (
+                    <IconButton
+                      tone="danger"
+                      label={t('Delete')}
+                      onClick={() => setConfirmDelete(true)}
+                    >
+                      <Trash2 />
+                    </IconButton>
+                  )}
                 </div>
               </Section>
             </>
           )}
 
           {tab === 'workspace' && (
+            <ProjectAttachPanel
+              className="mb-4"
+              target={roomProjectTarget(room, binding)}
+              access={[...new Set(room.members.map((m) => projectAccessFor(m.platform, 'room')))]}
+              onAttach={(reference) =>
+                window.dispatchEvent(
+                  new CustomEvent('botark:room-append-draft', {
+                    detail: { roomId: room.id, reference }
+                  })
+                )
+              }
+            />
+          )}
+          {tab === 'workspace' && (
             <WorkspaceTools
               scope={room.id}
               recipient={roomRecipient(room, slackDestination ? `Slack ${slackDestination.channel}` : audience)}
               hermesAccount={hermesAccount}
               variant="inspector"
+              external={Boolean(room.slackChannel || slackDestination || audience)}
               append={(reference) =>
                 window.dispatchEvent(
                   new CustomEvent('botark:room-append-draft', {

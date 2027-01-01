@@ -11,6 +11,7 @@ import { Camera, ChevronLeft, ChevronRight, ExternalLink, ListPlus, Plus, Refres
 import { MuseBatchImport } from './MuseBatchImport'
 import { DsBotConnectForm } from '@/components/dsbot/DsBotConnectForm'
 import { OrcaConnectForm } from '@/components/orca/OrcaConnectForm'
+import { FoConnectForm } from '@/components/fo/FoConnectForm'
 import { ArkRelayOrbSvg } from '@/components/ui/ArkGlyphs'
 import { BotAvatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
@@ -81,6 +82,8 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
   const [dsBotConnectOpen, setDsBotConnectOpen] = useState(false)
   const [orcaConnectOpen, setOrcaConnectOpen] = useState(false)
   const [orcaReady, setOrcaReady] = useState<{ handle: string; displayName: string } | null>(null)
+  const [foConnectOpen, setFoConnectOpen] = useState(false)
+  const [foReady, setFoReady] = useState<{ handle: string; displayName: string } | null>(null)
   const activeGeminiAccount = useRef<string | null>(null)
   activeGeminiAccount.current = geminiOpen ? login.accountId : null
   const activeQwenAccount = useRef<string | null>(null)
@@ -132,6 +135,10 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
     }
     if (platformId === 'orca') {
       setOrcaConnectOpen(true)
+      return
+    }
+    if (platformId === 'fo') {
+      setFoConnectOpen(true)
       return
     }
     login.start(platformId)
@@ -187,6 +194,9 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
     if (orcaReady && !created.current) {
       void window.electron?.orca?.clearAuth?.(login.accountId).catch(() => undefined)
     }
+    if (foReady && !created.current) {
+      void window.electron?.fo?.clearAuth?.(login.accountId).catch(() => undefined)
+    }
     login.discard()
     onClose()
   }
@@ -222,8 +232,8 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
         {
           key: login.accountId,
           accountId: login.accountId,
-          displayName: hermesReady?.displayName || orcaReady?.displayName || name,
-          handle: hermesReady?.handle || orcaReady?.handle || ''
+          displayName: hermesReady?.displayName || orcaReady?.displayName || foReady?.displayName || name,
+          handle: hermesReady?.handle || orcaReady?.handle || foReady?.handle || ''
         }
       ]
     })
@@ -238,7 +248,7 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
     : geminiOpen ? t('Configure Gemini connection')
     : qwenOpen ? t('Configure Qwen connection')
     : doubaoOpen ? t('Configure Doubao connection')
-    : hermesReady || orcaReady
+    : hermesReady || orcaReady || foReady
       ? t('Set up your bot')
       : hermesConnectOpen && phase.kind === 'idle'
         ? t('Connect Hermes')
@@ -246,6 +256,8 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
           ? t('Connect DS Bot')
           : orcaConnectOpen && phase.kind === 'idle'
             ? t('Connect Orca')
+            : foConnectOpen && phase.kind === 'idle'
+              ? t('Connect Fo')
           : grokAccountChoiceOpen && phase.kind === 'idle'
           ? desktopCopy("添加 Grok Bot", "Add Grok Bot")
           : phase.kind === 'idle'
@@ -315,6 +327,18 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
             onClick={() => {
               login.discard()
               setOrcaConnectOpen(false)
+            }}
+            className="-ml-1"
+          >
+            <ChevronLeft />
+          </IconButton>
+        ) : foConnectOpen && !foReady && phase.kind === 'idle' ? (
+          <IconButton
+            label={t('Back')}
+            size="sm"
+            onClick={() => {
+              login.discard()
+              setFoConnectOpen(false)
             }}
             className="-ml-1"
           >
@@ -475,7 +499,33 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
               onDone={(name, avatar) => finish('orca', name, avatar)}
             />
           )}
-          {!batch && phase.kind === 'idle' && !grokAccountChoiceOpen && !geminiOpen && !qwenOpen && !doubaoOpen && !hermesConnectOpen && !hermesReady && !dsBotConnectOpen && !orcaConnectOpen && !orcaReady && (
+          {!batch && phase.kind === 'idle' && foConnectOpen && !foReady && (
+            <div key="fo-connect" className="pt-1">
+              <FoConnectForm
+                accountId={login.accountId}
+                onConnected={(info) => {
+                  if (!isCurrentWizard()) return
+                  setFoReady(info)
+                }}
+              />
+            </div>
+          )}
+          {!batch && phase.kind === 'idle' && foReady && (
+            <NameStep
+              key="fo-name"
+              platformId="fo"
+              isCurrentWizard={isCurrentWizard}
+              template={template}
+              onTemplate={setTemplate}
+              defaultName={freshName(
+                foReady.displayName || localizeTemplate(template, locale).name || 'Fo',
+                bots.map((b) => b.name)
+              )}
+              takenNames={bots.map((b) => b.name)}
+              onDone={(name, avatar) => finish('fo', name, avatar)}
+            />
+          )}
+          {!batch && phase.kind === 'idle' && !grokAccountChoiceOpen && !geminiOpen && !qwenOpen && !doubaoOpen && !hermesConnectOpen && !hermesReady && !dsBotConnectOpen && !orcaConnectOpen && !orcaReady && !foConnectOpen && !foReady && (
             <PlatformStep
               key="platform"
               listRef={listRef}

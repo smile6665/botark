@@ -184,7 +184,7 @@
 "Goal or first brief (optional, starts the round)" = "목표 또는 첫 브리핑(선택 사항, 입력하면 라운드를 시작해요)";
 "Missing room ID" = "대화방 ID가 없어요";
 "New Collaboration Room" = "새 협업 대화방";
-"No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Orca bots are 1-1 only)." = "대화방에 넣을 수 있는 연결된 데스크톱 Bot이 없어요. BotArk 데스크톱에서 Bot을 두 개 이상 연결해 주세요(Orca Bot은 1:1만 지원해요).";
+"No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Today bots can't join collaboration rooms yet)." = "대화방에 넣을 수 있는 연결된 데스크톱 Bot이 없어요. BotArk 데스크톱에서 Bot을 두 개 이상 연결해 주세요(Today Bot은 아직 협업 대화방에 참여할 수 없어요).";
 "Reply Mode" = "답장 모드";
 "Room name (default: %@)" = "대화방 이름(기본값: %@)";
 "Room name (optional)" = "대화방 이름(선택 사항)";

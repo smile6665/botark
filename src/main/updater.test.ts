@@ -338,7 +338,7 @@ describe('updater', () => {
 
   it('validates the primary window sender on every primary update IPC handler', async () => {
     await loadUpdater()
-    const channels = [UPDATE_CHANNELS.check, UPDATE_CHANNELS.install, UPDATE_CHANNELS.version, UPDATE_CHANNELS.openPrompt]
+    const channels = [UPDATE_CHANNELS.check, UPDATE_CHANNELS.install, UPDATE_CHANNELS.version, UPDATE_CHANNELS.openPrompt, UPDATE_CHANNELS.getAutoCheck, UPDATE_CHANNELS.setAutoCheck]
     for (const channel of channels) {
       const handler = handlers.get(channel)!
       for (const bad of [

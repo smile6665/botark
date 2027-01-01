@@ -88,6 +88,7 @@ Después haz clic en **+** en la barra lateral, elige una plataforma e inicia se
 | **Hark** (`hark.com`) | WebSocket RPC + REST multimodal | Inicio de sesión en el navegador (Google o correo), streaming en tiempo real con sincronización de respuestas en segundo plano, adjuntos de archivos e imágenes, tarjetas de documentos, tareas programadas, memorias y conectores |
 | **Dot** (`chatgpt.com/dots`) | REST de OpenAI Orbit/TBO + eventos enviados por el servidor (SSE) | Inicio de sesión OAuth en el navegador o importación de Access/Refresh Token, tokens guardados cifrados, streaming en tiempo real, subida de archivos, habilidades, automatizaciones, conectores y proxy por cuenta |
 | **Hermes** (`NousResearch/hermes-agent`) | Open-Source Gateway REST + Native Session SSE | Autodetección local de `~/.hermes`, conexión remota cifrada en Keychain, streaming SSE y herramientas, aprobaciones de comandos, sesiones, Cron, Skills y Toolsets |
+| **Fo** (`wajo.ai`) | Servidor MCP oficial de Wajo (streamable HTTP) con clave API `wak_…` (plan OG Fo o superior) | Clave verificada y guardada cifrada en la bóveda local, chat de tareas con espera de respuesta, continuidad de conversación, reemplazo de clave y desconexión en Ajustes |
 
 ## ✨ Funciones
 

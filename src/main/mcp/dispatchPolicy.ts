@@ -1,4 +1,5 @@
 import {
+  canonicalDispatchTargetId,
   DEFAULT_DISPATCH_CATEGORY_POLICIES,
   DISPATCH_OPERATION_CATEGORIES,
   type DispatchAgentTarget,
@@ -81,14 +82,14 @@ export function effectiveDispatchTargets(
   globalTargets: readonly DispatchAgentTarget[],
   tokenTargets: readonly DispatchAgentTarget[]
 ): DispatchAgentTarget[] {
-  const allowed = new Set(globalTargets.map((t) => `${t.accountId}:${t.agentId}`))
+  const allowed = new Set(globalTargets.map(canonicalDispatchTargetId))
   const seen = new Set<string>()
   const out: DispatchAgentTarget[] = []
   for (const target of tokenTargets) {
-    const key = `${target.accountId}:${target.agentId}`
+    const key = canonicalDispatchTargetId(target)
     if (!allowed.has(key) || seen.has(key)) continue
     seen.add(key)
-    out.push({ accountId: target.accountId, agentId: target.agentId })
+    out.push({ ...target })
   }
   return out
 }

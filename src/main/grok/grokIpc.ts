@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
+import { assertPrimaryWindowSender } from '../ipcSenderGuard'
 import type { GrokRequest } from '../../adapters/grokbot/grokRequests'
 import {
   GROK_CHANNELS,
@@ -20,10 +21,6 @@ import {
 } from './grokSandAuth'
 
 const activeRequests = new Map<string, { accountId: string; controller: AbortController }>()
-
-function ownerWindow(event: IpcMainInvokeEvent): BrowserWindow | undefined {
-  return BrowserWindow.fromWebContents(event.sender) ?? undefined
-}
 
 function broadcastAuthEvent(payload: {
   accountId: string
@@ -78,7 +75,7 @@ async function sessionFor(accountId: string): Promise<GrokAuthStatus> {
 
 let registered = false
 
-export function registerGrokIpc(): void {
+export function registerGrokIpc(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
 
@@ -101,24 +98,27 @@ export function registerGrokIpc(): void {
   })
 
   ipcMain.handle(GROK_CHANNELS.openLogin, async (event, request: unknown) => {
+    const win = assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid grok openLogin')
     }
     const req = request as GrokOpenLoginRequest
     if (typeof req.accountId !== 'string') throw new TypeError('Invalid accountId')
-    await openGrokLoginWindow(req.accountId, ownerWindow(event), {
+    await openGrokLoginWindow(req.accountId, win, {
       openInBrowser: Boolean(req.openInBrowser)
     })
     return { ok: true as const }
   })
 
-  ipcMain.handle(GROK_CHANNELS.cancelLogin, async (_event, accountId: unknown) => {
+  ipcMain.handle(GROK_CHANNELS.cancelLogin, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     cancelGrokLogin(accountId)
     return { ok: true as const }
   })
 
-  ipcMain.handle(GROK_CHANNELS.setAccessToken, async (_event, request: unknown) => {
+  ipcMain.handle(GROK_CHANNELS.setAccessToken, async (event, request: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid setAccessToken')
     }
@@ -151,7 +151,8 @@ export function registerGrokIpc(): void {
     return statusFor(req.accountId)
   })
 
-  ipcMain.handle(GROK_CHANNELS.clearAuth, async (_event, accountId: unknown) => {
+  ipcMain.handle(GROK_CHANNELS.clearAuth, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     const cancelLogins = () => accountId === '*' ? cancelAllGrokLogins() : cancelGrokLogin(accountId)
     cancelLogins()
@@ -166,20 +167,23 @@ export function registerGrokIpc(): void {
     return { accountId, signedIn: false }
   })
 
-  ipcMain.handle(GROK_CHANNELS.authStatus, async (_event, accountId: unknown) => {
+  ipcMain.handle(GROK_CHANNELS.authStatus, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     return statusFor(accountId)
   })
 
   ipcMain.handle(
     GROK_CHANNELS.getSession,
-    async (_event, accountId: unknown): Promise<GrokAuthSessionPayload> => {
+    async (event, accountId: unknown): Promise<GrokAuthSessionPayload> => {
+      assertPrimaryWindowSender(event, getWindow)
       if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
       return sessionFor(accountId)
     }
   )
 
   ipcMain.handle(GROK_CHANNELS.rpc, async (event, request: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       return { ok: false as const, status: 0, message: 'Invalid grok rpc request' }
     }

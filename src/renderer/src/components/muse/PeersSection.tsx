@@ -1,9 +1,11 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Trash2 } from 'lucide-react'
 import { asObj, str } from '@shared/parse'
 import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { TextInput } from '@/components/ui/Field'
+import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { RefreshButton } from '@/components/muse/RefreshButton'
 import {
@@ -79,6 +81,7 @@ function AccountPeersSection({ accountId }: { accountId: string }) {
   const { st: peersStatus, contacts = [], invites = [], inbox = [], requests = [], activities = [], grants = [] } = snapshot ?? {}
   const [selectedPeerForRules, setSelectedPeerForRules] = useState<string | null>(null)
   const [peerRules, setPeerRules] = useState<PeerRule[]>([])
+  const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null)
   const [newRuleText, setNewRuleText] = useState('')
   const [fragment, setFragment] = useState('')
   const [targetAccountId, setTargetAccountId] = useState('')
@@ -468,11 +471,28 @@ function AccountPeersSection({ accountId }: { accountId: string }) {
                             {peerRules.map((r) => (
                               <li key={r.id} className="flex items-center justify-between gap-2 rounded bg-hover px-2 py-1">
                                 <span className="truncate text-ink">{r.ruleText}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => deletePeerRule(p.museId, r.id)}
-                                  className="text-status-error hover:underline"
-                                >{desktopCopy("删除", "Delete")}</button>
+                                {confirmDeleteRuleId === r.id ? (
+                                  <Button
+                                    size="sm"
+                                    variant="danger-confirm"
+                                    onBlur={() => setConfirmDeleteRuleId(null)}
+                                    onClick={() => {
+                                      setConfirmDeleteRuleId(null)
+                                      deletePeerRule(p.museId, r.id)
+                                    }}
+                                    className="h-7 px-2 text-[11px]"
+                                  >
+                                    {t('Confirm delete')}
+                                  </Button>
+                                ) : (
+                                  <IconButton
+                                    tone="danger"
+                                    label={t('Delete')}
+                                    onClick={() => setConfirmDeleteRuleId(r.id)}
+                                  >
+                                    <Trash2 />
+                                  </IconButton>
+                                )}
                               </li>
                             ))}
                           </ul>

@@ -605,4 +605,38 @@ describe('GeminiWebAdapter', () => {
       expect(adapter.getStatus('a')).toBe('online')
     }
   )
+
+  it('distinguishes session init timeout, stream request timeout, and explicit cancellation while keeping the account online (#341)', async () => {
+    const adapter = new GeminiWebAdapter()
+
+    bridge.sendMessage.mockResolvedValueOnce({
+      ok: false,
+      status: 504,
+      code: 'SESSION_INIT_TIMEOUT',
+      message: 'Gemini Web session initialization timed out'
+    })
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'room-turn-1', text: '@Gemini 你叫什么' }))
+      .rejects.toMatchObject({ code: 'timeout', message: 'Gemini Web session initialization timed out' })
+    expect(adapter.getStatus('a')).toBe('online')
+
+    bridge.sendMessage.mockResolvedValueOnce({
+      ok: false,
+      status: 504,
+      code: 'TIMEOUT',
+      message: 'Gemini Web StreamGenerate request timed out'
+    })
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'room-turn-2', text: '@Gemini 你叫什么' }))
+      .rejects.toMatchObject({ code: 'timeout', message: 'Gemini Web StreamGenerate request timed out' })
+    expect(adapter.getStatus('a')).toBe('online')
+
+    bridge.sendMessage.mockResolvedValueOnce({
+      ok: false,
+      status: 499,
+      code: 'ABORTED',
+      message: 'Gemini Web turn cancelled'
+    })
+    await expect(adapter.sendMessage({ accountId: 'a', conversationId: 'room-turn-3', text: '@Gemini 你叫什么' }))
+      .rejects.toMatchObject({ name: 'AbortError', message: 'Gemini Web turn cancelled' })
+    expect(adapter.getStatus('a')).toBe('online')
+  })
 })

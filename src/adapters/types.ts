@@ -26,6 +26,7 @@ export type PlatformId =
   | 'doubao'
   | 'orca'
   | 'today'
+  | 'fo'
 
 /** Connection state of a single platform account. */
 export type ConnectionStatus = 'online' | 'busy' | 'attention' | 'offline' | 'error'

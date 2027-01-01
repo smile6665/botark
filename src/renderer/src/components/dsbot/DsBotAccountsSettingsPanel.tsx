@@ -4,9 +4,11 @@ import { CheckCircle2, LogOut, Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import { createId } from '@shared/id'
 import type { DsBotAuthStatus, DsBotTransportMode } from '@shared/ipc'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { StatusDot } from '@/components/ui/Status'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
+import { t } from '@/lib/i18n'
 import { useBotStore } from '@/store/botStore'
 import { DsBotConnectForm } from './DsBotConnectForm'
 
@@ -182,26 +184,25 @@ export function DsBotAccountsSettingsPanel() {
                       onClick={() => void handleResync(acc.id)}
                     >
                       <RefreshCw className={cn('size-3.5', isSyncing && 'animate-spin')} />{desktopCopy("同步团队", "Sync team")}</Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
+                    <IconButton
+                      label={t('Edit')}
                       onClick={() => setEditingAccountId(acc.id)}
                     >
-                      <Pencil className="size-3.5" />{desktopCopy("编辑", "Edit")}</Button>
+                      <Pencil />
+                    </IconButton>
                     <Button
                       size="sm"
                       variant="ghost"
                       onClick={() => void signOutAccount(acc.id)}
                     >
                       <LogOut className="size-3.5" />{desktopCopy("断开", "Disconnect")}</Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="text-status-error hover:bg-status-error/10"
+                    <IconButton
+                      tone="danger"
+                      label={t('Remove this account and its bots')}
                       onClick={() => void handleRemoveAccount(acc.id)}
                     >
-                      <Trash2 className="size-3.5" />
-                    </Button>
+                      <Trash2 />
+                    </IconButton>
                   </div>
                 </div>
 

@@ -153,7 +153,7 @@ describe('DS Bot request_secret secure card + mobile sync (e2e)', () => {
       baseUrl: `http://127.0.0.1:${dsPort}`,
       secret: 'dsh_session=e2e'
     })
-    registerDsBotIpc()
+    registerDsBotIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
   })
 
   beforeEach(() => {

@@ -16,6 +16,7 @@ import { useNormalizedQuotas } from './quotaSnapshotStore'
 
 export const QUOTA_BADGE_TONE: Record<QuotaStatus, string> = {
   ok: 'bg-status-online/10 text-status-online-ink',
+  unlimited: 'bg-status-online/10 text-status-online-ink',
   low: 'bg-status-attention/12 text-status-attention-ink',
   exhausted: 'bg-status-error/10 text-status-error-ink',
   unknown: 'bg-sunken text-ink-muted'
@@ -23,6 +24,7 @@ export const QUOTA_BADGE_TONE: Record<QuotaStatus, string> = {
 
 export const QUOTA_DOT_TONE: Record<QuotaStatus, string> = {
   ok: 'bg-status-online',
+  unlimited: 'bg-status-online',
   low: 'bg-status-attention',
   exhausted: 'bg-status-error',
   unknown: 'bg-ink-faint'
@@ -37,11 +39,14 @@ export const QuotaStatusBadge = memo(function QuotaStatusBadge({
 }) {
   const t = useT()
   const status = quota?.status ?? 'unknown'
+  const stale = quota?.stale === true
   const short = formatQuotaShortText(quota, t)
+  const staleLabel = stale ? t('quotaOverview.stale') : undefined
   return (
     <span
       data-quota-status={status}
-      title={quota?.detail ? `${quota.detail} · ${short}` : short}
+      data-stale={stale ? 'true' : undefined}
+      title={quota?.detail ? `${quota.detail} · ${short}${staleLabel ? ` · ${staleLabel}` : ''}` : `${short}${staleLabel ? ` · ${staleLabel}` : ''}`}
       className={cn(
         'inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10.5px] leading-3.5 font-medium tabular-nums',
         QUOTA_BADGE_TONE[status],
@@ -50,7 +55,7 @@ export const QuotaStatusBadge = memo(function QuotaStatusBadge({
     >
       <span className={cn('size-1.5 rounded-full', QUOTA_DOT_TONE[status])} aria-hidden />
       {short}
-      {quota?.approximate && status !== 'unknown' ? ' ~' : ''}
+      {staleLabel ? ` · ${staleLabel}` : quota?.approximate && status !== 'unknown' ? ' ~' : ''}
     </span>
   )
 })

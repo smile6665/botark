@@ -184,7 +184,7 @@
 "Goal or first brief (optional, starts the round)" = "任务目标或首条消息（选填，填写后立即开始协作）";
 "Missing room ID" = "缺少协作群 ID";
 "New Collaboration Room" = "新建协作群";
-"No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Orca bots are 1-1 only)." = "暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Orca Bot 暂仅支持单聊）。";
+"No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Today bots can't join collaboration rooms yet)." = "暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Today Bot 暂不支持协作群聊）。";
 "Reply Mode" = "发言模式";
 "Room name (default: %@)" = "群聊名称（默认：%@）";
 "Room name (optional)" = "群聊名称（选填）";

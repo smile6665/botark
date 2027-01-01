@@ -952,7 +952,11 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
     const onCreateRoom = vi.fn(async (cmd: MobileRoomCreateCommand): Promise<MobileRoomCreateResult> => {
       calls.push(cmd)
       if (cmd.memberIds.includes('bot_orca')) {
-        return { ok: false, status: 400, code: 'ineligible_bot', message: 'Orcy is not eligible for collaboration rooms' }
+        // Orca bots are room-eligible now; 'bot_today' plays the ineligible role.
+        return { ok: true, roomId: 'room_created_orca', room: createdRoom }
+      }
+      if (cmd.memberIds.includes('bot_today')) {
+        return { ok: false, status: 400, code: 'ineligible_bot', message: 'Today is not eligible for collaboration rooms' }
       }
       if (cmd.memberIds.includes('bot_missing')) {
         return { ok: false, status: 404, code: 'unknown_bot', message: 'Bot "bot_missing" was not found on the desktop' }
@@ -996,7 +1000,7 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
       }
       expect(calls).toHaveLength(0)
 
-      const ineligible = await post({ memberIds: ['bot_orca', 'bot_1'] })
+      const ineligible = await post({ memberIds: ['bot_today', 'bot_1'] })
       expect(ineligible.status).toBe(400)
       expect(await ineligible.json()).toMatchObject({ ok: false, code: 'ineligible_bot' })
       expect((await post({ memberIds: ['bot_missing', 'bot_1'] })).status).toBe(404)

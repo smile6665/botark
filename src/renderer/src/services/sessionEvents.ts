@@ -47,7 +47,7 @@ export function getEventBot(
   if (conversationId?.startsWith('room-turn-')) return
   const matches = (bot: Bot) =>
     bot.activeAccountId === accountId &&
-    (bot.platformId === 'today' || !sessionId || !bot.activeSessionId || bot.activeSessionId === sessionId ||
+    (bot.platformId === 'today' || bot.platformId === 'fo' || !sessionId || !bot.activeSessionId || bot.activeSessionId === sessionId ||
       hasActiveTurnSession(bot.id, accountId, sessionId))
   // Adapters use accountId only when there is no explicit bot ID.
   if (conversationId && conversationId !== accountId) {

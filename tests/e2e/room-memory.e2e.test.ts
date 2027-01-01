@@ -23,7 +23,7 @@ import {
 } from '@shared/mobileSync'
 import { roomMarkdown } from '@/rooms/model'
 import { DEFAULT_PROMPT_MAX_CHARS } from '@/rooms/roomMemory'
-import { addMemberToRoom, addRoom, flushRoomPersistence, roomRunFinished, submitBrief, useRooms } from '@/rooms/roomStore'
+import { addMemberToRoom, addRoom, continueRoom, flushRoomPersistence, roomRunFinished, submitBrief, useRooms } from '@/rooms/roomStore'
 import { createMobileSnapshotBuilder } from '@/services/mobileSnapshotBuilder'
 import { startMobileSyncBridge } from '@/services/mobileSyncBridge'
 import { useBotStore } from '@/store/botStore'
@@ -194,6 +194,10 @@ describe('Issue #238 E2E: bounded per-room memory & sliding prompt window', () =
     await submitBrief(room.id, '@Muse audit the room memory rollout', {
       references: [{ label: 'docs/rollout-plan.md', text: 'Rollout must preserve all six locales and routing markers.' }]
     })
+    // Default relay loop-prevention caps pause long autonomous chains; continue to finish all 24 steps.
+    while (useRooms.getState().roundLimitPauses[room.id]) {
+      await continueRoom(room.id)
+    }
 
     expect(museTurns).toBeGreaterThanOrEqual(8)
     expect(dotTurns).toBeGreaterThanOrEqual(8)
@@ -339,6 +343,7 @@ describe('Issue #238 E2E: bounded per-room memory & sliding prompt window', () =
       const ws = new WebSocket(`ws://127.0.0.1:${started.port}/api/mobile/v1/ws?token=${encodeURIComponent(paired.deviceToken)}&caps=orca-platform-v1,extended-platforms-v1,room-create-v1,room-memory-v1,snapshot-patch-v1`)
       let phoneSnapshot: MobileWorkspaceSnapshot | undefined
       let revision = 0
+      let unsubscribeRelayContinue: (() => void) | undefined
       try {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error('WS snapshot timeout')), 5_000)
@@ -360,6 +365,11 @@ describe('Issue #238 E2E: bounded per-room memory & sliding prompt window', () =
         })
 
         let roomId = ''
+        unsubscribeRelayContinue = useRooms.subscribe((state) => {
+          if (roomId && state.roundLimitPauses[roomId] && !state.speakers[roomId]) {
+            void continueRoom(roomId)
+          }
+        })
         const finalPromise = new Promise<MobileWorkspaceSnapshot>((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error('Final room memory sync timeout')), 8_000)
           ws.on('message', (raw) => {
@@ -395,6 +405,7 @@ describe('Issue #238 E2E: bounded per-room memory & sliding prompt window', () =
         roomId = ((await createRes.json()) as { roomId: string }).roomId
 
         const finalSnap = await finalPromise
+        unsubscribeRelayContinue?.()
         await roomRunFinished(roomId)
         const syncedRoom = finalSnap.rooms?.find((r) => r.id === roomId)
         const desktopRoom = useRooms.getState().rooms.find((r) => r.id === roomId)!
@@ -412,6 +423,7 @@ describe('Issue #238 E2E: bounded per-room memory & sliding prompt window', () =
         expect(lateMuse).toContain('Mobile rooms sync local memory.')
         expect(lateMuse).toContain('docs/mobile-memory.md')
       } finally {
+        unsubscribeRelayContinue?.()
         ws.terminate()
       }
     } finally {

@@ -1,6 +1,8 @@
 import { useMemo, type ReactNode } from 'react'
-import { Archive, MessagesSquare, Plus, UsersRound } from 'lucide-react'
+import { Archive, UsersRound } from 'lucide-react'
 import { BotAvatar } from '@/components/ui/Avatar'
+import { ArkRelayOrbSvg } from '@/components/ui/ArkGlyphs'
+import { IconButton } from '@/components/ui/IconButton'
 import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
 import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/cn'
@@ -264,22 +266,12 @@ export function WorkspaceRoomsCard() {
           {activeCount}
         </span>
         <div className="ml-auto flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={openNewGroupChat}
-            className="press inline-flex h-7 items-center gap-1 rounded-full px-2 text-[12px] font-medium text-ink-secondary hover:bg-hover hover:text-ink"
-          >
-            <MessagesSquare className="size-3.5" aria-hidden />
-            {t('New group chat')}
-          </button>
-          <button
-            type="button"
-            onClick={openNewPeerRoom}
-            className="press inline-flex h-7 items-center gap-1 rounded-full px-2 text-[12px] font-medium text-ink-secondary hover:bg-hover hover:text-ink"
-          >
-            <Plus className="size-3.5" aria-hidden />
-            {t('New room')}
-          </button>
+          <IconButton label={t('New group chat')} onClick={openNewGroupChat}>
+            <ArkRelayOrbSvg />
+          </IconButton>
+          <IconButton label={t('New room')} onClick={openNewPeerRoom}>
+            <UsersRound />
+          </IconButton>
         </div>
       </div>
       {cards.length === 0 ? (

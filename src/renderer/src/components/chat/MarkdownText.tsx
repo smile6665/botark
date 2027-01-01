@@ -3,6 +3,7 @@ import { type ReactNode, Fragment, createElement, memo, useEffect, useMemo, useR
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { Check, Copy, Download, Image as ImageIcon, X, ZoomIn } from 'lucide-react'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { t } from '@/lib/i18n'
 import { usePrefsStore } from '@/store/prefsStore'
@@ -65,7 +66,8 @@ function InlineMarkdownImage({ src, alt }: { src: string; alt: string }) {
           type="button"
           onClick={() => setZoomed(true)}
           className="block cursor-zoom-in"
-          title={desktopCopy("点击放大查看", "Click to zoom in")}
+          aria-label={t('Click to zoom in')}
+          title={t('Click to zoom in')}
         >
           <img
             src={src}
@@ -74,23 +76,23 @@ function InlineMarkdownImage({ src, alt }: { src: string; alt: string }) {
             className="max-h-72 max-w-full object-contain"
           />
         </button>
-        <span className="pointer-events-none absolute top-2 right-2 flex items-center gap-1 opacity-0 transition-opacity group-hover/mdimg:opacity-100">
-          <button
-            type="button"
+        <span className="pointer-events-none absolute top-2 right-2 flex items-center gap-1 opacity-0 transition-opacity group-hover/mdimg:opacity-100 focus-within:opacity-100">
+          <IconButton
+            tone="overlay"
+            label={t('Zoom In')}
             onClick={() => setZoomed(true)}
-            title={desktopCopy("放大查看", "Zoom In")}
-            className="pointer-events-auto grid size-7 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm hover:bg-black/75"
+            className="pointer-events-auto"
           >
-            <ZoomIn className="size-3.5" />
-          </button>
-          <button
-            type="button"
+            <ZoomIn />
+          </IconButton>
+          <IconButton
+            tone="overlay"
+            label={t('Save Picture')}
             onClick={saveImage}
-            title={desktopCopy("保存图片", "Save Picture")}
-            className="pointer-events-auto grid size-7 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm hover:bg-black/75"
+            className="pointer-events-auto"
           >
-            <Download className="size-3.5" />
-          </button>
+            <Download />
+          </IconButton>
         </span>
       </span>
       {zoomed && (
@@ -106,20 +108,12 @@ function InlineMarkdownImage({ src, alt }: { src: string; alt: string }) {
           >
             <span className="truncate text-[13px] font-medium text-white/90">{filename}</span>
             <span className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                onClick={saveImage}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-white/25"
-              >
-                <Download className="size-3.5" />{desktopCopy(" 保存图片", " Save Picture")}</button>
-              <button
-                type="button"
-                aria-label={desktopCopy("关闭预览", "Close Preview")}
-                onClick={() => setZoomed(false)}
-                className="grid size-8 place-items-center rounded-full bg-white/15 text-white hover:bg-white/25"
-              >
-                <X className="size-4" />
-              </button>
+              <IconButton tone="overlay" label={t('Save Picture')} onClick={saveImage}>
+                <Download />
+              </IconButton>
+              <IconButton tone="overlay" label={t('Close Preview')} onClick={() => setZoomed(false)}>
+                <X />
+              </IconButton>
             </span>
           </span>
           <img
@@ -152,14 +146,13 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     <div className="my-2 overflow-hidden rounded-xl border border-line bg-sunken/80">
       <div className="flex items-center justify-between border-b border-line/60 px-3 py-1 text-[11px] text-ink-muted">
         <span className="font-mono lowercase">{lang || 'code'}</span>
-        <button
-          type="button"
+        <IconButton
+          label={copied ? t('Copied') : t('Copy')}
           onClick={onCopy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
+          className="-my-1"
         >
-          {copied ? <Check className="size-3 text-status-online" /> : <Copy className="size-3" />}
-          {copied ? desktopCopy("已复制", "Copied") : t('Copy')}
-        </button>
+          {copied ? <Check className="text-status-online" /> : <Copy />}
+        </IconButton>
       </div>
       <pre className="overflow-x-auto px-3 py-2.5 font-mono text-[12.5px] leading-[1.55] text-ink">
         <code>{code}</code>

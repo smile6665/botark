@@ -8,6 +8,7 @@ import { DEFAULT_MEMORY_MAX_CHARS, DEFAULT_PROMPT_MAX_CHARS } from './roomMemory
 import {
   appendSpontaneousBotMessage,
   clearRoomTranscript,
+  continueRoom,
   flushRoomPersistence,
   resetRoomMemory,
   stopRoom,
@@ -92,6 +93,10 @@ describe('room memory store & sharded persistence integration', () => {
     } as unknown as PlatformAdapter)
 
     await submitBrief('room-int', '@Muse start the 24-step implementation')
+    // Default relay loop-prevention caps pause long autonomous chains; continue to finish all 24 steps.
+    while (useRooms.getState().roundLimitPauses['room-int']) {
+      await continueRoom('room-int')
+    }
 
     const room = useRooms.getState().rooms[0]!
     expect(room.messages.length).toBeGreaterThan(20)

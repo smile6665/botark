@@ -66,6 +66,9 @@ export const MUSE_CHANNELS = {
   showLogin: 'bothub:muse:show-login',
   getQuota: 'bothub:muse:quota:get',
   refreshQuota: 'bothub:muse:quota:refresh',
+  /** Per-account「后台保持在线」: keep the gateway up while idle (default off: connect on use). */
+  getBackgroundOnline: 'bothub:muse:background-online:get',
+  setBackgroundOnline: 'bothub:muse:background-online:set',
   getInvite: 'bothub:muse:invite:get',
   refreshInvite: 'bothub:muse:invite:refresh',
   redeemInvite: 'bothub:muse:invite:redeem',
@@ -101,6 +104,8 @@ export const MUSE_CHANNELS = {
   getProxy: 'bothub:muse:proxy:get',
   setProxy: 'bothub:muse:proxy:set',
   testProxy: 'bothub:muse:proxy:test',
+  /** On-demand per-account platform API reachability + RTT probe (never polled). */
+  testPlatformConnectivity: 'bothub:muse:proxy:test-platform-connectivity',
   listProxyPool: 'bothub:muse:proxy-pool:list',
   importProxyPool: 'bothub:muse:proxy-pool:import',
   removeProxyPoolItem: 'bothub:muse:proxy-pool:remove',
@@ -146,7 +151,8 @@ export interface MuseSessionStatus {
   duplicateAccountId?: string
 }
 
-export type MuseConnectionPhase = 'signed-out' | 'connecting' | 'hydrating' | 'waking-vm' | 'reloading' | 'ready'
+/** `idle`: signed in, gateway closed on purpose until the account is used again (no VM wake, no traffic). */
+export type MuseConnectionPhase = 'signed-out' | 'connecting' | 'hydrating' | 'waking-vm' | 'reloading' | 'ready' | 'idle'
 
 
 /** Renderer-safe option chip widget (onboarding Kai/Juno, etc.). */
@@ -585,6 +591,8 @@ export const UPDATE_CHANNELS = {
   install: 'bothub:update:install',
   version: 'bothub:update:version',
   openPrompt: 'bothub:update:open-prompt',
+  getAutoCheck: 'bothub:update:get-auto-check',
+  setAutoCheck: 'bothub:update:set-auto-check',
   event: 'bothub:update:event'
 } as const
 
@@ -997,6 +1005,16 @@ export const TODAY_CHANNELS = {
   rpc: 'bothub:today:rpc',
   openLogin: 'bothub:today:open-login',
   cancelLogin: 'bothub:today:cancel-login'
+} as const
+
+export const FO_CHANNELS = {
+  authStatus: 'bothub:fo:auth-status',
+  listAccounts: 'bothub:fo:list-accounts',
+  configure: 'bothub:fo:configure',
+  clearAuth: 'bothub:fo:clear-auth',
+  forgetConversation: 'bothub:fo:forget-conversation',
+  ask: 'bothub:fo:ask',
+  reply: 'bothub:fo:reply'
 } as const
 
 export const HARK_CHANNELS = {
@@ -1585,8 +1603,25 @@ export type OrcaRpcRequest =
       text: string
       /** Seconds to wait for the turn via `orca agent wait` (CLI caps at 600). */
       waitTimeoutSeconds?: number
+      /**
+       * Collaboration-room send: `chatId` names the member's dedicated room
+       * chat and is strictly validated (open, non-Home) before sending —
+       * Home is never resolved for room traffic.
+       */
+      roomChat?: boolean
+      chatId?: string
     }
   | { accountId: string; op: 'stopRun'; requestId?: string }
+  | {
+      accountId: string
+      op: 'ensureRoomChat'
+      /** Existing dedicated chat id to validate/repair; absent = create one. */
+      chatId?: string
+      /** Cancellation id for `stopRun`; generated when absent. */
+      requestId?: string
+      /** Optional retry scope (e.g. room id) so a failed post-create check reuses only this scope's chat. */
+      scope?: string
+    }
 
 export type OrcaRpcResponse =
   | { ok: true; data: unknown }
@@ -1613,7 +1648,7 @@ export interface SecurityStoreAudit {
 
 export interface SecurityAccountAudit {
   accountId: string
-  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'qwen' | 'doubao' | 'orca' | 'today'
+  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'qwen' | 'doubao' | 'orca' | 'today' | 'fo'
   partition: string
   transportProtocol: string
   credentialIsolation: string
@@ -1640,7 +1675,7 @@ export interface SecurityVaultStatus {
 
 export interface VaultStatusRequest {
   accountId?: string
-  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'qwen' | 'doubao' | 'orca' | 'today'
+  platformId?: 'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'qwen' | 'doubao' | 'orca' | 'today' | 'fo'
 }
 
 export const CUE_CHANNELS = {
@@ -2422,6 +2457,8 @@ export type GeminiWebRpcResponse =
   | { ok: true; status: number; data: unknown }
   | { ok: false; status: number; message: string }
 
+export type GeminiWebRichWidgetView = import('./gemini').GeminiSearchWidget | MuseRichWidgetView
+
 export type GeminiWebMainEvent =
   | {
       type: 'login'
@@ -2456,7 +2493,7 @@ export type GeminiWebMainEvent =
       thought?: string
       tools?: MuseToolCallView[]
       media?: MuseMediaPartView[]
-      richWidgets?: Array<import('./gemini').GeminiSearchWidget | import('./geminiWebMarkup').GeminiWebFollowUpsWidget>
+      richWidgets?: Array<GeminiWebRichWidgetView | import('./geminiWebMarkup').GeminiWebFollowUpsWidget>
       reportedModel?: string
       requestedModel?: string
     }

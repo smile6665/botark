@@ -32,6 +32,7 @@ import { ArkMcpNodeSvg, ArkWorkspaceVaultSvg } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
 import { SwitchPill } from '@/components/ui/Controls'
 import { Dialog } from '@/components/ui/Dialog'
+import { IconButton } from '@/components/ui/IconButton'
 import { Field, TextInput } from '@/components/ui/Field'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { Select } from '@/components/ui/Select'
@@ -491,10 +492,9 @@ function McpScopeSettings({
             onValueChange={onScopeChange}
             options={scopeOptions}
           />
-          <Button size="sm" variant="secondary" disabled={loading || busy} onClick={() => void refresh()}>
-            <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
-            {L('刷新', 'Refresh')}
-          </Button>
+          <IconButton label={L('刷新', 'Refresh')} disabled={loading || busy} onClick={() => void refresh()}>
+            <RefreshCw className={cn(loading && 'animate-spin')} />
+          </IconButton>
           <Button size="sm" variant="secondary" disabled={busy || loading} onClick={() => setPasteOpen(true)}>
             <ClipboardPaste className="size-3.5" />
             {L('粘贴 JSON', 'Paste JSON')}
@@ -768,31 +768,25 @@ function McpScopeSettings({
                           })
                         }
                       />
-                      <Button
-                        size="sm"
-                        variant="ghost"
+                      <IconButton
                         disabled={rowActionsDisabled}
-                        title={L('重启', 'Restart')}
+                        label={L('重启', 'Restart')}
                         onClick={() =>
                           canUseRow(srv) && void runManage(
                             { op: 'restart', server: srv.name, targetScope: ownerFor(srv) },
                             () => setHint(L('已重启「{0}」', 'Restarted "{0}"', [srv.name]))
                           )
                         }
-                        className="h-7 px-2"
                       >
-                        <RotateCw className="size-3.5" />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
+                        <RotateCw />
+                      </IconButton>
+                      <IconButton
                         disabled={rowActionsDisabled}
-                        title={L('编辑', 'Edit')}
+                        label={L('编辑', 'Edit')}
                         onClick={() => openEdit(srv)}
-                        className="h-7 px-2"
                       >
-                        <Pencil className="size-3.5" />
-                      </Button>
+                        <Pencil />
+                      </IconButton>
                       {isConfirming ? (
                         <Button
                           size="sm"
@@ -811,16 +805,14 @@ function McpScopeSettings({
                           {L('确认删除', 'Confirm')}
                         </Button>
                       ) : (
-                        <Button
-                          size="sm"
-                          variant="ghost"
+                        <IconButton
+                          tone="danger"
                           disabled={rowActionsDisabled}
-                          title={L('删除', 'Remove')}
+                          label={L('删除', 'Remove')}
                           onClick={() => { if (canUseRow(srv)) setConfirmDelete(row) }}
-                          className="h-7 px-2 hover:text-status-error"
                         >
-                          <Trash2 className="size-3.5" />
-                        </Button>
+                          <Trash2 />
+                        </IconButton>
                       )}
                     </div>
                   </div>

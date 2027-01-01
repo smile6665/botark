@@ -450,7 +450,7 @@ describe('Room branching UI (#272)', () => {
   })
 
   it('shows the branch banner, navigates back to the parent message, and degrades cleanly when parent is deleted', async () => {
-    const branched = branchRoom('room-parent', 'm2')!
+    const branched = (await branchRoom('room-parent', 'm2'))!
     await act(async () => {
       root!.render(createElement(RoomView, { id: branched.id }))
     })
@@ -478,7 +478,7 @@ describe('Room branching UI (#272)', () => {
   })
 
   it('requires explicit confirmation before sending a conclusion, attributes provenance, and links back to the branch', async () => {
-    const branched = branchRoom('room-parent', 'm2')!
+    const branched = (await branchRoom('room-parent', 'm2'))!
     await act(async () => {
       root!.render(createElement(RoomView, { id: branched.id }))
     })
@@ -549,7 +549,7 @@ describe('Room branching UI (#272)', () => {
   })
 
   it('warns in the confirmation dialog when the parent room is linked to Slack', async () => {
-    const branched = branchRoom('room-parent', 'm2')!
+    const branched = (await branchRoom('room-parent', 'm2'))!
     await act(async () => {
       useRooms.setState((s) => ({
         slackDestinations: { ...s.slackDestinations, 'room-parent': { channel: 'C42-launch' } }
@@ -576,7 +576,7 @@ describe('Room branching UI (#272)', () => {
   })
 
   it('deduplicates rapid double-clicks on the confirm button so only one conclusion is posted', async () => {
-    const branched = branchRoom('room-parent', 'm2')!
+    const branched = (await branchRoom('room-parent', 'm2'))!
     await act(async () => {
       root!.render(createElement(RoomView, { id: branched.id }))
     })
@@ -595,7 +595,7 @@ describe('Room branching UI (#272)', () => {
 
   it.each(['en', 'zh', 'ja', 'es', 'ko', 'ca'] as const)('renders localized branch banner and actions in %s', async (locale: Locale) => {
     usePrefsStore.setState({ locale })
-    const branched = branchRoom('room-parent', 'm1')!
+    const branched = (await branchRoom('room-parent', 'm1'))!
     await act(async () => {
       root!.render(createElement(RoomView, { id: branched.id }))
     })
