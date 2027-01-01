@@ -988,12 +988,9 @@ function WorkspaceAV({
     }
   }
 
-  if (!src && !failed && voiceTime !== undefined && kind === 'audio') {
-    return <span hidden data-voice-arrival="waiting" />
-  }
-  if (src && voiceTime !== undefined && kind === 'audio') {
-    return <MuseVoiceBar key={voiceKey || src} cacheKey={voiceKey} src={src} title={filename} createdAt={voiceTime}
-      onError={handleMediaError} download={() => saveDataOrUrlToDisk(src, filename, part.mimeType)} />
+  if (!failed && voiceTime !== undefined && kind === 'audio') {
+    return <MuseVoiceBar key={voiceKey || src || path} cacheKey={voiceKey} src={src ?? ''} title={filename} createdAt={voiceTime}
+      onError={handleMediaError} download={() => src && saveDataOrUrlToDisk(src, filename, part.mimeType)} />
   }
   if (src) {
     return (

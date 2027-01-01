@@ -11,7 +11,7 @@ import { getEventBot } from '@/services/sessionEvents'
 import { disambiguateGrokBotName, grokNamesForOtherAccounts, materializeAccounts, newCueBotName, syncedCueBotName, uniqueGroupName } from './botNaming'
 import { groupChatSidebarBots, workspaceSidebarBots } from '@/lib/sidebarSections'
 import { usePrefsStore } from './prefsStore'
-import { cancelPlatformTurn, flushWorkspacePersistence, formatMuseNewSessionError, poolAccountIds, PROXY_POOL_PLATFORMS, proxyPoolArgsForAccounts, uniqueBotName, useBotStore } from './botStore'
+import { cancelPlatformTurn, clearMuseSessionTranscripts, flushWorkspacePersistence, formatMuseNewSessionError, poolAccountIds, PROXY_POOL_PLATFORMS, proxyPoolArgsForAccounts, uniqueBotName, useBotStore } from './botStore'
 import { SEND_HARD_TIMEOUT_MS, SEND_STILL_PENDING_TEXT, SEND_TIMEOUT_TEXT } from './delivery'
 import {
   antigravityHistory, cueHistory, dotHistory, grokHistory, harkHistory, hermesHistory, mergeHydratedMessages, orcaHistory,
@@ -821,6 +821,7 @@ describe('session navigation', () => {
       bots: [bot], messages: {}, accounts: {}, replyingTo: {}, typing: {}, activity: {},
       chatActionErrors: {}, museNewSessionErrors: {}, conversationEpochs: {}, hermesSessionErrors: {}, selectedBotId: bot.id
     })
+    clearMuseSessionTranscripts()
   })
 
   afterEach(() => {
@@ -915,6 +916,44 @@ describe('session navigation', () => {
 
     expect(store().bots[0]?.activeSessionId).toBe('session-b')
     expect(store().messages[bot.id]?.map((m) => m.id)).toEqual(['message-b'])
+  })
+
+  it('restores a previously opened Muse transcript immediately when switching back', async () => {
+    const account = connected('meta-muse')
+    const museBot: Bot = { ...bot, platformId: 'meta-muse', activeSessionId: 'sess_voice' }
+    const voiceRows = [
+      { id: 'u_voice', role: 'user' as const, text: '今晚吃什么', createdAt: 1 },
+      { id: 'b_voice', role: 'bot' as const, text: '', createdAt: 2, media: [{ kind: 'file' as const, path: 'workspace/messages/voice.mp3', mimeType: 'audio/mpeg' }] }
+    ]
+    const textLoad = deferred<typeof voiceRows>()
+    const voiceReload = deferred<typeof voiceRows>()
+    const loadSessionHistory = vi.fn()
+      .mockResolvedValueOnce(voiceRows)
+      .mockReturnValueOnce(textLoad.promise)
+      .mockReturnValueOnce(voiceReload.promise)
+    vi.stubGlobal('window', { electron: { muse: { loadSessionHistory } } })
+    useBotStore.setState({
+      bots: [museBot],
+      accounts: { [account.id]: account },
+      messages: { [bot.id]: [] }
+    })
+
+    await store().switchMuseSession(bot.id, 'sess_voice')
+    expect(store().messages[bot.id]?.map((m) => m.id)).toEqual(['u_voice', 'b_voice'])
+
+    const toText = store().switchMuseSession(bot.id, 'sess_text')
+    expect(store().messages[bot.id]?.map((m) => m.id)).toEqual(['u_voice', 'b_voice'])
+    textLoad.resolve([{ id: 'u_text', role: 'user', text: '普通文字对话', createdAt: 3 }])
+    await toText
+    expect(store().messages[bot.id]?.map((m) => m.text)).toEqual(['普通文字对话'])
+
+    const backToVoice = store().switchMuseSession(bot.id, 'sess_voice')
+    expect(store().bots[0]?.activeSessionId).toBe('sess_voice')
+    expect(store().messages[bot.id]?.map((m) => m.id)).toEqual(['u_voice', 'b_voice'])
+    expect(store().messages[bot.id]?.[1]?.media?.[0]?.path).toBe('workspace/messages/voice.mp3')
+    voiceReload.resolve(voiceRows)
+    await backToVoice
+    expect(store().messages[bot.id]?.map((m) => m.id)).toEqual(['u_voice', 'b_voice'])
   })
 
   it('keeps the latest request when the same Muse session is selected twice', async () => {
