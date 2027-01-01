@@ -570,6 +570,34 @@ describe('history normalizers', () => {
     expect(mergeReplyDelta(final, { text: 'late snapshot', media: incoming.media }, true)).toBe(final)
   })
 
+  it('replaces leftover FollowUp tags with cleaned text when draft-insert widgets arrive', () => {
+    const previous = chatMessage('reply', {
+      role: 'bot',
+      text: 'OK\n<FollowUp label="继续" query="请继续"/>'
+    })
+    const widgets = [{
+      kind: 'gemini_web_follow_ups' as const,
+      widgetId: 'reply_followups',
+      items: [{ label: '继续', query: '请继续' }]
+    }]
+    const incoming = {
+      id: 'reply',
+      conversationId: botId,
+      accountId,
+      text: 'OK',
+      createdAt: 2,
+      richWidgets: widgets
+    }
+    expect(mergeIncomingReply(previous, incoming, bot, false)).toMatchObject({
+      text: 'OK',
+      richWidgets: widgets
+    })
+    expect(mergeReplyDelta(previous, { text: 'OK', richWidgets: widgets }, false)).toMatchObject({
+      text: 'OK',
+      richWidgets: widgets
+    })
+  })
+
   it('dedupes Dot signed attachment URLs across syncs and refreshes the card URL in place', () => {
     const signedUrl = (sig: string, exp: string, file = 'file-pelican/pelican-ride.html') =>
       `https://files.oaiusercontent.com/${file}?st=2026-12-16T08%3A00%3A00Z&se=${exp}&sp=r&sv=2024-08-04&sr=b&sig=${sig}`

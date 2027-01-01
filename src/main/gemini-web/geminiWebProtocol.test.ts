@@ -1141,7 +1141,7 @@ describe('GeminiWebBatchexecuteParser UTF-8 byte & UTF-16 char framing', () => {
 })
 
 describe('Gemini Web FollowUp tag extraction (#342)', () => {
-  it('strips inline <FollowUp .../> tags into optional generic_list widgets in AF_initDataCallback and hNvQHb history', () => {
+  it('strips trailing <FollowUp .../> tags into draft-insert widgets in AF_initDataCallback and hNvQHb history', () => {
     const rawReply = 'OK\n<FollowUp label="需要继续吗？" query="请继续。"/>'
 
     const initData = [
@@ -1164,16 +1164,9 @@ describe('Gemini Web FollowUp tag extraction (#342)', () => {
     expect(initAssistant?.text).not.toContain('<FollowUp')
     expect(initAssistant?.richWidgets).toEqual([
       {
-        kind: 'generic_list',
+        kind: 'gemini_web_follow_ups',
         widgetId: 'geminiweb_followup_rc_fu_1',
-        items: [
-          {
-            id: 'followup_0',
-            title: '需要继续吗？',
-            subtitle: '请继续。',
-            sendText: '请继续。'
-          }
-        ]
+        items: [{ label: '需要继续吗？', query: '请继续。' }]
       }
     ])
 
@@ -1192,16 +1185,9 @@ describe('Gemini Web FollowUp tag extraction (#342)', () => {
     expect(rpcAssistant?.text).toBe('OK')
     expect(rpcAssistant?.richWidgets).toEqual([
       {
-        kind: 'generic_list',
+        kind: 'gemini_web_follow_ups',
         widgetId: 'geminiweb_followup_rc_rpc_fu',
-        items: [
-          {
-            id: 'followup_0',
-            title: '需要继续吗？',
-            subtitle: '请继续。',
-            sendText: '请继续。'
-          }
-        ]
+        items: [{ label: '需要继续吗？', query: '请继续。' }]
       }
     ])
   })
@@ -1224,12 +1210,12 @@ describe('Gemini Web FollowUp tag extraction (#342)', () => {
       { label: 'Details', query: 'Show full details' }
     ])
     expect(buildGeminiWebFollowUpWidget('cand_1', extracted.followUps)).toEqual({
-      kind: 'generic_list',
+      kind: 'gemini_web_follow_ups',
       widgetId: 'geminiweb_followup_cand_1',
       items: [
-        { id: 'followup_0', title: 'Compare a > b', subtitle: 'Compare a > b & "c"', sendText: 'Compare a > b & "c"' },
-        { id: 'followup_1', title: 'Same text', sendText: 'Same text' },
-        { id: 'followup_2', title: 'Details', subtitle: 'Show full details', sendText: 'Show full details' }
+        { label: 'Compare a > b', query: 'Compare a > b & "c"' },
+        { label: 'Same text', query: 'Same text' },
+        { label: 'Details', query: 'Show full details' }
       ]
     })
   })
@@ -1262,15 +1248,30 @@ describe('Gemini Web FollowUp tag extraction (#342)', () => {
     expect(complete?.text).toBe('OK')
     expect(complete?.richWidgets).toEqual([
       {
-        kind: 'generic_list',
+        kind: 'gemini_web_follow_ups',
         widgetId: 'geminiweb_followup_rc_s',
-        items: [{ id: 'followup_0', title: '需要继续吗？', subtitle: '请继续。', sendText: '请继续。' }]
+        items: [{ label: '需要继续吗？', query: '请继续。' }]
       }
     ])
 
     const finalSnap = acc.snapshot(true)
     expect(finalSnap?.text).toBe('OK')
     expect(finalSnap?.richWidgets).toHaveLength(1)
+  })
+
+  it('turns trailing ElicitationsGroup tags into the same draft-insert widgets as FollowUp', () => {
+    const acc = new GeminiWebStreamAccumulator()
+    const snap = acc.push([[[['c_el', 'r_el', 'rc_el']], [
+      '选一个方向。\n<ElicitationsGroup message="下一步"><Elicitation label="范围" query="列出具体范围"/></ElicitationsGroup>'
+    ]]])
+    expect(snap?.text).toBe('选一个方向。')
+    expect(snap?.richWidgets).toEqual([
+      {
+        kind: 'gemini_web_follow_ups',
+        widgetId: 'geminiweb_followup_rc_el',
+        items: [{ label: '范围', query: '列出具体范围' }]
+      }
+    ])
   })
 
   it('preserves fenced code blank lines/trailing spaces and Markdown hard breaks when stripping tags (PR #344 review)', () => {

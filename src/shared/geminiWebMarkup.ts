@@ -310,7 +310,7 @@ export function withGeminiWebFollowUpsWidget<T extends { kind: string }>(
   existing: T[] | undefined,
   followUps: GeminiWebFollowUpItem[]
 ): Array<T | GeminiWebFollowUpsWidget> | undefined {
+  if (followUps.length === 0) return existing?.length ? existing : undefined
   const withoutOld = (existing ?? []).filter((w) => w.kind !== 'gemini_web_follow_ups')
-  if (followUps.length === 0) return withoutOld.length > 0 ? withoutOld : undefined
   return [...withoutOld, { kind: 'gemini_web_follow_ups', widgetId, items: followUps }]
 }

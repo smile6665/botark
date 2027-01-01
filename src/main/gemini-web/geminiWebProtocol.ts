@@ -11,7 +11,12 @@
  * unit-testable with recorded-shape fixtures.
  */
 
-import type { GeminiWebRichWidgetView, MuseMediaPartView, MuseRichWidgetView, MuseToolCallView } from '@shared/ipc'
+import type { GeminiWebRichWidgetView, MuseMediaPartView, MuseToolCallView } from '@shared/ipc'
+import {
+  splitGeminiWebFollowUps,
+  withGeminiWebFollowUpsWidget,
+  type GeminiWebFollowUpsWidget
+} from '@shared/geminiWebMarkup'
 import {
   buildSapisidAuthHeader,
   googleAuthUserFromUrl,
@@ -2026,17 +2031,28 @@ export function extractGeminiWebFollowUps(
 export function buildGeminiWebFollowUpWidget(
   id: string,
   followUps: readonly GeminiWebFollowUp[]
-): MuseRichWidgetView | undefined {
+): GeminiWebFollowUpsWidget | undefined {
   if (followUps.length === 0) return undefined
   return {
-    kind: 'generic_list',
+    kind: 'gemini_web_follow_ups',
     widgetId: `geminiweb_followup_${id}`,
-    items: followUps.map((item, idx) => ({
-      id: `followup_${idx}`,
-      title: item.label || item.query,
-      ...(item.label && item.query && item.query !== item.label ? { subtitle: item.query } : {}),
-      sendText: item.query || item.label
+    items: followUps.map((item) => ({
+      label: item.label || item.query,
+      query: item.query || item.label
     }))
+  }
+}
+
+function geminiWebFollowUpView(
+  text: string,
+  widgetId: string,
+  streaming: boolean
+): { text: string; richWidgets: GeminiWebFollowUpsWidget[] } {
+  const parsed = splitGeminiWebFollowUps(text, streaming ? 'streaming' : 'final')
+  const widgets = withGeminiWebFollowUpsWidget(widgetId, undefined, parsed.followUps)
+  return {
+    text: parsed.text,
+    richWidgets: (widgets ?? []).filter((widget): widget is GeminiWebFollowUpsWidget => widget.kind === 'gemini_web_follow_ups')
   }
 }
 
@@ -2143,17 +2159,20 @@ export class GeminiWebStreamAccumulator {
     const responseId = primary?.responseId || this.fallbackResponseId
     const raw = primary?.latestRaw ?? []
     const tools = primary ? collectToolsFromCandidate(raw, conversationId, candidateId || 'pending', done) : []
-    const extracted = extractGeminiWebFollowUps(primary?.text ?? '', { streaming: !done })
-    const followUpWidget = buildGeminiWebFollowUpWidget(candidateId, extracted.followUps)
+    const followUps = geminiWebFollowUpView(
+      primary?.text ?? '',
+      `geminiweb_followup_${candidateId || 'pending'}`,
+      !done
+    )
     return {
       conversationId,
       responseId,
       candidateId,
-      text: extracted.text,
+      text: followUps.text,
       thought: primary?.thought,
       tools,
       media: primary ? [...primary.media.values()] : [],
-      richWidgets: followUpWidget ? [followUpWidget] : [],
+      richWidgets: followUps.richWidgets,
       ...(this.reportedModel ? { reportedModel: this.reportedModel } : {})
     }
   }
@@ -2355,10 +2374,9 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       ? pendingAssistant.responseId
       : (isRealGeminiWebResponseId(currentUserId) ? currentUserId : '')
     const candId = safeCandId || `turn_${turnSeq}`
-    const extracted = extractGeminiWebFollowUps(pendingAssistant.text)
-    const text = extracted.text.trim()
-    const followUpWidget = buildGeminiWebFollowUpWidget(candId, extracted.followUps)
-    const richWidgets: GeminiWebRichWidgetView[] = followUpWidget ? [followUpWidget] : []
+    const followUps = geminiWebFollowUpView(pendingAssistant.text, `geminiweb_followup_${candId}`, false)
+    const text = followUps.text.trim()
+    const richWidgets: GeminiWebRichWidgetView[] = followUps.richWidgets
     const createdAt = pendingAssistant.createdAt || (currentUserCreatedAt ? currentUserCreatedAt + 1000 : Date.now())
     const tools = collectToolsFromCandidate(pendingAssistant.latestRaw, targetCid, candId, true)
     if (text || tools.length > 0 || pendingAssistant.media.size > 0 || richWidgets.length > 0) {
@@ -2435,10 +2453,13 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       }
       let assistantMsg: GeminiWebTranscriptMessage | undefined
       if (candidate && candRaw) {
-        const extracted = extractGeminiWebFollowUps(candidate.text)
-        const text = extracted.text.trim()
-        const followUpWidget = buildGeminiWebFollowUpWidget(realCandId || `rpc_${rpcTurns.length}`, extracted.followUps)
-        const richWidgets: GeminiWebRichWidgetView[] = followUpWidget ? [followUpWidget] : []
+        const followUps = geminiWebFollowUpView(
+          candidate.text,
+          `geminiweb_followup_${realCandId || `rpc_${rpcTurns.length}`}`,
+          false
+        )
+        const text = followUps.text.trim()
+        const richWidgets: GeminiWebRichWidgetView[] = followUps.richWidgets
         const tools = collectToolsFromCandidate(candidate.raw, targetCid, realCandId || `turn_${rpcTurns.length}`, true)
         const media = new Map<string, MuseMediaPartView>()
         collectMediaFromTree(candidate.raw, media)

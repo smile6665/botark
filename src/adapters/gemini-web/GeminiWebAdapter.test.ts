@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GeminiWebMainEvent, GeminiWebSendRequest } from '@shared/ipc'
+import { GeminiWebStreamAccumulator } from '../../main/gemini-web/geminiWebProtocol'
 import type { AdapterEvent } from '../types'
 import { GeminiWebAdapter } from './GeminiWebAdapter'
 
@@ -460,6 +461,61 @@ describe('GeminiWebAdapter', () => {
         }]
       }
     })
+  })
+
+  it('keeps protocol FollowUp and ElicitationsGroup snapshots as draft-insert widgets', async () => {
+    const adapter = new GeminiWebAdapter()
+    const events: AdapterEvent[] = []
+    adapter.subscribe((e) => events.push(e))
+    const acc = new GeminiWebStreamAccumulator()
+    const partial = acc.push([[[['c_fu_path', 'r_fu_path', 'rc_fu_path']], ['好的，我可以帮你。\n<FollowUp label="下一步？']]])
+    const complete = acc.push([[[['c_fu_path', 'r_fu_path', 'rc_fu_path']], ['好的，我可以帮你。\n<FollowUp label="下一步？" query="列出具体范围"/>']]])
+    const elicit = new GeminiWebStreamAccumulator()
+    const elicitSnap = elicit.push([[[['c_el_path', 'r_el_path', 'rc_el_path']], [
+      '选一个方向。\n<ElicitationsGroup message="下一步"><Elicitation label="范围" query="列出具体范围"/></ElicitationsGroup>'
+    ]]])
+
+    bridge.sendMessage.mockImplementationOnce(async (req: GeminiWebSendRequest) => {
+      queueMicrotask(() => {
+        emitMain({
+          type: 'stream', accountId: req.accountId, conversationId: req.conversationId,
+          sessionId: partial?.conversationId, messageId: req.clientMessageId!, replyId: 'r_fu_path',
+          text: partial?.text ?? '', done: false, richWidgets: partial?.richWidgets
+        } as GeminiWebMainEvent)
+        emitMain({
+          type: 'stream', accountId: req.accountId, conversationId: req.conversationId,
+          sessionId: complete?.conversationId, messageId: req.clientMessageId!, replyId: 'r_fu_path',
+          text: complete?.text ?? '', done: true, richWidgets: complete?.richWidgets
+        } as GeminiWebMainEvent)
+      })
+      return { ok: true as const, sessionId: 'c_fu_path', messageId: req.clientMessageId! }
+    })
+
+    await adapter.sendMessage({ accountId: 'a', conversationId: 'bot-1', text: 'Hi' })
+    const finalMsg = events.find((e) => e.type === 'message' && e.message.id === 'r_fu_path')
+    expect(partial?.text).toBe('好的，我可以帮你。')
+    expect(complete?.richWidgets).toEqual([{
+      kind: 'gemini_web_follow_ups',
+      widgetId: 'geminiweb_followup_rc_fu_path',
+      items: [{ label: '下一步？', query: '列出具体范围' }]
+    }])
+    expect(finalMsg).toMatchObject({
+      message: {
+        text: '好的，我可以帮你。',
+        richWidgets: [{
+          kind: 'gemini_web_follow_ups',
+          items: [{ label: '下一步？', query: '列出具体范围' }]
+        }]
+      }
+    })
+    expect(JSON.stringify(finalMsg)).not.toContain('generic_list')
+    expect(JSON.stringify(finalMsg)).not.toContain('sendText')
+    expect(elicitSnap?.text).toBe('选一个方向。')
+    expect(elicitSnap?.richWidgets).toEqual([{
+      kind: 'gemini_web_follow_ups',
+      widgetId: 'geminiweb_followup_rc_el_path',
+      items: [{ label: '范围', query: '列出具体范围' }]
+    }])
   })
 
   it('emits waiting-confirmation activity for new sessions and clears it once sessionId binds', async () => {

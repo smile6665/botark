@@ -3350,6 +3350,7 @@ export const ES: Record<string, string> = {
   "avatar.state.sleep": "en pausa",
   "Automatically check for updates": "Buscar actualizaciones automáticamente",
   "Check GitHub Releases shortly after launch and every 4 hours. You can still check manually anytime.": "Busca en GitHub Releases poco después del inicio y cada 4 horas. Puedes seguir buscando manualmente en cualquier momento.",
+  "Automatic update checks are disabled in this build. You can still check manually anytime.": "Las comprobaciones automáticas de actualizaciones están desactivadas en esta versión. Puedes seguir comprobando manualmente en cualquier momento.",
   "Could not update automatic update checks: {reason}": "No se pudo cambiar la búsqueda automática de actualizaciones: {reason}",
   "Add Fo bot": "Añadir bot de Fo",
   "Connect Fo in the desktop app.": "Conecta Fo en la aplicación de escritorio.",

@@ -141,7 +141,7 @@ function clearAutoCheckTimers(): void {
 
 function scheduleAutoChecks(): void {
   clearAutoCheckTimers()
-  if (!started || !autoCheckEnabled) return
+  if (AUTO_UPDATE_DISABLED || !started || !autoCheckEnabled) return
   // Delay first background check so the window can load; start the 4h interval once it fires
   // so at most one background timer is ever active.
   startupTimer = setTimeout(() => {
@@ -159,6 +159,10 @@ function scheduleAutoChecks(): void {
 }
 
 function setAutoCheckEnabled(enabled: boolean): boolean {
+  if (AUTO_UPDATE_DISABLED) {
+    clearAutoCheckTimers()
+    return false
+  }
   getAutoCheckStore().setAutoCheckForUpdates(enabled)
   const changed = autoCheckEnabled !== enabled
   autoCheckEnabled = enabled
@@ -436,7 +440,7 @@ async function configure(): Promise<void> {
 
 async function runCheck(attempt: UpdateCheck): Promise<void> {
   await configured
-  if (!attempt.manual && (!autoCheckEnabled || attempt.cancelled)) return
+  if (!attempt.manual && (AUTO_UPDATE_DISABLED || !autoCheckEnabled || attempt.cancelled)) return
   if ((await canAutoInstall()) && hasAppUpdateConfig()) {
     if (!attempt.manual && (!autoCheckEnabled || attempt.cancelled)) return
     if (autoInstallSupported) autoUpdater.autoDownload = attempt.manual || autoCheckEnabled
@@ -465,6 +469,7 @@ async function runCheck(attempt: UpdateCheck): Promise<void> {
 }
 
 function check(manual = false): Promise<void> {
+  if (!manual && AUTO_UPDATE_DISABLED) return Promise.resolve()
   if (activeCheck && !activeCheck.cancelled) {
     if (manual && !activeCheck.manual) {
       activeCheck.manual = true
@@ -552,7 +557,7 @@ export function registerUpdaterIpc(getWindow: () => BrowserWindow | null): void 
   })
   ipcMain.handle(UPDATE_CHANNELS.getAutoCheck, (event) => {
     assertPrimarySender(event)
-    return { autoCheckForUpdates: getAutoCheckStore().getAutoCheckForUpdates() }
+    return { autoCheckForUpdates: AUTO_UPDATE_DISABLED ? false : getAutoCheckStore().getAutoCheckForUpdates() }
   })
   ipcMain.handle(UPDATE_CHANNELS.setAutoCheck, (event, enabled: unknown) => {
     assertPrimarySender(event)

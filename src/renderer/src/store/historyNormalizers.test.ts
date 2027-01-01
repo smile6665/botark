@@ -356,8 +356,8 @@ describe('Gemini Web refresh and live reply identity', () => {
 })
 
 describe('geminiWebHistory FollowUp widgets (#342)', () => {
-  it('preserves extracted follow-up richWidgets and renders them as optional Send actions without raw tags', () => {
-    const messages = geminiWebHistory(
+  it('preserves draft-insert follow-up widgets and still parses leftover FollowUp tags', () => {
+    const fromProtocol = geminiWebHistory(
       {
         messages: [
           {
@@ -367,16 +367,9 @@ describe('geminiWebHistory FollowUp widgets (#342)', () => {
             createdAt: 1_700_000_000_000,
             richWidgets: [
               {
-                kind: 'generic_list',
+                kind: 'gemini_web_follow_ups',
                 widgetId: 'geminiweb_followup_rc_fu_1',
-                items: [
-                  {
-                    id: 'followup_0',
-                    title: '需要继续吗？',
-                    subtitle: '请继续。',
-                    sendText: '请继续。'
-                  }
-                ]
+                items: [{ label: '需要继续吗？', query: '请继续。' }]
               }
             ]
           }
@@ -385,12 +378,40 @@ describe('geminiWebHistory FollowUp widgets (#342)', () => {
       'bot_gw',
       'acc_gw'
     )
-    expect(messages).toHaveLength(1)
-    expect(messages![0]!.richWidgets).toHaveLength(1)
+    const fromRawTags = geminiWebHistory(
+      {
+        messages: [
+          {
+            id: 'rc_fu_2',
+            role: 'assistant',
+            text: 'OK\n<FollowUp label="需要继续吗？" query="请继续。"/>',
+            createdAt: 1_700_000_000_000
+          }
+        ]
+      },
+      'bot_gw',
+      'acc_gw'
+    )
+    expect(fromProtocol).toHaveLength(1)
+    expect(fromProtocol![0]!.richWidgets).toEqual([
+      {
+        kind: 'gemini_web_follow_ups',
+        widgetId: 'geminiweb_followup_rc_fu_1',
+        items: [{ label: '需要继续吗？', query: '请继续。' }]
+      }
+    ])
+    expect(fromRawTags![0]!.text).toBe('OK')
+    expect(fromRawTags![0]!.richWidgets).toEqual([
+      {
+        kind: 'gemini_web_follow_ups',
+        widgetId: 'rc_fu_2_followups',
+        items: [{ label: '需要继续吗？', query: '请继续。' }]
+      }
+    ])
 
     const html = renderToStaticMarkup(
       createElement(MessageBubble, {
-        message: messages![0]!,
+        message: fromProtocol![0]!,
         isFirstInRun: true,
         isLastInRun: true,
         onRetry: vi.fn()
@@ -398,8 +419,7 @@ describe('geminiWebHistory FollowUp widgets (#342)', () => {
     )
     expect(html).toContain('OK')
     expect(html).toContain('需要继续吗？')
-    expect(html).toContain('请继续。')
-    expect(html).toContain('Send')
+    expect(html).not.toContain('Send')
     expect(html).not.toContain('&lt;FollowUp')
     expect(html).not.toContain('<FollowUp')
   })

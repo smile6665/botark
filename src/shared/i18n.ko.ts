@@ -3478,6 +3478,7 @@ export const KO: Record<string, string> = {
   "avatar.state.sleep": "일시 정지됨",
   "Automatically check for updates": "자동으로 업데이트 확인",
   "Check GitHub Releases shortly after launch and every 4 hours. You can still check manually anytime.": "시작 직후와 4시간마다 GitHub Releases를 확인해요. 언제든지 수동으로 확인할 수 있어요.",
+  "Automatic update checks are disabled in this build. You can still check manually anytime.": "이 빌드에서는 자동 업데이트 확인이 꺼져 있어요. 언제든지 수동으로 확인할 수 있어요.",
   "Could not update automatic update checks: {reason}": "자동 업데이트 확인 설정을 변경하지 못했어요: {reason}",
   "Add Fo bot": "Fo 봇 추가",
   "Connect Fo in the desktop app.": "데스크톱 앱에서 Fo를 연결하세요.",

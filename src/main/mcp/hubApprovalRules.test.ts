@@ -557,7 +557,9 @@ describe('room workspace auto-approval rules', () => {
     expect((await request('room', { op: 'status' })).approvalRules).toHaveLength(1)
 
     // Delete and recreate the exact same path: a different directory now lives there.
+    // Some filesystems reuse the inode immediately; wait so birthtimeMs can change.
     await rm(root, { recursive: true, force: true })
+    await new Promise((resolve) => setTimeout(resolve, 5))
     await mkdir(join(root, 'docs'), { recursive: true })
     await writeFile(join(root, 'docs', 'a.md'), 'RECREATED')
     const rebound = await request('room', { op: 'bind', directory: root })

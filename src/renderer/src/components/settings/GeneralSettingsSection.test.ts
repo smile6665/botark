@@ -389,13 +389,9 @@ describe('GeneralSettingsSection cleanup flows with seeded prompt templates', ()
     expect(setError).toHaveBeenCalledWith('Could not remove the saved prompt templates')
   })
 
-  it('loads autoCheckForUpdates, toggles it via the bridge, and keeps manual Check for updates working', async () => {
-    let enabled = false
-    const getAutoCheck = vi.fn(async () => ({ autoCheckForUpdates: enabled }))
-    const setAutoCheck = vi.fn(async (next: boolean) => {
-      enabled = next
-      return { autoCheckForUpdates: enabled }
-    })
+  it('keeps automatic update checks disabled and still allows a manual check', async () => {
+    const getAutoCheck = vi.fn(async () => ({ autoCheckForUpdates: true }))
+    const setAutoCheck = vi.fn(async (next: boolean) => ({ autoCheckForUpdates: next }))
     const check = vi.fn(async () => ({ ok: true as const }))
     ;((window as unknown as { electron: { updates: Record<string, unknown> } }).electron).updates = {
       version: async () => '0.29.0',
@@ -405,53 +401,23 @@ describe('GeneralSettingsSection cleanup flows with seeded prompt templates', ()
     }
 
     const { setError } = await renderSection()
-    expect(getAutoCheck).toHaveBeenCalledOnce()
     const toggle = () => findSwitch(container, 'Automatically check for updates')!
     expect(toggle().attributes['aria-checked']).toBe('false')
+    expect(toggle().disabled).toBe(true)
+    expect(container.textContent).toContain('Automatic update checks are disabled in this build. You can still check manually anytime.')
 
     await act(async () => {
       toggle().dispatchEvent(new Event('click'))
       await Promise.resolve()
     })
-    expect(setAutoCheck).toHaveBeenCalledWith(true)
-    expect(toggle().attributes['aria-checked']).toBe('true')
-
-    // Manual check still works independently of the auto-check toggle.
-    enabled = false
-    await act(async () => {
-      toggle().dispatchEvent(new Event('click'))
-      await Promise.resolve()
-    })
+    expect(setAutoCheck).not.toHaveBeenCalled()
     expect(toggle().attributes['aria-checked']).toBe('false')
+
     await act(async () => {
       findButton(container, 'Check for updates')!.dispatchEvent(new Event('click'))
       await Promise.resolve()
     })
     expect(check).toHaveBeenCalledOnce()
     expect(setError).not.toHaveBeenCalledWith(expect.any(String))
-  })
-
-  it('rolls back the auto-check switch and reports an error when persisting fails', async () => {
-    const getAutoCheck = vi.fn(async () => ({ autoCheckForUpdates: true }))
-    const setAutoCheck = vi.fn(async () => {
-      throw new Error('disk full')
-    })
-    ;((window as unknown as { electron: { updates: Record<string, unknown> } }).electron).updates = {
-      version: async () => '0.29.0',
-      getAutoCheck,
-      setAutoCheck
-    }
-
-    const { setError } = await renderSection()
-    const toggle = () => findSwitch(container, 'Automatically check for updates')!
-    expect(toggle().attributes['aria-checked']).toBe('true')
-
-    await act(async () => {
-      toggle().dispatchEvent(new Event('click'))
-      await Promise.resolve()
-    })
-    expect(setAutoCheck).toHaveBeenCalledWith(false)
-    expect(toggle().attributes['aria-checked']).toBe('true')
-    expect(setError).toHaveBeenCalledWith('Could not update automatic update checks: disk full')
   })
 })

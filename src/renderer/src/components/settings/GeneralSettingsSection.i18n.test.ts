@@ -9,8 +9,7 @@ import type { Locale } from '@/store/prefsStore'
 
 export const AUTO_UPDATE_CHECK_COPY_KEYS = [
   'Automatically check for updates',
-  'Check GitHub Releases shortly after launch and every 4 hours. You can still check manually anytime.',
-  'Could not update automatic update checks: {reason}'
+  'Automatic update checks are disabled in this build. You can still check manually anytime.'
 ] as const
 
 const DICTIONARIES: ReadonlyArray<[Locale, Record<string, string>]> = [

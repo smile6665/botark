@@ -2457,7 +2457,10 @@ export type GeminiWebRpcResponse =
   | { ok: true; status: number; data: unknown }
   | { ok: false; status: number; message: string }
 
-export type GeminiWebRichWidgetView = import('./gemini').GeminiSearchWidget | MuseRichWidgetView
+export type GeminiWebRichWidgetView =
+  | import('./gemini').GeminiSearchWidget
+  | MuseRichWidgetView
+  | import('./geminiWebMarkup').GeminiWebFollowUpsWidget
 
 export type GeminiWebMainEvent =
   | {

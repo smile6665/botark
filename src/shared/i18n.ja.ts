@@ -3476,6 +3476,7 @@ export const JA: Record<string, string> = {
   "avatar.state.sleep": "一時停止中",
   "Automatically check for updates": "アップデートを自動で確認",
   "Check GitHub Releases shortly after launch and every 4 hours. You can still check manually anytime.": "起動直後と 4 時間ごとに GitHub Releases を確認します。手動での確認はいつでも可能です。",
+  "Automatic update checks are disabled in this build. You can still check manually anytime.": "このビルドではアップデートの自動確認は無効です。手動での確認はいつでも可能です。",
   "Could not update automatic update checks: {reason}": "アップデートの自動確認設定を変更できませんでした: {reason}",
   "Add Fo bot": "Fo ボットを追加",
   "Connect Fo in the desktop app.": "デスクトップアプリで Fo を接続してください。",

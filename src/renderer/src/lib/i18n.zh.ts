@@ -1829,6 +1829,7 @@ export const ZH: Record<string, string> = {
   "avatar.state.sleep": "已暂停",
   "Automatically check for updates": "自动检查更新",
   "Check GitHub Releases shortly after launch and every 4 hours. You can still check manually anytime.": "启动后不久及每 4 小时检查一次 GitHub Releases。你仍可随时手动检查。",
+  "Automatic update checks are disabled in this build. You can still check manually anytime.": "此版本已关闭自动检查更新。你仍可随时手动检查。",
   "Could not update automatic update checks: {reason}": "无法更新自动检查更新设置：{reason}",
   "Add Fo bot": "添加 Fo Bot",
   "Connect Fo in the desktop app.": "请在桌面应用中连接 Fo。",
