@@ -15,6 +15,7 @@ All notable changes to **BotArk** (formerly BotHub) are documented in this file.
 
 ### Fixed
 
+- **Muse streaming replies**: live Muse tokens now update the chat bubble continuously, including equal-length rewrites and `display_text` snapshots, with a reduced-motion-aware caret and smoother catch-up instead of jumping from the typing indicator to a finished reply.
 - **PeerSync same-computer profiles sharing a LAN address** (#305): lets two PeerSync profiles on one machine both start, pair, and exchange 1:1 DMs and shared-room messages instead of failing with `EADDRINUSE` on fixed port `38471`. Keeps `38471` as the preferred port, falls back to a free port only when every candidate bind fails with `EADDRINUSE` (never using mobile-sync port `19472`), persists the bound port in `peer-sync/listen.json` for restart stability, carries the active port in invites and handshakes, probes the preferred port plus a bounded fallback window on reconnect, rejects self-invites, and documents the active listener port in Settings across all 6 locales.
 
 ### Security & Dependencies

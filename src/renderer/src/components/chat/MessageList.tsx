@@ -71,6 +71,7 @@ interface TranscriptRowProps {
   secretCards?: readonly DsBotSecretRequestView[]
   secretByToolCallId?: ReadonlyMap<string, DsBotSecretRequestView>
   onRetry: (messageId: string) => void
+  streaming?: boolean
 }
 
 const TranscriptRow = memo(function TranscriptRow({
@@ -83,7 +84,8 @@ const TranscriptRow = memo(function TranscriptRow({
   accountLabel,
   secretCards,
   secretByToolCallId,
-  onRetry
+  onRetry,
+  streaming = false
 }: TranscriptRowProps) {
   const isFirstInRun = !sameRun(prev, meta)
   const isLastInRun = !sameRun(meta, next)
@@ -126,6 +128,7 @@ const TranscriptRow = memo(function TranscriptRow({
               accountLabel={accountLabel}
               secretByToolCallId={secretByToolCallId}
               onRetry={onRetry}
+              streaming={streaming}
             />
             {secretCards && secretCards.length > 0 && (
               <div className="mt-2 flex max-w-[560px] flex-col gap-2">
@@ -158,6 +161,9 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
   const accountNames = useMemo(() => new Map(accounts.map((a) => [a.id, a.displayName])), [accounts])
   const showAccount = bot.accountIds.length > 1
   const lastMessage = messages[messages.length - 1]
+  const liveStreaming = Boolean(
+    typing && lastMessage?.role === 'bot' && (lastMessage.text || lastMessage.media?.length)
+  )
 
   const [away, setAway] = useState(false)
   const [unseen, setUnseen] = useState(0)
@@ -347,6 +353,7 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
                 secretCards={secretPlacements.afterMessageId.get(message.id)}
                 secretByToolCallId={secretPlacements.byToolCallId.size > 0 ? secretPlacements.byToolCallId : undefined}
                 onRetry={onRetry}
+                streaming={liveStreaming && message.id === lastMessage?.id}
               />
             )
           })}
@@ -360,7 +367,7 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
               </div>
             </li>
           ))}
-          {typing && (
+          {typing && !liveStreaming && (
             <li className="mt-4">
               <TypingIndicator bot={bot} />
             </li>

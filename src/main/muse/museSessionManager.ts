@@ -1019,9 +1019,12 @@ export class MuseSessionManager {
     }
     if (e.name === 'delta.text_append' || e.name === 'delta.text_replace') {
       const chunk = typeof p['text'] === 'string' ? (p['text'] as string) : ''
-      if (!chunk && e.name === 'delta.text_append') return
+      const snapshot = typeof p['display_text'] === 'string' ? (p['display_text'] as string) : ''
+      if (!chunk && !snapshot && e.name === 'delta.text_append') return
       const prev = session.watchTexts.get(id) ?? ''
-      const next = e.name === 'delta.text_replace' ? applyMuseTextReplace(prev, p) : prev + chunk
+      const next = e.name === 'delta.text_replace'
+        ? applyMuseTextReplace(prev, p)
+        : chunk ? prev + chunk : mergeMonotonic(prev, snapshot)
       if (!next && !prev) return
       session.watchTexts.set(id, next)
       this.emit({
@@ -1543,6 +1546,7 @@ export class MuseSessionManager {
       if (ack?.['ok'] === true && ack['mode'] === 'dom') {
         const reply = typeof ack['reply'] === 'string' ? ack['reply'] : ''
         this.acceptTurn(accountId, turn)
+        if (reply) emitReply(reply, false)
         emitReply(reply, true)
         return { ...ack, text: reply, assistant_message_id: streamMessageId }
       }
@@ -1586,7 +1590,7 @@ export class MuseSessionManager {
         signal.throwIfAborted()
       }
       if (best && Date.now() - lastChangeAt >= 45_000) return best
-      await delay(600, undefined, { signal })
+      await delay(160, undefined, { signal })
     }
     return best
   }

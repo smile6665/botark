@@ -207,6 +207,36 @@ describe('MuseAdapter approvals', () => {
     expect(two).toMatchObject([{ id: 'two' }])
   })
 
+  it('forwards incremental Muse stream snapshots as message_delta before the final reply', async () => {
+    const adapter = new MuseAdapter()
+    await adapter.ensureSession('acc_1')
+    const events: AdapterEvent[] = []
+    adapter.subscribe((event) => events.push(event))
+    let resolveSend!: (value: unknown) => void
+    rpcMock.mockImplementation((req: { method: string }) => req.method === 'chat.stream'
+      ? new Promise((resolve) => { resolveSend = resolve })
+      : Promise.resolve({}))
+    const send = adapter.sendMessage({ accountId: 'acc_1', conversationId: 'bot', text: 'hello' })
+    await vi.waitFor(() => expect(rpcMock).toHaveBeenCalledWith(expect.objectContaining({ method: 'chat.stream' })))
+    const sendId = rpcMock.mock.calls.find(([req]) => req.method === 'chat.stream')?.[0]?.sendId as string
+    mainEventListener?.({
+      type: 'stream', accountId: 'acc_1', conversationId: 'bot', sendId,
+      messageId: 'muse_native_1', text: 'Hel', done: false
+    })
+    mainEventListener?.({
+      type: 'stream', accountId: 'acc_1', conversationId: 'bot', sendId,
+      messageId: 'muse_native_1', text: 'Hello', done: false
+    })
+    expect(events.filter((event) => event.type === 'message_delta').map((event) => event.type === 'message_delta' ? event.text : '')).toEqual(['Hel', 'Hello'])
+    mainEventListener?.({
+      type: 'stream', accountId: 'acc_1', conversationId: 'bot', sendId,
+      messageId: 'muse_native_1', text: 'Hello', done: true
+    })
+    resolveSend({ text: 'Hello', assistant_message_id: 'muse_native_1' })
+    await expect(send).resolves.toMatchObject({ messageId: sendId })
+    expect(events.some((event) => event.type === 'message' && event.message.text === 'Hello')).toBe(true)
+  })
+
   it('correlates acceptance and fallback delivery by send ID within the same conversation', async () => {
     const adapter = new MuseAdapter()
     await adapter.ensureSession('acc_1')

@@ -548,6 +548,17 @@ export function sameChatMessage(previous: ChatMessage, message: ChatMessage): bo
 
 type ReplyDelta = Pick<ChatMessage, 'text' | 'widgets' | 'tools' | 'media' | 'richWidgets'>
 
+/** Live bubbles accept appends, rewrites, and placeholder replacement; finalized ones stay frozen. */
+export function acceptStreamingDeltaText(prev: string, next: string, finalized: boolean): boolean {
+  if (!next || next === prev) return false
+  if (isOmittedPlaceholderText(prev) && !isOmittedPlaceholderText(next)) return true
+  if (finalized) return false
+  if (next.startsWith(prev)) return true
+  // A shorter snapshot that is only a prefix is reconnect noise, not a rewrite.
+  if (prev.startsWith(next)) return false
+  return true
+}
+
 export function mergeReplyDelta(prev: ChatMessage, delta: ReplyDelta, finalized: boolean): ChatMessage {
   // Reconnect can send shorter snapshots. An omitted-body placeholder may be replaced by real text.
   const cleanedFollowUpUpdate = Boolean(
@@ -555,9 +566,7 @@ export function mergeReplyDelta(prev: ChatMessage, delta: ReplyDelta, finalized:
     prev.text &&
     /<(?:FollowUp|ElicitationsGroup|Elicitation)\b/.test(prev.text)
   )
-  const text = cleanedFollowUpUpdate ||
-    (delta.text && ((delta.text.length > prev.text.length && !finalized) ||
-      (isOmittedPlaceholderText(prev.text) && !isOmittedPlaceholderText(delta.text))))
+  const text = cleanedFollowUpUpdate || acceptStreamingDeltaText(prev.text, delta.text, finalized)
     ? delta.text
     : prev.text
   const widgets = delta.widgets?.length ? delta.widgets : prev.widgets

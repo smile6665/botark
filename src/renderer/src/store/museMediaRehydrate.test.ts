@@ -128,7 +128,7 @@ describe('Muse generated image rehydration deduplication (#173)', () => {
     vi.stubGlobal('window', {
       electron: { muse: { loadSessionHistory: vi.fn().mockResolvedValue(historyRowsWithToolAttachment(now)) } }
     })
-    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'poll' })
+    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'manual' })
 
     const paths = turnMediaPaths()
     expect(paths.flat()).toHaveLength(1)
@@ -244,7 +244,7 @@ describe('Muse generated image rehydration deduplication (#173)', () => {
     ]
     vi.stubGlobal('window', { electron: { muse: { loadSessionHistory: vi.fn().mockResolvedValue(rows) } } })
 
-    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'poll' })
+    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'manual' })
 
     expect(turnMediaPaths()).toEqual([
       ['workspace/generated/puppy.png'],
@@ -272,7 +272,7 @@ describe('Muse generated image rehydration deduplication (#173)', () => {
       electron: { muse: { loadSessionHistory: vi.fn().mockResolvedValue(historyRowsWithToolAttachment(now)) } }
     })
 
-    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'poll' })
+    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'manual' })
 
     expect(turnMediaPaths()).toEqual([['workspace/generated/puppy.png'], []])
   })
@@ -298,7 +298,7 @@ describe('Muse generated image rehydration deduplication (#173)', () => {
     ]
     vi.stubGlobal('window', { electron: { muse: { loadSessionHistory: vi.fn().mockResolvedValue(rows) } } })
 
-    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'poll' })
+    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'manual' })
 
     expect(turnMediaPaths()).toEqual([[], ['workspace/generated/puppy.png']])
   })
@@ -327,7 +327,7 @@ describe('Muse generated image rehydration deduplication (#173)', () => {
     ]
     const loadSessionHistory = vi.fn().mockResolvedValueOnce(missingBoundaryRows)
     vi.stubGlobal('window', { electron: { muse: { loadSessionHistory } } })
-    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'poll' })
+    await useBotStore.getState().refreshBotHistory(museBot.id, { reason: 'manual' })
     expect(turnMediaPaths().flat()).toHaveLength(1)
     expect(turnMediaPaths()).toEqual([['workspace/generated/puppy.png'], []])
 

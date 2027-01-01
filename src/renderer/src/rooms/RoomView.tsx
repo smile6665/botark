@@ -33,6 +33,7 @@ import { revealTranscriptRow } from '@/lib/transcriptFocus'
 import { resizeComposerTextarea } from '@/lib/composerAutosize'
 import { focusRoomMessage, ROOM_FOCUS_EVENT, takeRoomMessageFocus } from './roomFocus'
 import { MarkdownText } from '@/components/chat/MarkdownText'
+import { StreamingReplyText } from '@/components/chat/StreamingReplyText'
 import { MediaPreview } from '@/components/chat/MediaPreview'
 import { NativeDocumentDialog, type NativeDocumentTarget } from '@/components/chat/NativeDocumentDialog'
 import { PaneHeader } from '@/components/layout/PaneHeader'
@@ -671,7 +672,9 @@ export const RoomMessageRow = memo(function RoomMessageRow({
             </div>
           </div>
           <div className="px-5 py-4 text-[14px] leading-[23px] text-ink">
-            {cleanText && <MarkdownText text={cleanText} onFileLinkClick={onFileLinkClick} />}
+            {cleanText && (isLive
+              ? <StreamingReplyText text={cleanText} streaming onFileLinkClick={onFileLinkClick} />
+              : <MarkdownText text={cleanText} onFileLinkClick={onFileLinkClick} />)}
             {media}
             {preview}
           </div>
@@ -706,7 +709,9 @@ export const RoomMessageRow = memo(function RoomMessageRow({
 
         {cleanText && (
           <div className="rounded-2xl bg-bubble px-4 py-3 text-[14px] leading-[22px] text-ink">
-            <MarkdownText text={cleanText} onFileLinkClick={onFileLinkClick} />
+            {isLive
+              ? <StreamingReplyText text={cleanText} streaming onFileLinkClick={onFileLinkClick} />
+              : <MarkdownText text={cleanText} onFileLinkClick={onFileLinkClick} />}
           </div>
         )}
         {media}
@@ -869,6 +874,7 @@ export function RoomView({ id }: { id: string }) {
   const [multiline, setMultiline] = useState(false)
   const [mentionCursor, setMentionCursor] = useState(0)
   const transcriptRef = useRef<HTMLDivElement>(null)
+  const transcriptContentRef = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -922,6 +928,17 @@ export function RoomView({ id }: { id: string }) {
     })
     return () => cancelAnimationFrame(frame)
   }, [id, room?.messages.length, speaker, liveReply])
+
+  useEffect(() => {
+    const transcript = transcriptRef.current
+    const content = transcriptContentRef.current
+    if (!transcript || !content || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (followLatest.current) transcript.scrollTop = transcript.scrollHeight
+    })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [id])
 
   useEffect(() => {
     const onAppend = (event: Event) => {
@@ -1244,7 +1261,7 @@ export function RoomView({ id }: { id: string }) {
           const view = event.currentTarget
           followLatest.current = view.scrollHeight - view.scrollTop - view.clientHeight < 120
         }} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-          <div className="flex flex-col gap-5">
+          <div ref={transcriptContentRef} className="flex flex-col gap-5">
             <RoomTranscript
               members={room.members}
               messages={liveReply ? [...visibleMessages, liveReply] : visibleMessages}

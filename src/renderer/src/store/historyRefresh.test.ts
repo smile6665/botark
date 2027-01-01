@@ -62,6 +62,9 @@ describe('history refresh policy', () => {
     expect(shouldRefreshHistory({ ...freshLive, reason: 'poll' })).toBe(false)
     expect(shouldRefreshHistory({ ...freshLive, reason: 'focus', now: now + LIVE_STREAM_FRESH_MS })).toBe(true)
     expect(shouldRefreshHistory({ ...freshLive, reason: 'poll', now: now + LIVE_STREAM_FRESH_MS })).toBe(true)
+    expect(shouldRefreshHistory({
+      platformId: 'meta-muse', now, lastHydratedAt: now - 90_000, lastLiveEventAt: now - 5_000, reason: 'poll'
+    })).toBe(false)
   })
 
   it('polls request-scoped platforms and avoids racing an active local stream', () => {
