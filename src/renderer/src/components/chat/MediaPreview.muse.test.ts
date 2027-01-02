@@ -7,6 +7,7 @@ import { historyRefreshCoordinator } from '@/store/historyRefresh'
 import type { Bot, ChatMediaPart, ChatMessage } from '@/types'
 import { MediaPreview, getMessageMedia, mediaPreviewLayout } from './MediaPreview'
 import { MessageBubble } from './MessageBubble'
+import { MessageList } from './MessageList'
 import { forgetUpload, loadUpload } from './museUploadPreview'
 import { voiceWidth } from './MuseVoiceBar'
 
@@ -22,10 +23,13 @@ it('renders cached Muse voice on the first frame only in the original account an
     expect(render('muse-a', 'session')).toContain('<audio')
     const pending = render('muse-a', 'other')
     expect(pending).not.toContain('<audio')
-    expect(pending).not.toContain('voice.mp3')
-    expect(pending).toContain('data-voice-arrival="waiting"')
+    expect(pending).not.toContain('data:audio/mpeg;base64,AA==')
+    expect(pending).toMatch(/aria-label="Play"|aria-label="播放"/)
+    expect(pending).not.toContain('data-voice-arrival="waiting"')
     expect(render('muse-a', 'session')).not.toContain('data-voice-arrival')
     expect(render('muse-b', 'session')).not.toContain('<audio')
+    expect(render('muse-b', 'session')).not.toContain('data:audio/mpeg;base64,AA==')
+    expect(render('muse-b', 'session')).toMatch(/aria-label="Play"|aria-label="播放"/)
   } finally {
     forgetUpload(key)
   }
@@ -36,6 +40,46 @@ it('sizes incoming Muse voice bars by duration with a bounded width', () => {
   expect(voiceWidth(16)).toBeLessThan(voiceWidth(75))
   expect(voiceWidth(3600)).toBe(voiceWidth(90))
   expect(voiceWidth(NaN)).toBe(voiceWidth(0))
+})
+
+it('shows historical Muse voice bars with user text on the first frame after the preview cache expires', () => {
+  const bot = {
+    id: 'bot_muse', name: 'Muse', emoji: '', description: '', platformId: 'meta-muse',
+    groupId: 'g', accountIds: ['acc_muse'], activeAccountId: 'acc_muse', activeSessionId: 'sess_voice',
+    memory: [], notes: '', createdAt: 1, unread: 0
+  } as Bot
+  const createdAt = Date.now() - 3_600_000
+  const user: ChatMessage = {
+    id: 'u1', botId: bot.id, accountId: 'acc_muse', role: 'user', text: '今晚吃什么', createdAt
+  }
+  const voice: ChatMessage = {
+    id: 'b1', botId: bot.id, accountId: 'acc_muse', role: 'bot', text: '', createdAt: createdAt + 1000,
+    media: [{ kind: 'file', path: 'workspace/messages/voice.mp3', mimeType: 'audio/mpeg', name: 'voice.mp3' }]
+  }
+  const html = [user, voice].map((message) => renderToStaticMarkup(createElement(MessageBubble, {
+    bot, message, isFirstInRun: true, isLastInRun: true
+  }))).join('')
+  expect(html).toContain('今晚吃什么')
+  expect(html).toMatch(/aria-label="Play"|aria-label="播放"/)
+  expect(html).not.toContain('data-voice-arrival="waiting"')
+  expect(html).not.toContain('Loading preview')
+})
+
+it('does not fade the transcript when opening or switching chats', () => {
+  const bot = {
+    id: 'bot_muse', name: 'Muse', emoji: '', description: '', platformId: 'meta-muse',
+    groupId: 'g', accountIds: ['acc_muse'], activeAccountId: 'acc_muse', activeSessionId: 'sess_text',
+    memory: [], notes: '', createdAt: 1, unread: 0
+  } as Bot
+  const html = renderToStaticMarkup(createElement(MessageList, {
+    bot,
+    messages: [{ id: 'u1', botId: bot.id, accountId: 'acc_muse', role: 'user', text: '普通文字对话', createdAt: 1 }],
+    accounts: [{ id: 'acc_muse', platformId: 'meta-muse', displayName: 'Muse', handle: '', status: 'online' }],
+    typing: false,
+    onRetry: () => undefined
+  }))
+  expect(html).toContain('普通文字对话')
+  expect(html).not.toContain('animate-pane-in')
 })
 
 it('only replaces native audio controls for incoming Muse voice previews', () => {

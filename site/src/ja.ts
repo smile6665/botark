@@ -1,6 +1,7 @@
 // Auto-generated Japanese dictionary keyed by the English source text.
 // Used by the landing site when the selected language is Japanese.
 export const JA: Record<string, string> = {
+  " outbound network inventory.": " の送信ネットワーク一覧をご覧ください。",
   "// Auto-parses JWT, Cookie headers, or JSON": "// JWT・Cookie ヘッダー・JSON を自動判別",
   "// Honors OS proxy & blocks external deep-link hijacks": "// OS プロキシを尊重し、外部ディープリンクの乗っ取りを遮断",
   "// One per line: email | inbox URL": "// 1行に1件: メール | インボックス URL",
@@ -29,6 +30,7 @@ export const JA: Record<string, string> = {
   "Antigravity Capsule · Cloud verification passed": "Antigravity Capsule · クラウド検証合格",
   "Antigravity · Cloud Agent": "Antigravity · クラウドエージェント",
   "Apple Notarized": "Apple 公証済み",
+  "Approvers:": "署名承認者（Approvers）：",
   "Architecture": "アーキテクチャ",
   "Architecture Room": "アーキテクチャルーム",
   "Artifact Writer · Created trend-brief.md": "成果物ライター · trend-brief.md を作成",
@@ -38,6 +40,7 @@ export const JA: Record<string, string> = {
   "Batch email OTP auto-import for multi-account fleets": "複数アカウント向けのメール OTP 一括自動インポート",
   "Bind a dedicated SOCKS5 or HTTP proxy to each account. If a proxy node drops, BotArk immediately blocks traffic for that account rather than falling back to your real IP.": "各アカウントに専用の SOCKS5 または HTTP プロキシを割り当て。プロキシノードが切断されても、BotArk は実 IP へフォールバックせず、そのアカウントの通信を即座に遮断します。",
   "BotArk-*-linux-x86_64.AppImage / BotArk-*-linux-amd64.deb": "BotArk-*-linux-x86_64.AppImage / BotArk-*-linux-amd64.deb",
+  "BotArk's Windows release executables (NSIS installer and portable .exe) are built from this repository by GitHub Actions and submitted to SignPath for Authenticode signing. Every release signing request is manually approved before signed binaries are published. Releases published before SignPath signing was enabled remain unsigned.": "BotArk の Windows リリース実行ファイル（NSIS インストーラーおよびポータブル .exe）は、GitHub Actions により本リポジトリのソースからビルドされ、Authenticode 署名のため SignPath に提出されます。各リリースの署名リクエストは、署名済みバイナリが公開される前に人手で承認されます。SignPath 署名が有効になる前に公開されたリリースは未署名のままです。",
   "Browser VM Online": "ブラウザ VM オンライン",
   "Built for Daily Drivers": "日々使い倒す人のために",
   "Calpico Room · Loaded 6 migrated memories": "Calpico Room · 移行済みの記憶 6 件を読み込み",
@@ -51,6 +54,7 @@ export const JA: Record<string, string> = {
   "Cloud VM Files & Schedules": "クラウド VM ファイルとスケジュール",
   "Cloud browser session healthy — 2 scheduled web-watch workflows armed for 09:00 tomorrow.": "クラウドブラウザのセッションは正常——明朝 9:00 の Web 監視ワークフロー2件を準備済み。",
   "Code Reviewer": "コードレビュアー",
+  "Committers and reviewers:": "コミッター・レビュアー（Committers and reviewers）：",
   "Comparison matrix compiled and saved to the right-side Library for instant split-pane preview.": "比較マトリクスを作成し、右側ライブラリに保存しました。分割ペインで即プレビューできます。",
   "Confirm once → BotArk syncs automatically": "一度確認すれば → BotArk が自動同期",
   "Connect-RPC · Auto-audit": "Connect-RPC · 自動監査",
@@ -131,6 +135,7 @@ export const JA: Record<string, string> = {
   "Personal Agents Hopping In…": "パーソナルエージェントが乗り込み中…",
   "Platforms": "対応プラットフォーム",
   "Press": "クリック",
+  "Privacy policy:": "プライバシーポリシー（Privacy policy）：",
   "Quota & Egress Proxy": "クォータと出口プロキシ",
   "REST + SSE · Session verified (get-session ✓)": "REST + SSE · セッション検証済み (get-session ✓)",
   "Ready to bring every agent aboard?": "すべてのエージェントを乗せますか？",
@@ -167,6 +172,7 @@ export const JA: Record<string, string> = {
   "Windows (.exe)": "Windows (.exe)",
   "Workbench": "ワークベンチ",
   "Workflows & Schedules": "ワークフローとスケジュール",
+  "Zero telemetry and no BotArk backend; BotArk transfers no information to networked systems unless you add an account, enable a feature, or use the GitHub Releases update check (disableable in Settings). See the code-verified": "テレメトリゼロ、BotArk 独自のバックエンドなし。アカウントの追加、機能の有効化、または GitHub Releases の更新確認（設定で無効化可能）を行わない限り、BotArk がネットワーク上のシステムへ情報を送信することはありません。コードで検証済みの",
   "`main` is clean and up to date. Your local Hermes gateway is healthy with 2 scheduled jobs ready — dangerous commands automatically surface approval cards in the right workbench.": "`main` はクリーンで最新。ローカルの Hermes ゲートウェイは正常、定時ジョブ2件も準備済み——危険なコマンドは自動で承認カードを右ワークベンチに出します。",
   "gRPC-Web · Synced Cascades & quota": "gRPC-Web · Cascades とクォータを同期",
   "iOS (SwiftUI)": "iOS (SwiftUI)",

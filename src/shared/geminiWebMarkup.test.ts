@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { splitGeminiWebFollowUps } from './geminiWebMarkup'
+import { splitGeminiWebFollowUps, withGeminiWebFollowUpsWidget } from './geminiWebMarkup'
 
 describe('splitGeminiWebFollowUps', () => {
   const userSample = '好的，我可以帮你。<FollowUp label="想看看我能帮你处理哪类具体任务吗？" query="列出你能帮我做的具体工作流和调试支持范围。"/>'
@@ -83,5 +83,16 @@ describe('splitGeminiWebFollowUps', () => {
       expect(fin.text).not.toMatch(/<(?:FollowUp|ElicitationsGroup|Elicitation)\b/)
       expect(fin.followUps.length).toBeGreaterThan(0)
     }
+  })
+})
+
+describe('withGeminiWebFollowUpsWidget', () => {
+  it('keeps protocol draft-insert widgets when the visible text no longer contains tags', () => {
+    const existing = [{
+      kind: 'gemini_web_follow_ups' as const,
+      widgetId: 'geminiweb_followup_rc_1',
+      items: [{ label: '继续', query: '请继续' }]
+    }]
+    expect(withGeminiWebFollowUpsWidget('reply_followups', existing, [])).toEqual(existing)
   })
 })

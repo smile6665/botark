@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
+import { assertPrimaryWindowSender } from '../ipcSenderGuard'
 import {
   DOT_CHANNELS,
   type DotImportCredentialsRequest,
@@ -47,10 +48,6 @@ import {
 } from './dotClient'
 import { cancelDotLogin, onDotLoginEvent, openDotLoginWindow } from './dotLogin'
 import type { DotTurnEvent, DotTurnRequest } from '@shared/dotTarget'
-
-function ownerWindow(event: IpcMainInvokeEvent): BrowserWindow | undefined {
-  return BrowserWindow.fromWebContents(event.sender) ?? undefined
-}
 
 function broadcast(payload: DotTurnEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -398,7 +395,7 @@ export async function runDotRpc(req: DotTurnRequest): Promise<DotRpcResponse> {
 
 let registered = false
 
-export function registerDotIpc(): void {
+export function registerDotIpc(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
 
@@ -460,25 +457,29 @@ export function registerDotIpc(): void {
   })
 
   ipcMain.handle(DOT_CHANNELS.openLogin, async (event, request: unknown) => {
+    const win = assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) throw new TypeError('Invalid dot openLogin')
     const req = request as DotOpenLoginRequest
     if (typeof req.accountId !== 'string') throw new TypeError('Invalid accountId')
-    await openDotLoginWindow(req.accountId, ownerWindow(event))
+    await openDotLoginWindow(req.accountId, win)
     return getDotAuthStatus(req.accountId)
   })
 
-  ipcMain.handle(DOT_CHANNELS.cancelLogin, async (_event, accountId: unknown) => {
+  ipcMain.handle(DOT_CHANNELS.cancelLogin, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     await cancelDotLogin(accountId)
     return getDotAuthStatus(accountId)
   })
 
-  ipcMain.handle(DOT_CHANNELS.authStatus, async (_event, accountId: unknown) => {
+  ipcMain.handle(DOT_CHANNELS.authStatus, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     return getDotAuthStatus(accountId)
   })
 
-  ipcMain.handle(DOT_CHANNELS.importCredentials, async (_event, request: unknown) => {
+  ipcMain.handle(DOT_CHANNELS.importCredentials, async (event, request: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid dot importCredentials request')
     }
@@ -539,7 +540,8 @@ export function registerDotIpc(): void {
     }
   })
 
-  ipcMain.handle(DOT_CHANNELS.clearAuth, async (_event, accountId: unknown) => {
+  ipcMain.handle(DOT_CHANNELS.clearAuth, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     if (accountId === '*') {
       clearAllStoredDotAccounts()
@@ -558,7 +560,8 @@ export function registerDotIpc(): void {
     return { accountId, signedIn: false }
   })
 
-  ipcMain.handle(DOT_CHANNELS.rpc, async (_event, request: unknown) => {
+  ipcMain.handle(DOT_CHANNELS.rpc, async (event, request: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       return { ok: false as const, status: 0, message: 'Invalid dot rpc request' }
     }

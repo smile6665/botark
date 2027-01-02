@@ -1,7 +1,8 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Copy, Download, FileText, Film, Image as ImageIcon, Maximize2, Music, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { Check, Copy, Download, Eye, FileText, Film, Image as ImageIcon, Music, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { isSameMediaPart, mediaPartIdentity, preferredMediaPath } from '@shared/mediaIdentity'
+import { IconButton } from '@/components/ui/IconButton'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { formatBytes } from '@/lib/format'
@@ -688,52 +689,48 @@ function ImageLightbox({
       >
         <span className="truncate text-[13px] font-medium text-white/90">{filename}</span>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
+          <IconButton
+            tone="overlay"
+            label={t('Zoom out')}
+            shortcut="-"
             onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-            title={desktopCopy("缩小 (-)", "Zoom out (-)")}
-            className="grid size-8 place-items-center rounded-full bg-white/15 text-white hover:bg-white/25"
           >
-            <ZoomOut className="size-3.5" />
-          </button>
+            <ZoomOut />
+          </IconButton>
           <button
             type="button"
             onClick={() => setZoom(1)}
-            title={desktopCopy("重置缩放 (0)", "Reset Zoom")}
-            className="rounded-full bg-white/15 px-2.5 py-1 text-[11.5px] font-medium tabular-nums text-white hover:bg-white/25"
+            aria-label={t('Reset zoom')}
+            title={`${t('Reset zoom')} (0)`}
+            className="h-8 rounded-full bg-white/15 px-2.5 text-[11.5px] font-medium tabular-nums text-white hover:bg-white/25"
           >
             {Math.round(zoom * 100)}%
           </button>
-          <button
-            type="button"
+          <IconButton
+            tone="overlay"
+            label={t('Zoom In')}
+            shortcut="+"
             onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-            title={desktopCopy("放大 (+)", "Zoom in (+)")}
-            className="grid size-8 place-items-center rounded-full bg-white/15 text-white hover:bg-white/25"
           >
-            <ZoomIn className="size-3.5" />
-          </button>
-          <button
-            type="button"
+            <ZoomIn />
+          </IconButton>
+          <IconButton
+            tone="overlay"
+            label={copiedImg ? t('Copied') : t('Copy Picture')}
             onClick={() => void copyImageToClipboard()}
-            className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-white/25"
           >
-            {copiedImg ? <Check className="size-3.5 text-status-online" /> : <Copy className="size-3.5" />}
-            {copiedImg ? desktopCopy("已复制", "Copied") : desktopCopy("复制图片", "Copy Picture")}
-          </button>
-          <button
-            type="button"
+            {copiedImg ? <Check className="text-status-online" /> : <Copy />}
+          </IconButton>
+          <IconButton
+            tone="overlay"
+            label={t('Save Picture')}
             onClick={() => saveDataOrUrlToDisk(src, filename, mimeType)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-white/25"
           >
-            <Download className="size-3.5" />{desktopCopy(" 保存图片", " Save Picture")}</button>
-          <button
-            type="button"
-            aria-label={desktopCopy("关闭预览", "Close Preview")}
-            onClick={onClose}
-            className="grid size-8 place-items-center rounded-full bg-white/15 text-white hover:bg-white/25"
-          >
-            <X className="size-4" />
-          </button>
+            <Download />
+          </IconButton>
+          <IconButton tone="overlay" label={t('Close Preview')} onClick={onClose}>
+            <X />
+          </IconButton>
         </div>
       </div>
       <div className="flex max-h-[82vh] max-w-[92vw] items-center justify-center overflow-auto" onClick={(e) => e.stopPropagation()}>
@@ -988,12 +985,9 @@ function WorkspaceAV({
     }
   }
 
-  if (!src && !failed && voiceTime !== undefined && kind === 'audio') {
-    return <span hidden data-voice-arrival="waiting" />
-  }
-  if (src && voiceTime !== undefined && kind === 'audio') {
-    return <MuseVoiceBar key={voiceKey || src} cacheKey={voiceKey} src={src} title={filename} createdAt={voiceTime}
-      onError={handleMediaError} download={() => saveDataOrUrlToDisk(src, filename, part.mimeType)} />
+  if (!failed && voiceTime !== undefined && kind === 'audio') {
+    return <MuseVoiceBar key={voiceKey || src || path} cacheKey={voiceKey} src={src ?? ''} title={filename} createdAt={voiceTime}
+      onError={handleMediaError} download={() => src && saveDataOrUrlToDisk(src, filename, part.mimeType)} />
   }
   if (src) {
     return (
@@ -1007,13 +1001,12 @@ function WorkspaceAV({
             )}
             <span className="max-w-56 truncate">{filename}</span>
           </span>
-          <button
-            type="button"
+          <IconButton
+            label={t('Save download')}
             onClick={() => saveDataOrUrlToDisk(src, filename, part.mimeType)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-active hover:text-ink"
-            title={desktopCopy("下载保存", "Save download")}
           >
-            <Download className="size-3" />{desktopCopy(" 保存", " Save")}</button>
+            <Download />
+          </IconButton>
         </div>
         {kind === 'audio' ? (
           <audio controls preload="metadata" src={src} onError={handleMediaError} className="w-full max-w-md" />
@@ -1156,20 +1149,17 @@ function WorkspaceFileCard({
           </span>
         </button>
         <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={onOpen}
-            className="inline-flex items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium text-accent-600 hover:bg-active"
-          >
-            <Maximize2 className="size-3" />{desktopCopy(" 预览", " Preview")}</button>
-          <button
-            type="button"
+          <IconButton label={t('Preview File')} onClick={onOpen} className="text-accent-600">
+            <Eye />
+          </IconButton>
+          <IconButton
+            tone="primary"
+            label={downloading ? t('Downloading…') : t('Download')}
             disabled={downloading}
             onClick={onDownload}
-            className="inline-flex items-center gap-1 rounded-full bg-accent-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-accent-700 disabled:opacity-50"
           >
-            <Download className="size-3" /> {downloading ? desktopCopy("下载中…", "Downloading…") : desktopCopy("下载", "Download")}
-          </button>
+            <Download />
+          </IconButton>
         </div>
       </div>
       {snippet && (

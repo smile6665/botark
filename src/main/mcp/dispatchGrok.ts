@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { DispatchAgentTarget, DispatchGrokAgentOption } from '@shared/dispatchMcp'
+import type { DispatchGrokAgentOption } from '@shared/dispatchMcp'
 import { runGrokRpc } from '../grok/grokRpc'
 import { extractAccountHandleFromJwt, listGrokAccountIds, loadGrokCredential } from '../grok/grokSandAuth'
 import { canonicalDispatchAgentId } from './dispatchServer'
@@ -57,7 +57,7 @@ export async function listGrokAgentsForAccounts(accountIds: string[] = listGrokA
 }
 
 export async function runDelegatedGrokTask(
-  target: DispatchAgentTarget,
+  target: { accountId: string; agentId: string },
   task: string,
   signal: AbortSignal
 ): Promise<string> {

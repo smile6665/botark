@@ -30,6 +30,32 @@ export function formatListTime(ts: number, now = Date.now()): string {
   return shortDateFmt.format(ts)
 }
 
+// Constructing Intl.DateTimeFormat costs far more than formatting; transcripts
+// render one MessageTime per row, so reuse one formatter per locale and options.
+const messageDateFmts = new Map<string, Intl.DateTimeFormat>()
+
+function messageDateFormat(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${locale}|${JSON.stringify(options)}`
+  let fmt = messageDateFmts.get(key)
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(locale, options)
+    messageDateFmts.set(key, fmt)
+  }
+  return fmt
+}
+
+/** Time of one message: the clock today, with the date on other days. */
+export function formatMessageTime(ts: number, locale: string, now = Date.now()): string {
+  if (isSameDay(ts, now)) return formatClock(ts)
+  const sameYear = new Date(ts).getFullYear() === new Date(now).getFullYear()
+  const date = messageDateFormat(locale, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) }).format(ts)
+  return `${date} ${formatClock(ts)}`
+}
+
+export function formatMessageTimeFull(ts: number, locale: string): string {
+  return messageDateFormat(locale, { dateStyle: 'full', timeStyle: 'short' }).format(ts)
+}
+
 /** Label for date dividers in a conversation. */
 export function formatDayLabel(ts: number, now = Date.now()): string {
   const diffDays = Math.round((startOfDay(now) - startOfDay(ts)) / DAY)

@@ -208,12 +208,28 @@ type TestNode = {
   nodeName: string
   childNodes: TestNode[]
   textContent: string
+  attributes: Record<string, string>
+  disabled: boolean
   dispatchEvent: (event: unknown) => boolean
 }
 
 function findButton(root: TestNode, label: string): TestNode | undefined {
   const walk = (node: TestNode): TestNode | undefined => {
     if (node.nodeName === 'BUTTON' && node.textContent.trim() === label) return node
+    for (const child of node.childNodes) {
+      const found = walk(child)
+      if (found) return found
+    }
+    return undefined
+  }
+  return walk(root)
+}
+
+function findSwitch(root: TestNode, ariaLabel: string): TestNode | undefined {
+  const walk = (node: TestNode): TestNode | undefined => {
+    if (node.nodeName === 'BUTTON' && node.attributes['role'] === 'switch' && node.attributes['aria-label'] === ariaLabel) {
+      return node
+    }
     for (const child of node.childNodes) {
       const found = walk(child)
       if (found) return found
@@ -371,5 +387,37 @@ describe('GeneralSettingsSection cleanup flows with seeded prompt templates', ()
 
     expect(onCleanupSuccess).not.toHaveBeenCalled()
     expect(setError).toHaveBeenCalledWith('Could not remove the saved prompt templates')
+  })
+
+  it('keeps automatic update checks disabled and still allows a manual check', async () => {
+    const getAutoCheck = vi.fn(async () => ({ autoCheckForUpdates: true }))
+    const setAutoCheck = vi.fn(async (next: boolean) => ({ autoCheckForUpdates: next }))
+    const check = vi.fn(async () => ({ ok: true as const }))
+    ;((window as unknown as { electron: { updates: Record<string, unknown> } }).electron).updates = {
+      version: async () => '0.29.0',
+      getAutoCheck,
+      setAutoCheck,
+      check
+    }
+
+    const { setError } = await renderSection()
+    const toggle = () => findSwitch(container, 'Automatically check for updates')!
+    expect(toggle().attributes['aria-checked']).toBe('false')
+    expect(toggle().disabled).toBe(true)
+    expect(container.textContent).toContain('Automatic update checks are disabled in this build. You can still check manually anytime.')
+
+    await act(async () => {
+      toggle().dispatchEvent(new Event('click'))
+      await Promise.resolve()
+    })
+    expect(setAutoCheck).not.toHaveBeenCalled()
+    expect(toggle().attributes['aria-checked']).toBe('false')
+
+    await act(async () => {
+      findButton(container, 'Check for updates')!.dispatchEvent(new Event('click'))
+      await Promise.resolve()
+    })
+    expect(check).toHaveBeenCalledOnce()
+    expect(setError).not.toHaveBeenCalledWith(expect.any(String))
   })
 })

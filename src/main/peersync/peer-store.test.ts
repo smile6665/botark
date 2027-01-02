@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { PeerSyncIdentity } from './identity'
 import { INVITE_TTL_MS, InviteReplayGuard, createInvite } from './invite'
 import { bytesToBase64Url } from './keys'
-import { PEER_STORE_FILE_NAME, PEER_STORE_MAX, PeerStore } from './peer-store'
+import { PEER_STORE_FILE_NAME, PEER_STORE_MAX, PeerStore, type PeerRecord } from './peer-store'
 
 const dirs: string[] = []
 const T = 1_760_000_000_000
@@ -178,9 +178,12 @@ describe('PeerStore', () => {
       expect.objectContaining({ code: 'store-conflict' })
     )
     expect(stale.listPeers()).toEqual([])
-    const text = readFileSync(join(dir, PEER_STORE_FILE_NAME), 'utf8')
-    expect(text).toContain('Ada')
-    expect(text).not.toContain('Bob')
+    const readPersistedPeers = (): PeerRecord[] =>
+      (JSON.parse(readFileSync(join(dir, PEER_STORE_FILE_NAME), 'utf8')) as { peers: PeerRecord[] }).peers
+    const afterConflict = readPersistedPeers()
+    expect(afterConflict.map((peer) => peer.label)).toEqual(['Ada'])
+    expect(afterConflict.some((peer) => peer.label === 'Bob')).toBe(false)
+    expect(afterConflict.some((peer) => peer.staticPublicKey === bytesToBase64Url(bob.staticPublicKey))).toBe(false)
     expect(first.addPeer({ ...cara, label: 'Cara', now: T + 2 }).label).toBe('Cara')
     const loaded = new PeerStore(dir)
     const other = new PeerStore(dir)
@@ -191,11 +194,10 @@ describe('PeerStore', () => {
     expect(() => first.addPeer({ ...bob, label: 'Late', now: T + 5 })).toThrow(
       expect.objectContaining({ code: 'store-conflict' })
     )
-    const finalText = readFileSync(join(dir, PEER_STORE_FILE_NAME), 'utf8')
-    expect(finalText).toContain('Ada')
-    expect(finalText).toContain('Bea')
-    expect(finalText).toContain('Cara')
-    expect(finalText).not.toContain('Late')
+    const finalPeers = readPersistedPeers()
+    expect(finalPeers.map((peer) => peer.label).sort()).toEqual(['Ada', 'Bea', 'Cara'])
+    expect(finalPeers.some((peer) => peer.label === 'Late')).toBe(false)
+    expect(finalPeers.some((peer) => peer.label === 'Bea again')).toBe(false)
     expect(new PeerStore(dir).listPeers().map((peer) => peer.label).sort()).toEqual(['Ada', 'Bea', 'Cara'])
   })
 })

@@ -24,7 +24,7 @@ import {
 } from './botNaming'
 import {
   ATTACHMENTS_LOST_TEXT, clearNoReplyFlag, createDeliveryAttempts, deliveryAfterError,
-  formatDeliveryError, hasLostAttachments, stripAttachmentBytes, isSupersededTurnError, sanitizePersisted, SEND_HARD_TIMEOUT_MS,
+  formatDeliveryError, hasLostAttachments, stripAttachmentBytes, isSupersededTurnError, sanitizePersisted, sendHardTimeoutMs,
   SEND_STILL_PENDING_TEXT, SEND_TIMEOUT_TEXT, SendTimeoutError, withTimeout
 } from './delivery'
 import { createShardedWorkspaceStorage } from './workspaceStorage'
@@ -37,6 +37,8 @@ import { historyRefreshCoordinator, historyScopeKey, type HistoryRefreshReason }
 import { cancelPlatformTurn } from './platformCancel'
 import { markStalledReply, replyWatchdog } from './replyWatchdog'
 import { useOutboxStore } from './outboxStore'
+import { isGroupChatBot } from '@/lib/sidebarSections'
+import { collectProjectResult, projectAccessFor, projectBriefText, projectsAvailable } from '@/projects/projectsClient'
 
 export interface SendOutboxMessageInput {
   explicitResend?: boolean
@@ -91,6 +93,14 @@ function partializeWorkspace(state: BotHubState) {
     sidebarWidth: state.sidebarWidth,
     conversationEpochs: state.conversationEpochs
   }
+}
+
+const museSessionTranscripts = new Map<string, ChatMessage[]>()
+const museTranscriptKey = (botId: string, accountId: string, sessionId: string | undefined) =>
+  JSON.stringify([botId, accountId, sessionId ?? ''])
+
+export function clearMuseSessionTranscripts(): void {
+  museSessionTranscripts.clear()
 }
 
 export const WORKSPACE_STORAGE_KEY = 'bothub-workspace-v1'
@@ -197,6 +207,7 @@ export interface BotHubState {
     | 'ds-bot-accounts'
     | 'orca-accounts'
     | 'today-accounts'
+    | 'fo-accounts'
     | 'mcp-hub'
     | 'dispatch-mcp'
     | 'credential-vault'
@@ -266,6 +277,7 @@ export interface BotHubState {
       | 'ds-bot-accounts'
       | 'orca-accounts'
       | 'today-accounts'
+      | 'fo-accounts'
       | 'mcp-hub'
       | 'dispatch-mcp'
       | 'credential-vault'
@@ -338,6 +350,10 @@ export interface BotHubState {
   switchGeminiWebSession: (botId: string, sessionId: string) => Promise<void>
   startNewGeminiWebSession: (botId: string) => void
   deleteGeminiWebSession: (botId: string, sessionId: string) => Promise<void>
+  /** Start a fresh Fo conversation (clears the remembered Fo thread in Main and locally). */
+  startNewFoSession: (botId: string) => Promise<void>
+  /** Drop a Fo bot's bound conversation without clearing local messages (e.g. after rekey). */
+  detachFoConversation: (botId: string) => void
 
   // Bot details
   updateNotes: (botId: string, notes: string) => void
@@ -545,6 +561,16 @@ export const useBotStore = create<BotHubState>()(
   // Keep the previous transcript visible during a manual history load. The
   // baseline identifies which messages are from that transcript at commit.
   const transcriptTransitions = new Map<string, { sessionId: string; previous: ChatMessage[] }>()
+  const rememberMuseTranscript = (bot: Bot, messages: ChatMessage[]) => {
+    if (bot.platformId !== 'meta-muse' || !bot.activeSessionId) return
+    museSessionTranscripts.set(museTranscriptKey(bot.id, bot.activeAccountId, bot.activeSessionId), messages)
+    if (museSessionTranscripts.size > 48) museSessionTranscripts.delete(museSessionTranscripts.keys().next().value!)
+  }
+  const forgetMuseTranscripts = (botId: string) => {
+    for (const key of museSessionTranscripts.keys()) {
+      if (key.startsWith(`${JSON.stringify([botId]).slice(0, -1)},`)) museSessionTranscripts.delete(key)
+    }
+  }
   let deliveryBindingOrder = 0
   const latestSessionBindingByBot = new Map<string, { selection: symbol | undefined; order: number }>()
   const finalizedReplies = new WeakSet<ChatMessage>()
@@ -673,6 +699,7 @@ export const useBotStore = create<BotHubState>()(
   }
 
   const setFreshSession = (bot: Bot, activeSessionId: string | undefined, hermesSessionKey?: string) => {
+    rememberMuseTranscript(bot, get().messages[bot.id] ?? [])
     transcriptTransitions.delete(bot.id)
     set((state) => ({
       ...clearedSession(state, bot),
@@ -843,7 +870,8 @@ export const useBotStore = create<BotHubState>()(
               : platformId === 'cue' ? bridge?.cue
               : platformId === 'ds-bot' ? bridge?.dsBot
               : platformId === 'orca' ? bridge?.orca
-              : platformId === 'today' ? bridge?.today : undefined
+              : platformId === 'today' ? bridge?.today
+              : platformId === 'fo' ? bridge?.fo : undefined
             await platformBridge?.clearAuth?.(accountId)
           } finally {
             if (platformId === 'grok') (adapter as { clearAuth?: (id: string) => void })?.clearAuth?.(accountId)
@@ -1078,6 +1106,7 @@ export const useBotStore = create<BotHubState>()(
             if (!bot.activeSessionId || !bridge.muse?.loadSessionHistory) return
             const rows = await bridge.muse.loadSessionHistory(accountId, bot.activeSessionId)
             applyHydrated(museHistory(rows, bot.id, accountId), { turnMediaDedup: true })
+            if (isCurrent()) rememberMuseTranscript(bot, get().messages[bot.id] ?? [])
             return
           }
           case 'hark': {
@@ -1210,7 +1239,7 @@ export const useBotStore = create<BotHubState>()(
     const attempt = attempts.begin(key)
     if (!attempt) return { ok: false, accepted: false, messageId }
     emitBotDelivery({ type: 'start', botId, phase: 'connecting' })
-    const abortController = bot.platformId === 'orca' || bot.platformId === 'today' ? new AbortController() : undefined
+    const abortController = bot.platformId === 'orca' || bot.platformId === 'today' || bot.platformId === 'fo' ? new AbortController() : undefined
     if (abortController) {
       let controllers = orcaDeliveryAborts.get(botId)
       if (!controllers) {
@@ -1331,7 +1360,9 @@ export const useBotStore = create<BotHubState>()(
         updateMessage(
           botId,
           messageId,
-          deliveryAfterError(accepted, 'other', bot.platformId === 'today' ? t('Today run stopped') : '已停止 Orca 运行')
+          bot.platformId === 'fo'
+            ? { delivery: 'no-reply', error: t('Stopped waiting. Fo may still be working in Wajo.') }
+            : deliveryAfterError(accepted, 'other', bot.platformId === 'today' ? t('Today run stopped') : '已停止 Orca 运行')
         )
       } else if (error instanceof AdapterError && error.code === 'no-reply') {
         updateMessage(botId, messageId, deliveryAfterError(accepted, 'no-reply', error.message || NO_REPLY_TEXT))
@@ -1345,10 +1376,18 @@ export const useBotStore = create<BotHubState>()(
     }
 
     try {
-      const outboundText =
+      const quotedText =
         message.replyQuote && bot.platformId !== 'grok'
           ? `> ${message.replyQuote.replace(/\n/g, '\n> ')}\n\n${message.text}`
           : message.text
+      // The brief rides along with the outbound text only; the chat bubble keeps what the owner typed.
+      const projectBrief = isGroupChatBot(bot) || !projectsAvailable()
+        ? ''
+        : await projectBriefText({ kind: 'chat', botId }, projectAccessFor(bot.platformId, 'chat'), {
+          // Same scope as the composer's workspace tools; Hermes reaches the project through it.
+          ...(projectAccessFor(bot.platformId, 'chat') === 'tools' ? { scope: `${botId}:${message.accountId}` } : {})
+        })
+      const outboundText = projectBrief ? `${projectBrief}\n\n${quotedText}` : quotedText
       const receipt = await withTimeout(
         adapter.sendMessage({
           userMessageId: messageId,
@@ -1365,7 +1404,7 @@ export const useBotStore = create<BotHubState>()(
           onSessionResolved,
           ...(abortController ? { signal: abortController.signal } : {})
         }),
-        SEND_HARD_TIMEOUT_MS,
+        sendHardTimeoutMs(bot.platformId),
         (late) => {
           try {
             if (late.ok) applyReceipt(late.value)
@@ -1380,6 +1419,18 @@ export const useBotStore = create<BotHubState>()(
         hooks?.onAccepted?.()
       }
       applyReceipt(receipt)
+      if (projectBrief && !receipt.noReply) {
+        // The turn used the project: leave a short result for other attached sessions.
+        const list = get().messages[botId] ?? []
+        const sentAt = list.findIndex((m) => m.id === messageId)
+        const replyText = sentAt < 0 ? '' : list.slice(sentAt + 1)
+          .filter((m) => m.role === 'bot' && m.accountId === message.accountId && m.text.trim())
+          .map((m) => m.text)
+          .join('\n\n')
+        if (replyText) {
+          collectProjectResult({ target: { kind: 'chat', botId }, botId, botName: bot.name, sourceName: bot.name, text: replyText })
+        }
+      }
       return {
         ok: !receipt.noReply,
         accepted: true,
@@ -1899,6 +1950,7 @@ export const useBotStore = create<BotHubState>()(
       if (!bot) return
       markSessionSelection(botId)
       transcriptTransitions.delete(botId)
+      forgetMuseTranscripts(botId)
       pendingHarkSelections.delete(botId)
       invalidateCueRoster(bot, bot.accountIds)
       const orphaned = bot.accountIds.filter((id) => !state.bots.some((b) => b.id !== botId && b.accountIds.includes(id)))
@@ -2453,7 +2505,7 @@ export const useBotStore = create<BotHubState>()(
       clearActiveTurnSessions(botId)
       get().finishReply(botId)
       setChatActionError(botId)
-      if (bot.platformId === 'orca' || bot.platformId === 'today') {
+      if (bot.platformId === 'orca' || bot.platformId === 'today' || bot.platformId === 'fo') {
         const controllers = orcaDeliveryAborts.get(botId)
         if (controllers) {
           orcaDeliveryAborts.delete(botId)
@@ -2471,13 +2523,20 @@ export const useBotStore = create<BotHubState>()(
       const bot = get().bots.find((b) => b.id === botId)
       if (!bot || bot.platformId !== 'meta-muse') return
       const muse = electronBridge()?.muse
-      const { selection, before, target } = beginHistorySelection(bot, sessionId)
+      if (bot.activeSessionId !== sessionId) {
+        rememberMuseTranscript(bot, get().messages[botId] ?? [])
+        const cached = museSessionTranscripts.get(museTranscriptKey(bot.id, bot.activeAccountId, sessionId))
+        if (cached) set((state) => ({ messages: { ...state.messages, [botId]: cached } }))
+      }
+      const current = get().bots.find((b) => b.id === botId) ?? bot
+      const { selection, before, target } = beginHistorySelection(current, sessionId)
       if (!muse?.loadSessionHistory) return
       const rows = await muse.loadSessionHistory(bot.activeAccountId, sessionId)
         .catch((error) => reportHistoryError(target, selection, error))
       if (!rows) return
       if (!isCurrentSession(target, selection)) return
       commitHistory(target, selection, before, museHistory(rows, botId, bot.activeAccountId), { turnMediaDedup: true })
+      rememberMuseTranscript(target, get().messages[botId] ?? [])
     },
 
     startNewMuseSession: (botId) => {
@@ -2847,6 +2906,24 @@ export const useBotStore = create<BotHubState>()(
       }
     },
 
+    startNewFoSession: async (botId) => {
+      const bot = get().bots.find((b) => b.id === botId)
+      if (!bot || bot.platformId !== 'fo') return
+      const selection = markSessionSelection(botId)
+      const foAdapter = adapterRegistry.get('fo') as { clearConversation?: (accountId: string) => void } | undefined
+      foAdapter?.clearConversation?.(bot.activeAccountId)
+      const api = electronBridge()?.fo
+      if (api?.forgetConversation) await api.forgetConversation(bot.activeAccountId)
+      if (isCurrentSession(bot, selection)) setFreshSession(bot, undefined)
+    },
+
+    detachFoConversation: (botId) => {
+      const bot = get().bots.find((b) => b.id === botId)
+      if (!bot || bot.platformId !== 'fo' || !bot.activeSessionId) return
+      markSessionSelection(botId)
+      patchBot(botId, () => ({ activeSessionId: undefined }))
+    },
+
     updateNotes: (botId, notes) => patchBot(botId, () => ({ notes })),
 
     addMemory: (botId, text) => {
@@ -3048,6 +3125,20 @@ export const useBotStore = create<BotHubState>()(
           const owners = get().bots.filter((bot) => bot.activeAccountId === accountId && bot.activeSessionId)
           await Promise.all(owners.map((bot) => get().switchDoubaoSession(bot.id, bot.activeSessionId!)
             .catch((error) => { if (isCurrent()) setChatActionError(bot.id, errorMessage(error)) })))
+        } else if (account.platformId === 'fo' && isLive) {
+          // Restore the remembered Fo thread for bots that have none bound yet
+          // (e.g. after a restart before the first receipt was persisted).
+          const foAdapter = adapterRegistry.get('fo') as {
+            getConversationId?: (id: string) => string | undefined
+          } | undefined
+          const remembered = foAdapter?.getConversationId?.(accountId)
+          if (remembered) {
+            for (const bot of get().bots) {
+              if (bot.platformId === 'fo' && bot.activeAccountId === accountId && !bot.activeSessionId) {
+                patchBot(bot.id, () => ({ activeSessionId: remembered }))
+              }
+            }
+          }
         } else if (account.platformId === 'antigravity' && isLive) {
           const bridge = electronBridge()
           void bridge?.antigravity
@@ -4239,6 +4330,7 @@ export const useBotStore = create<BotHubState>()(
         await bridge?.dsBot?.clearAuth?.('*').catch(() => undefined)
         await bridge?.orca?.clearAuth?.('*').catch(() => undefined)
         await bridge?.today?.clearAuth?.('*').catch(() => undefined)
+        await bridge?.fo?.clearAuth?.('*').catch(() => undefined)
         await bridge?.muse?.clearProxyPool?.().catch(() => undefined)
         await bridge?.dispatchMcp?.request({ op: 'purgeMiniApps' }).catch(() => undefined)
         await bridge?.vault?.clearAll?.().catch(() => undefined)
@@ -4262,6 +4354,7 @@ export const useBotStore = create<BotHubState>()(
       museNewSessionInFlight.clear()
       pendingHarkSelections.clear()
       transcriptTransitions.clear()
+      clearMuseSessionTranscripts()
       historyRefreshCoordinator.clear()
       accountGenerations.clear()
       cueRosterGenerations.clear()

@@ -1,7 +1,17 @@
 import { join } from 'node:path'
 import { app } from 'electron'
-import type { DispatchAgentTarget, DispatchCategoryPolicies, DispatchTunnelMode } from '@shared/dispatchMcp'
+import {
+  canonicalDispatchTargetId,
+  DISPATCH_ROOM_ID_MAX_CHARS,
+  DISPATCH_SESSION_ID_MAX_CHARS,
+  DISPATCH_TARGET_ID_MAX_CHARS,
+  isDispatchDelegatableBotPlatform,
+  type DispatchAgentTarget,
+  type DispatchCategoryPolicies,
+  type DispatchTunnelMode
+} from '@shared/dispatchMcp'
 import { MINI_APP_MAX_APPS } from '@shared/miniApps'
+import { toWellFormedText } from '@shared/transcriptExport'
 import { readJsonFile, writeJsonAtomic } from '../jsonFile'
 import { tryNormalizeCloudflareAccessTeamDomain } from './cloudflareAccess'
 import { sanitizeDispatchCategoryPolicies } from './dispatchPolicy'
@@ -47,6 +57,10 @@ export interface StoredDispatchMcpConfig {
   categoryPolicies: DispatchCategoryPolicies
   tokens: StoredDispatchToken[]
   tunnelMode: DispatchTunnelMode
+  /** Explicit opt-in for public Cloudflare quick tunnels; never implied by enabling the connector. */
+  publicTunnelOptIn: boolean
+  /** Surfaced in Settings when a legacy config's implicit `quick` default was downgraded to local-only. */
+  legacyQuickTunnelNotice: boolean
   namedTunnel: StoredDispatchNamedTunnelConfig
   cloudflareAccess: StoredDispatchCloudflareAccessConfig
   tailscale: StoredDispatchTailscaleConfig
@@ -63,21 +77,97 @@ function storePath(): string {
   return join(app.getPath('userData'), STORE_FILE)
 }
 
+/** Keys that could collide with `Object.prototype` if ever used to index a plain object. */
+const FORBIDDEN_ID_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+
+/**
+ * Strict validator for a single target id component. Rejects empty/overlong values, control
+ * characters, lone surrogates, `:` (canonical-id separator), path separators / traversal
+ * segments, and prototype-pollution keys so ids can never traverse or alias across accounts.
+ */
+export function isValidDispatchTargetIdPart(raw: unknown, maxChars = DISPATCH_TARGET_ID_MAX_CHARS): raw is string {
+  if (typeof raw !== 'string') return false
+  const value = raw.trim()
+  if (!value || value.length > maxChars) return false
+  if (CONTROL_CHAR_RE.test(value)) return false
+  if (toWellFormedText(value) !== value) return false
+  if (value.includes(':') || value.includes('/') || value.includes('\\')) return false
+  if (value === '.' || value === '..') return false
+  if (FORBIDDEN_ID_KEYS.has(value.toLowerCase())) return false
+  return true
+}
+
+/** Wildcard-shaped values are never valid conversation ids: every conversation is allowlisted individually. */
+const FORBIDDEN_SESSION_IDS: ReadonlySet<string> = new Set(['*', 'all'])
+
+/**
+ * Strict validator for an allowlisted Meta Muse conversation id. Applies every target-id rule
+ * (non-empty, bounded, no control chars / lone surrogates / `:` / `/` / `\` / prototype keys),
+ * rejects any `..` traversal segment, and rejects wildcard-shaped ids (`*`, `all`) so the
+ * "no wildcard" contract is explicit.
+ */
+export function isValidDispatchSessionId(raw: unknown): raw is string {
+  if (!isValidDispatchTargetIdPart(raw, DISPATCH_SESSION_ID_MAX_CHARS)) return false
+  const value = raw.trim()
+  if (value.includes('..')) return false
+  return !FORBIDDEN_SESSION_IDS.has(value.toLowerCase())
+}
+
+/**
+ * Normalize untrusted or persisted allowlist entries into canonical targets (fail closed):
+ * - Legacy Grok entries `{ accountId, agentId }` (or `{ kind: 'bot', platformId: 'grok', ... }`)
+ *   are preserved as `{ accountId, agentId }` so existing configs round-trip unchanged.
+ * - Stateless API bots persist `{ kind: 'bot', platformId, accountId }`; an unexpected `agentId`
+ *   on those platforms drops the entry rather than silently widening scope to the whole account.
+ * - Rooms persist `{ kind: 'room', roomId }`.
+ * - Continuable Meta Muse conversations persist `{ kind: 'session', platformId: 'meta-muse', accountId, sessionId }`;
+ *   they are never derived from `bot` targets or synthesized on upgrade.
+ * - Unknown `kind` values and non-delegatable platforms (e.g. `fo`) are dropped.
+ */
 export function sanitizeDispatchTargets(raw: unknown): DispatchAgentTarget[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
   const out: DispatchAgentTarget[] = []
   for (const item of raw) {
-    if (!item || typeof item !== 'object') continue
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const rec = item as Record<string, unknown>
-    const accountId = typeof rec['accountId'] === 'string' ? rec['accountId'].trim() : ''
-    const agentId = typeof rec['agentId'] === 'string' ? rec['agentId'].trim() : ''
-    if (!accountId || !agentId || accountId.length > 256 || agentId.length > 256) continue
-    if (accountId.includes(':') || agentId.includes(':')) continue
-    const key = `${accountId}:${agentId}`
+    const kind = rec['kind']
+    let target: DispatchAgentTarget | undefined
+    if (kind === 'room') {
+      const roomId = typeof rec['roomId'] === 'string' ? rec['roomId'].trim() : ''
+      if (!isValidDispatchTargetIdPart(roomId, DISPATCH_ROOM_ID_MAX_CHARS)) continue
+      target = { kind: 'room', roomId }
+    } else if (kind === 'session') {
+      if (rec['platformId'] !== 'meta-muse') continue
+      const accountId = typeof rec['accountId'] === 'string' ? rec['accountId'].trim() : ''
+      const sessionId = typeof rec['sessionId'] === 'string' ? rec['sessionId'].trim() : ''
+      if (!isValidDispatchTargetIdPart(accountId) || !isValidDispatchSessionId(sessionId)) continue
+      const agentId = rec['agentId']
+      if (agentId !== undefined && (typeof agentId !== 'string' || agentId.trim() !== '')) continue
+      target = { kind: 'session', platformId: 'meta-muse', accountId, sessionId }
+    } else if (kind === undefined || kind === 'bot') {
+      const rawPlatform = rec['platformId']
+      const platform = rawPlatform === undefined ? 'grok' : rawPlatform
+      if (!isDispatchDelegatableBotPlatform(platform)) continue
+      const accountId = typeof rec['accountId'] === 'string' ? rec['accountId'].trim() : ''
+      if (!isValidDispatchTargetIdPart(accountId)) continue
+      if (platform === 'grok') {
+        const agentId = typeof rec['agentId'] === 'string' ? rec['agentId'].trim() : ''
+        if (!isValidDispatchTargetIdPart(agentId)) continue
+        target = { accountId, agentId }
+      } else {
+        const agentId = rec['agentId']
+        if (agentId !== undefined && (typeof agentId !== 'string' || agentId.trim() !== '')) continue
+        target = { kind: 'bot', platformId: platform, accountId }
+      }
+    } else {
+      continue
+    }
+    const key = canonicalDispatchTargetId(target)
     if (seen.has(key)) continue
     seen.add(key)
-    out.push({ accountId, agentId })
+    out.push(target)
   }
   return out
 }
@@ -155,7 +245,7 @@ function isValidConfig(raw: unknown): boolean {
 }
 
 function sanitizeTunnelMode(raw: unknown): DispatchTunnelMode {
-  return raw === 'off' || raw === 'named' || raw === 'tailscale' ? raw : 'quick'
+  return raw === 'quick' || raw === 'named' || raw === 'tailscale' ? raw : 'off'
 }
 
 function sanitizeStoredPublicOrigin(raw: unknown): string {
@@ -226,11 +316,24 @@ function normalizeConfig(raw: Record<string, unknown>): StoredDispatchMcpConfig 
     })
   }
 
+  const rawTunnelMode = sanitizeTunnelMode(raw['tunnelMode'])
+  // Older versions defaulted `tunnelMode` to `'quick'` and wrote it on every save, so a persisted
+  // `'quick'` without `publicTunnelOptIn: true` is ambiguous. Fail closed to local-only (`'off'`)
+  // and surface a one-line notice in Settings; explicit `named`/`tailscale` choices are preserved.
+  const publicTunnelOptIn = rawTunnelMode === 'quick' && raw['publicTunnelOptIn'] === true
+  const tunnelMode: DispatchTunnelMode =
+    rawTunnelMode === 'quick' && !publicTunnelOptIn ? 'off' : rawTunnelMode
+  const legacyQuickTunnelNotice =
+    (rawTunnelMode === 'quick' && !publicTunnelOptIn) ||
+    (tunnelMode === 'off' && raw['legacyQuickTunnelNotice'] === true)
+
   return {
     allowedTargets,
     categoryPolicies,
     tokens,
-    tunnelMode: sanitizeTunnelMode(raw['tunnelMode']),
+    tunnelMode,
+    publicTunnelOptIn,
+    legacyQuickTunnelNotice,
     namedTunnel: sanitizeNamedTunnelConfig(raw['namedTunnel']),
     cloudflareAccess: sanitizeCloudflareAccessConfig(raw['cloudflareAccess']),
     tailscale: sanitizeTailscaleConfig(raw['tailscale'])

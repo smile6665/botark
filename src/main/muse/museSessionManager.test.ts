@@ -333,6 +333,23 @@ describe('Muse session lifecycle', () => {
     }))
   })
 
+  it('reports an interactive turn as busy only for its own session (Dispatch continuable-session guard, #376)', async () => {
+    await manager.ensure('direct-bot', 'account')
+    const internals = manager as unknown as {
+      activeStreams: Map<string, { sessionId?: string; controller: AbortController }>
+    }
+    expect(manager.hasActiveTurnOnSession('account', 'sess_a')).toBe(false)
+    internals.activeStreams.set('account', { sessionId: 'sess_a', controller: new AbortController() })
+    expect(manager.hasActiveTurnOnSession('account', 'sess_a')).toBe(true)
+    expect(manager.hasActiveTurnOnSession('account', 'sess_b')).toBe(false)
+    expect(manager.hasActiveTurnOnSession('other-account', 'sess_a')).toBe(false)
+    expect(manager.hasActiveTurnOnSession('account', '')).toBe(false)
+    // A brand-new draft (no bound session yet) never collides with an existing conversation.
+    internals.activeStreams.set('account', { sessionId: undefined, controller: new AbortController() })
+    expect(manager.hasActiveTurnOnSession('account', 'sess_a')).toBe(false)
+    internals.activeStreams.delete('account')
+  })
+
   it('marks only parentless proactive watch messages as spontaneous, never native-web-UI replies', async () => {
     await manager.ensure('direct-bot', 'account')
     const internals = manager as unknown as {

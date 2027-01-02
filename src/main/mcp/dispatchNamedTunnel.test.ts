@@ -281,4 +281,29 @@ describe('Dispatch MCP named tunnel & Cloudflare Access IPC (#245)', () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it('stops the connector and strips fresh + continuable Meta Muse targets from the allowlist and token scopes when the Muse account is purged (#376)', async () => {
+    const museFresh = { kind: 'bot' as const, platformId: 'meta-muse' as const, accountId: 'muse_1' }
+    const museSession = { kind: 'session' as const, platformId: 'meta-muse' as const, accountId: 'muse_1', sessionId: 'sess_a' }
+    const otherMuseSession = { kind: 'session' as const, platformId: 'meta-muse' as const, accountId: 'muse_2', sessionId: 'sess_b' }
+    const otherGrok = { accountId: 'acc-2', agentId: 'agent-2' }
+    await ipc({ op: 'setAllowlist', targets: [museFresh, museSession, otherMuseSession, otherGrok] })
+    const issued = await ipc({ op: 'issueToken', label: 'Muse continue', targets: [museFresh, museSession, otherMuseSession] })
+    expect(issued.config.tokens.find((t) => t.id === issued.issuedToken?.id)?.allowedTargets).toEqual([
+      museFresh,
+      museSession,
+      otherMuseSession
+    ])
+
+    setDispatchTunnelEnabled(false)
+    const started = await ipc({ op: 'start' })
+    expect(started.runtime.running).toBe(true)
+
+    await handleDispatchAccountPurged('muse_1')
+    const afterPurge = await ipc({ op: 'getState' })
+    expect(afterPurge.runtime.running).toBe(false)
+    expect(afterPurge.config.allowedTargets).toEqual([otherMuseSession, otherGrok])
+    expect(afterPurge.config.tokens.find((t) => t.id === issued.issuedToken?.id)?.allowedTargets).toEqual([otherMuseSession])
+    expect(afterPurge.config.tokens.find((t) => t.id === 'default')?.allowedTargets).toEqual([otherMuseSession, otherGrok])
+  })
 })

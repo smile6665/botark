@@ -3,6 +3,7 @@ import { DOUBAO_CHANNELS } from '@shared/ipc'
 import type { DoubaoBridge, DoubaoChatRequest } from '@shared/doubao'
 import { cancelAccountRuns, stopRun, streamChat, verifyAndListModels } from './doubaoClient'
 import * as store from './doubaoStore'
+import { handleDispatchAccountPurged } from '../mcp/dispatchIpc'
 
 export function registerDoubaoIpc(getWindow: () => BrowserWindow | null) {
   const methods = {
@@ -13,9 +14,11 @@ export function registerDoubaoIpc(getWindow: () => BrowserWindow | null) {
     configure: (id: string, draft: Parameters<DoubaoBridge['configure']>[1]) => store.configure(id, draft, (config) => verifyAndListModels(id, config)),
     verifyAndListModels,
     listAccounts: store.listAccounts,
-    clearAuth: (id: string) => {
+    clearAuth: async (id: string) => {
       cancelAccountRuns(id)
-      return store.clearAuth(id)
+      const result = await store.clearAuth(id)
+      await handleDispatchAccountPurged(id)
+      return result
     },
     createSession: (id: string) => store.createSession(id),
     listSessions: store.listSessions,

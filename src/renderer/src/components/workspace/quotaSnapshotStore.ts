@@ -124,6 +124,7 @@ export const useQuotaSnapshotStore = create<QuotaSnapshotState>()((set, get) => 
   loadAccount: (account, opts) => {
     const force = opts?.force === true
     if (!QUOTA_SUPPORTED_PLATFORMS.has(account.platformId)) return Promise.resolve()
+    if (!getBridge()) return Promise.resolve()
     if (!force && account.pending) return Promise.resolve()
     if (!force && autoRetryDelayMs(get(), account.id, Date.now()) > 0) return Promise.resolve()
 
@@ -267,9 +268,18 @@ export function useNormalizedQuotas(): {
   const muse = useQuotaSnapshotStore((s) => s.muse)
   const antigravity = useQuotaSnapshotStore((s) => s.antigravity)
   const dot = useQuotaSnapshotStore((s) => s.dot)
+  const failures = useQuotaSnapshotStore((s) => s.failures)
+  const loadedAt = useQuotaSnapshotStore((s) => s.loadedAt)
+  const stale = useMemo(() => {
+    const map: Record<string, boolean> = {}
+    for (const [accountId, failureCount] of Object.entries(failures)) {
+      if ((failureCount ?? 0) > 0 && loadedAt[accountId] !== undefined) map[accountId] = true
+    }
+    return map
+  }, [failures, loadedAt])
   const rawList = useMemo(
-    () => selectQuotaOverview({ accounts, data: { muse, antigravity, dot } }),
-    [accounts, muse, antigravity, dot]
+    () => selectQuotaOverview({ accounts, data: { muse, antigravity, dot, stale } }),
+    [accounts, muse, antigravity, dot, stale]
   )
   const list = useMemo(() => selectStableQuotaList({ list: rawList }), [rawList])
   const byAccount = useMemo(() => selectQuotaByAccount({ list }), [list])

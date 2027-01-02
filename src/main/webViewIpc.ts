@@ -1,4 +1,5 @@
 import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { assertAttachedWindowSender, isAttachedWindowSender } from './ipcSenderGuard'
 import {
   WEB_VIEW_CHANNELS,
   type CreateWebViewRequest,
@@ -10,16 +11,21 @@ import { isHttpUrl, WebContentsViewManager, webViewId } from './webContentsViewM
 
 /** One manager per window, keyed by the window's own webContents id. */
 const managers = new Map<number, WebContentsViewManager>()
+const windows = new Map<number, BrowserWindow>()
 
 export function attachWebViewManager(window: BrowserWindow): WebContentsViewManager {
   const contents = window.webContents
   const senderId = contents.id
-  const unregister = (): void => { managers.delete(senderId) }
+  const unregister = (): void => {
+    managers.delete(senderId)
+    windows.delete(senderId)
+  }
   // Register cleanup before the manager's native view teardown.
   window.once('closed', unregister)
   contents.once('destroyed', unregister)
   const manager = new WebContentsViewManager(window)
   managers.set(senderId, manager)
+  windows.set(senderId, window)
   return manager
 }
 
@@ -82,6 +88,7 @@ export async function resolveAutofillWebContents(
 }
 
 function managerFor(event: IpcMainEvent | IpcMainInvokeEvent): WebContentsViewManager {
+  assertAttachedWindowSender(event, windows)
   const manager = managers.get(event.sender.id)
   if (!manager?.isAlive()) throw new Error('Web views are not available for this sender')
   return manager
@@ -144,6 +151,7 @@ export function registerWebViewIpc(): void {
   )
 
   ipcMain.on(WEB_VIEW_CHANNELS.resize, (event, viewId: unknown, bounds: unknown) => {
+    if (!isAttachedWindowSender(event, windows)) return
     const manager = managers.get(event.sender.id)
     if (!manager?.isAlive() || typeof viewId !== 'string') return
     try {

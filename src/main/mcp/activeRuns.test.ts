@@ -235,4 +235,90 @@ describe('dispatch scope derivation rules (#219 Phase 3)', () => {
     expect(isRunInScope(roomRunMissing, SCOPE_AB, lookup)).toBe(false)
     expect(isRunInScope(roomRunA, SCOPE_AB)).toBe(false)
   })
+
+  it('scopes explicitly allowlisted rooms and stateless API bots without widening legacy Grok scope (#376)', () => {
+    const qwenScope: DispatchAgentTarget[] = [{ kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }]
+    const roomScope: DispatchAgentTarget[] = [{ kind: 'room', roomId: 'room-squad' }]
+    const mixedRoom = {
+      roomId: 'room-squad',
+      members: [
+        { accountId: 'acc-1', agentId: 'agent-a', platformId: 'grok' },
+        { accountId: 'qwen_1', platformId: 'qwen' }
+      ]
+    }
+    const unpinnedRoom = { roomId: 'room-squad', members: [{ accountId: 'hermes_1', platformId: 'hermes' }] }
+
+    // Member-derived visibility matches stateless bots strictly by (platformId, accountId).
+    expect(isRoomVisibleToScope(mixedRoom, qwenScope)).toBe(false)
+    expect(isRoomVisibleToScope(mixedRoom, [...SCOPE_A, ...qwenScope])).toBe(true)
+    // A Grok target never matches a same-accountId member on another platform.
+    expect(
+      isRoomVisibleToScope(
+        { roomId: 'r', members: [{ accountId: 'acc-1', agentId: 'agent-a', platformId: 'qwen' }] },
+        SCOPE_A
+      )
+    ).toBe(false)
+
+    // An explicitly allowlisted room is visible even with non-Grok or unpinned members.
+    expect(isRoomVisibleToScope(unpinnedRoom, roomScope)).toBe(true)
+    expect(isRoomVisibleToScope(mixedRoom, roomScope)).toBe(true)
+    // ...but only that exact room id.
+    expect(isRoomVisibleToScope({ ...mixedRoom, roomId: 'room-other' }, roomScope)).toBe(false)
+
+    // Bot runs on stateless platforms match by (platformId, accountId); Grok runs still need agentId.
+    expect(isRunInScope({ kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }, qwenScope)).toBe(true)
+    expect(isRunInScope({ kind: 'bot', platformId: 'doubao', accountId: 'qwen_1' }, qwenScope)).toBe(false)
+    expect(isRunInScope({ kind: 'bot', platformId: 'qwen', accountId: 'qwen_1' }, SCOPE_A)).toBe(false)
+    expect(isRunInScope({ kind: 'bot', platformId: 'grok', accountId: 'acc-1' }, SCOPE_A)).toBe(false)
+
+    // Room runs for an explicitly allowlisted room are in scope.
+    const lookup = (roomId: string) => (roomId === 'room-squad' ? unpinnedRoom : undefined)
+    expect(isRunInScope({ kind: 'room', roomId: 'room-squad' }, roomScope, lookup)).toBe(true)
+    expect(isRunInScope({ kind: 'room', roomId: 'room-squad' }, SCOPE_A, lookup)).toBe(false)
+  })
+
+  it('isolates fresh Meta Muse targets from continuable-session targets on the same account (#376)', () => {
+    const freshScope: DispatchAgentTarget[] = [{ kind: 'bot', platformId: 'meta-muse', accountId: 'muse_1' }]
+    const sessionScope: DispatchAgentTarget[] = [
+      { kind: 'session', platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_a' }
+    ]
+
+    // Main-owned delegated runs match strictly by canonical target id.
+    const freshRun = {
+      kind: 'bot' as const,
+      platformId: 'meta-muse',
+      accountId: 'muse_1',
+      dispatchTargetId: 'bot:meta-muse:muse_1'
+    }
+    const continuedRun = {
+      kind: 'bot' as const,
+      platformId: 'meta-muse',
+      accountId: 'muse_1',
+      sessionId: 'sess_a',
+      dispatchTargetId: 'session:meta-muse:muse_1:sess_a'
+    }
+    expect(isRunInScope(freshRun, freshScope)).toBe(true)
+    expect(isRunInScope(freshRun, sessionScope)).toBe(false)
+    expect(isRunInScope(continuedRun, sessionScope)).toBe(true)
+    expect(isRunInScope(continuedRun, freshScope)).toBe(false)
+
+    // Renderer-reported interactive runs on a specific conversation match only that conversation.
+    const interactiveA = { kind: 'bot' as const, platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_a' }
+    const interactiveB = { kind: 'bot' as const, platformId: 'meta-muse', accountId: 'muse_1', sessionId: 'sess_b' }
+    const interactiveNoSession = { kind: 'bot' as const, platformId: 'meta-muse', accountId: 'muse_1' }
+    expect(isRunInScope(interactiveA, sessionScope)).toBe(true)
+    expect(isRunInScope(interactiveB, sessionScope)).toBe(false)
+    expect(isRunInScope(interactiveNoSession, sessionScope)).toBe(false)
+
+    // A continuable-session target never grants room visibility via a Muse member on the same account.
+    const museRoom = { roomId: 'room-m', members: [{ accountId: 'muse_1', platformId: 'meta-muse' }] }
+    expect(isRoomVisibleToScope(museRoom, sessionScope)).toBe(false)
+    expect(isRoomVisibleToScope(museRoom, freshScope)).toBe(true)
+
+    // `dispatchTargetId` is internal-only and never appears on the public view.
+    const registry = new ActiveRunsRegistry({ now: () => 10 })
+    const view = registry.upsert(botRun('dispatch:1', continuedRun))
+    expect(JSON.stringify(view)).not.toContain('session:meta-muse')
+    expect(registry.getRecord('dispatch:1')?.dispatchTargetId).toBe('session:meta-muse:muse_1:sess_a')
+  })
 })

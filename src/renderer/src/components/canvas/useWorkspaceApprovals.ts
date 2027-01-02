@@ -12,7 +12,8 @@ import {
   type WorkspaceApprovalEntry
 } from './canvasView'
 
-const MUSE_POLL_INTERVAL_MS = 5000
+// 5 秒 → 30 秒。审批有活动事件即时推送，这里只是兜底；8 个账号每 5 秒拉一次太费流量。
+const MUSE_POLL_INTERVAL_MS = 30_000
 
 export interface UseWorkspaceApprovalsResult {
   approvals: WorkspaceApprovalEntry[]

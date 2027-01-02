@@ -230,7 +230,7 @@ describe('E2E: Named Cloudflare Tunnel + Cloudflare Access defense-in-depth (#24
 
     const agentsRes = await client.callTool({ name: 'list_agents', arguments: {} })
     expect(JSON.parse((agentsRes.content as Array<{ text: string }>)[0]!.text)).toEqual({
-      agents: [{ id: 'acc-1:agent-research', name: 'Research Bot', description: '' }]
+      agents: [{ id: 'acc-1:agent-research', name: 'Research Bot', description: '', kind: 'bot', platform: 'grok', mode: 'fresh' }]
     })
 
     // Scoped token still blocks agent-private despite valid Access JWT.

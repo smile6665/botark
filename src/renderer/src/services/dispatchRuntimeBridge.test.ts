@@ -7,6 +7,7 @@ import type { Bot, BotAccount } from '@/types'
 import {
   createDispatchRunTracker,
   handleDispatchRuntimeRequest,
+  projectMuseAccountSnapshots,
   projectRoomMessagesPage,
   projectRoomSnapshots
 } from './dispatchRuntimeBridge'
@@ -249,6 +250,57 @@ describe('createDispatchRunTracker', () => {
     tracker.flushEnd()
     expect(events.at(-1)).toEqual({ op: 'end', runId: 'bot:bot-a' })
     expect(tracker.size).toBe(0)
+  })
+})
+
+describe('projectMuseAccountSnapshots (#376)', () => {
+  const snapshotAccounts = useBotStore.getState().accounts
+
+  afterEach(() => {
+    useBotStore.setState({ accounts: snapshotAccounts })
+  })
+
+  it('projects only Meta Muse accounts with id + label and strips login fingerprints and secrets', async () => {
+    const accounts: Record<string, BotAccount> = {
+      'acc-1': ACCOUNTS['acc-1']!,
+      'muse-1': {
+        id: 'muse-1',
+        platformId: 'meta-muse',
+        displayName: 'Work Muse',
+        handle: 'work@muse',
+        label: 'My Muse',
+        status: 'online',
+        importKey: 'otp-secret@example.com',
+        statusDetail: 'token=supersecret'
+      },
+      'muse-2': {
+        id: 'muse-2',
+        platformId: 'meta-muse',
+        displayName: '',
+        handle: 'personal@muse',
+        status: 'offline'
+      },
+      'muse-blank': { id: '   ', platformId: 'meta-muse', displayName: 'Blank', handle: '', status: 'offline' }
+    }
+    expect(projectMuseAccountSnapshots(accounts)).toEqual([
+      { accountId: 'muse-1', label: 'My Muse' },
+      { accountId: 'muse-2', label: 'personal@muse' }
+    ])
+
+    useBotStore.setState({ accounts })
+    const response = await handleDispatchRuntimeRequest({ op: 'list_muse_accounts' })
+    expect(response).toEqual({
+      op: 'list_muse_accounts',
+      ok: true,
+      accounts: [
+        { accountId: 'muse-1', label: 'My Muse' },
+        { accountId: 'muse-2', label: 'personal@muse' }
+      ]
+    })
+    const serialized = JSON.stringify(response)
+    for (const forbidden of ['otp-secret@example.com', 'supersecret', 'importKey', 'statusDetail', 'acc-1']) {
+      expect(serialized).not.toContain(forbidden)
+    }
   })
 })
 

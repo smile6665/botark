@@ -237,7 +237,8 @@ describe('DS Bot secret-request main-process bridge', () => {
       baseUrl: `http://127.0.0.1:${portA}/mcp`,
       secret: 'dsb_tok'
     })
-    registerDsBotIpc()
+    const { BrowserWindow } = await import('electron')
+    registerDsBotIpc(() => BrowserWindow.getAllWindows()[0] ?? null)
   })
 
   beforeEach(() => {
@@ -395,6 +396,37 @@ describe('DS Bot secret-request main-process bridge', () => {
     await expect(
       handler({ sender: {}, senderFrame: win.webContents.mainFrame }, { accountId: 'acc-a', op: 'cancel', requestId: 'req-vault' })
     ).rejects.toThrow('Desktop window required')
+  })
+
+  it('guards every dsBot channel to the primary window main frame with zero upstream calls', async () => {
+    const { BrowserWindow } = await import('electron')
+    const win = BrowserWindow.getAllWindows()[0]!
+    const invalidEvents = [
+      { sender: win.webContents, senderFrame: { id: 'subframe' } },
+      { sender: { id: 99, mainFrame: win.webContents.mainFrame }, senderFrame: win.webContents.mainFrame },
+      { sender: win.webContents, senderFrame: null },
+      { sender: win.webContents },
+      undefined
+    ]
+    const calls: Array<[string, unknown[]]> = [
+      [DS_BOT_CHANNELS.detectLocal, []],
+      [DS_BOT_CHANNELS.configure, [{ accountId: 'acc-a', mode: 'channel', endpointUrl: 'http://127.0.0.1:1' }]],
+      [DS_BOT_CHANNELS.authStatus, ['acc-a']],
+      [DS_BOT_CHANNELS.listAccounts, []],
+      [DS_BOT_CHANNELS.clearAuth, ['acc-a']],
+      [DS_BOT_CHANNELS.rpc, [{ accountId: 'acc-a', op: 'listBots' }]],
+      [DS_BOT_CHANNELS.secretWrite, [{ accountId: 'acc-a', op: 'fill', requestId: 'req-vault', value: CANARY }]]
+    ]
+    for (const event of invalidEvents) {
+      for (const [channel, args] of calls) {
+        const handler = ipcHandlers.get(channel)!
+        await expect(Promise.resolve().then(() => handler(event, ...args)), channel).rejects.toThrow(
+          'Desktop window required'
+        )
+      }
+    }
+    expect(callsA).toHaveLength(0)
+    expect(capturedEvents).toHaveLength(0)
   })
 
   it('broadcasts updated secrets snapshot on SSE revision when settled externally in DS Bot native client', async () => {

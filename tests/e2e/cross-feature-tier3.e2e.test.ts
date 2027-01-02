@@ -65,8 +65,8 @@ describe('Tier 3: Cross-Feature Pairwise Integration', () => {
   it('E2E-T3-01: Dual-Cue Accounts + Proxy Pool + Google/Turnstile Guard + Safe Cancel', async (ctx) => {
     const cue = await probeCueContracts(ctx)
     const { getOrCreate } = resolveCueDeviceIdFn(cue.deviceIdMod)
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string
@@ -350,8 +350,8 @@ describe('Tier 3: Cross-Feature Pairwise Integration', () => {
     expect(ses2.setProxyCalls.some((p) => p.proxyRules === 'http://127.0.0.1:9')).toBe(true)
 
     // Meanwhile acc_cue_r1 succeeds
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string

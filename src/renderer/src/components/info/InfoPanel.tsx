@@ -84,6 +84,7 @@ import { InviteSection } from '@/components/muse/InviteSection'
 import { PeersSection } from '@/components/muse/PeersSection'
 import { SharedAgentsSection } from '@/components/muse/SharedAgentsSection'
 import { ProxySection } from '@/components/muse/ProxySection'
+import { BackgroundOnlineSection } from '@/components/muse/BackgroundOnlineSection'
 import { QuotaSection } from '@/components/muse/QuotaSection'
 import { SchedulesSection } from '@/components/muse/SchedulesSection'
 import { SessionsSection } from '@/components/muse/SessionsSection'
@@ -258,6 +259,7 @@ function NotesAndProxyCollapsed({
     <SectionsCollapsed>
       {extraBeforeProxy}
       {bot.activeAccountId && <ProxySection accountId={bot.activeAccountId} />}
+      {bot.activeAccountId && bot.platformId === 'meta-muse' && <BackgroundOnlineSection accountId={bot.activeAccountId} />}
       <Section title={t('Notes')} count={(bot.memory ?? []).length || undefined}>
         <div className="flex flex-col gap-2">
           <MemoryEditor bot={bot} />

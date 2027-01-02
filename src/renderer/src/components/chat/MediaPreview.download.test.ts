@@ -244,7 +244,7 @@ describe('MediaPreview download guards, filename sanitization & data URL handlin
         parts: [{ kind: 'file', path: 'workspace/archive.zip', name: 'archive.zip', mimeType: 'application/zip' }]
       }))
     })
-    const downloadBtn = allNodes(container).find((n) => n.nodeName === 'BUTTON' && n.textContent.includes('Download'))!
+    const downloadBtn = allNodes(container).find((n) => n.nodeName === 'BUTTON' && n.attributes['aria-label'] === 'Download')!
     expect(downloadBtn).toBeDefined()
 
     act(() => {

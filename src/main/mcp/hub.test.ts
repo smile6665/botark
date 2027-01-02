@@ -902,21 +902,21 @@ describe('workspace MCP hub', () => {
     expect(await runTool('room', 'read', { path: 'a.txt' })).toBe('A')
     expect(mocks.confirm).toHaveBeenCalledTimes(1)
     expect(mocks.confirm.mock.lastCall?.[1].buttons).toEqual([
-      'Cancel', 'Allow once', "Always allow (don't ask again)"
+      'Cancel', 'Allow once', 'Always allow reading this file', 'Set rule for this directory…'
     ])
     expect(await runTool('room', 'read', { path: 'a.txt' })).toBe('A')
     expect(mocks.confirm).toHaveBeenCalledTimes(1)
     expect(await runTool('room', 'read', { path: 'b.txt' })).toBe('B')
     expect(mocks.confirm).toHaveBeenCalledTimes(2)
 
-    // write/patch never offer Always allow and always prompt.
+    // write/patch never offer per-file Always allow; without a write rule they prompt every time.
     mocks.confirm.mockResolvedValue({ response: 1 })
     await runTool('room', 'write', { path: 'a.txt', text: 'AA' })
-    expect(mocks.confirm.mock.lastCall?.[1].buttons).toEqual(['Cancel', 'Allow once'])
+    expect(mocks.confirm.mock.lastCall?.[1].buttons).toEqual(['Cancel', 'Allow once', 'Set rule for this directory…'])
     await runTool('room', 'write', { path: 'a.txt', text: 'AAA' })
     expect(mocks.confirm).toHaveBeenCalledTimes(4)
     await runTool('room', 'patch', { path: 'a.txt', before: 'AAA', after: 'AA' })
-    expect(mocks.confirm.mock.lastCall?.[1].buttons).toEqual(['Cancel', 'Allow once'])
+    expect(mocks.confirm.mock.lastCall?.[1].buttons).toEqual(['Cancel', 'Allow once', 'Set rule for this directory…'])
     expect(mocks.confirm).toHaveBeenCalledTimes(5)
 
     // Rebinding a directory clears remembered file approvals.

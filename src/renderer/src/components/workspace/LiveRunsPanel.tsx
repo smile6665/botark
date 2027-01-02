@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { BotAvatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { desktopNotice } from '@/lib/desktopCopy'
 import { useLocale, useT } from '@/lib/i18n'
@@ -31,7 +32,7 @@ import {
   type LiveRunItem,
   type LiveRunWaitingOn
 } from '@/workspace/liveRunsModel'
-import type { AccountQuotaSummary } from '@/workspace/quotaOverview'
+import { formatQuotaFleetSummary, type AccountQuotaSummary } from '@/workspace/quotaOverview'
 import { AccountQuotaHint, QuotaStatusBadge } from './AccountQuotaHint'
 import { useNormalizedQuotas } from './quotaSnapshotStore'
 
@@ -277,28 +278,22 @@ const LiveRunRow = memo(function LiveRunRow({
 
           <div className="mt-2.5 flex items-center justify-end gap-1.5">
             {run.canStop && (
-              <Button
-                size="sm"
-                variant="ghost"
+              <IconButton
                 disabled={stopping}
-                aria-label={t('liveRuns.stopRun', { name: run.title })}
+                label={t('liveRuns.stopRun', { name: run.title })}
                 onClick={() => void onStop(run)}
               >
-                <Square className="size-3" aria-hidden />
-                {t('liveRuns.stop')}
-              </Button>
+                <Square />
+              </IconButton>
             )}
             {run.canRetry && (
-              <Button
-                size="sm"
-                variant="ghost"
+              <IconButton
                 disabled={retrying}
-                aria-label={t('liveRuns.retryRun', { name: run.title })}
+                label={t('liveRuns.retryRun', { name: run.title })}
                 onClick={() => void onRetry(run)}
               >
-                <RotateCcw className={cn('size-3', retrying && 'animate-spin')} aria-hidden />
-                {t('liveRuns.retry')}
-              </Button>
+                <RotateCcw className={cn(retrying && 'animate-spin')} />
+              </IconButton>
             )}
             <Button
               size="sm"
@@ -343,6 +338,17 @@ export function LiveRunsPanel({ approvals, quotas: quotasProp, onStop, onRetry, 
 
   const normalized = useNormalizedQuotas()
   const byAccount = quotasProp ?? normalized.byAccount
+  const quotaList = useMemo(
+    () =>
+      quotasProp
+        ? (Object.values(quotasProp).filter(Boolean) as AccountQuotaSummary[])
+        : normalized.list,
+    [quotasProp, normalized.list]
+  )
+  const fleetSummary = useMemo(
+    () => formatQuotaFleetSummary(quotaList, Date.now(), t),
+    [quotaList, t]
+  )
 
   const runs = useMemo(
     () =>
@@ -411,12 +417,21 @@ export function LiveRunsPanel({ approvals, quotas: quotasProp, onStop, onRetry, 
 
   return (
     <section aria-label={t('liveRuns.title')} className="flex min-w-0 flex-col gap-2.5">
-      <div className="flex items-center gap-2 px-0.5">
-        <Activity className="size-4 text-status-busy-ink" aria-hidden />
-        <h3 className="text-[13.5px] font-semibold text-ink">{t('liveRuns.title')}</h3>
-        <span className="rounded-full bg-sunken px-1.5 py-0.5 text-[11px] leading-3.5 font-medium text-ink-secondary tabular-nums">
+      <div className="flex min-w-0 items-center gap-2 px-0.5">
+        <Activity className="size-4 shrink-0 text-status-busy-ink" aria-hidden />
+        <h3 className="shrink-0 text-[13.5px] font-semibold text-ink">{t('liveRuns.title')}</h3>
+        <span className="shrink-0 rounded-full bg-sunken px-1.5 py-0.5 text-[11px] leading-3.5 font-medium text-ink-secondary tabular-nums">
           {runs.length}
         </span>
+        {fleetSummary && (
+          <span
+            data-testid="live-runs-quota-summary"
+            title={fleetSummary}
+            className="ml-auto min-w-0 truncate text-[11px] leading-4 text-ink-muted tabular-nums"
+          >
+            {fleetSummary}
+          </span>
+        )}
       </div>
       {runs.length === 0 ? (
         <div className="flex items-start gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3.5 text-ink-muted shadow-soft">

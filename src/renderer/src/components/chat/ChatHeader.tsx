@@ -82,6 +82,7 @@ export const ChatHeader = memo(function ChatHeader({ bot, showTranscriptSearch }
   const startNewHermesSession = useBotStore((s) => s.startNewHermesSession)
   const startNewAntigravitySession = useBotStore((s) => s.startNewAntigravitySession)
   const startNewGeminiWebSession = useBotStore((s) => s.startNewGeminiWebSession)
+  const startNewFoSession = useBotStore((s) => s.startNewFoSession)
   const connectAccount = useBotStore((s) => s.connectAccount)
   const typing = useBotStore((s) => s.typing[bot.id] === true)
   const activeAccount = useBotStore((s) => s.accounts[bot.activeAccountId])
@@ -117,6 +118,9 @@ export const ChatHeader = memo(function ChatHeader({ bot, showTranscriptSearch }
           break
         case 'grok':
           await startNewGrokSession(bot.id)
+          break
+        case 'fo':
+          await startNewFoSession(bot.id)
           break
       }
     } catch (error) {

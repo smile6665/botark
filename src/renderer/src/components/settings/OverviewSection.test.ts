@@ -395,7 +395,7 @@ describe('Bot Connections inline bot rename', () => {
       )
       await Promise.resolve()
     })
-    const renameGroupBtn = allNodes(container).find((n) => n.nodeName === 'BUTTON' && n.textContent === 'Rename')!
+    const renameGroupBtn = allNodes(container).find((n) => n.nodeName === 'BUTTON' && n.attributes['aria-label'] === 'Rename')!
     await clickNode(renameGroupBtn)
     const groupInput = allNodes(container).find((n) => n.nodeName === 'INPUT' && n.value === group.name)!
     expect(groupInput).toBeDefined()

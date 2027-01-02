@@ -513,6 +513,7 @@ describe('MuseSessionManager quota refresh across isolated partitions', () => {
     const ses = h.getSession(partitionForAccount(acc))
     h.state.backends.set('rebind-secret', backend({ percentUsed: 27 }))
     await ses.cookies.set(hatch('rebind-secret'))
+    manager.setBackgroundOnline(acc, true)
     await manager.ensure('bot_rebind', acc)
     await vi.waitFor(() => expect(manager.getQuota(acc)?.success).toBe(true))
 

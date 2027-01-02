@@ -6,7 +6,8 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { buildChromeClientHints, chromeVersionFromUserAgent, cleanChromeUserAgentForGoogle, inferPlatformFromUa } from '../googleOAuthUaGuard'
 
-const ORIGIN = 'https://muse.ai'
+export const MUSE_ORIGIN = 'https://muse.ai'
+const ORIGIN = MUSE_ORIGIN
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 

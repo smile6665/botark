@@ -116,6 +116,19 @@ export function assertSafeOrcaArg(value: string, label: string): string {
   return trimmed
 }
 
+/** Validate outbound message text before it becomes an `orca` CLI positional arg. */
+function assertSafeOrcaMessageText(text: string): void {
+  if (!text.trim()) {
+    throw new OrcaCliError('invalid-input', 'Orca 消息内容不能为空')
+  }
+  if (text.startsWith('--') || text.includes('\0')) {
+    throw new OrcaCliError(
+      'invalid-input',
+      '暂不支持发送以 "--" 开头的消息（orca CLI 参数解析器会将其当作命令行参数）。请调整开头措辞后重试。'
+    )
+  }
+}
+
 export const defaultOrcaRunner: OrcaRunner = (binary, args, { timeoutMs, signal }) =>
   new Promise<OrcaRunResult>((resolve, reject) => {
     execFile(
@@ -316,6 +329,82 @@ export function parseOrcaChatList(value: unknown): OrcaChatInfo[] {
   }
   return chats
 }
+
+/**
+ * Extract a chat/session id from `orca orchestration send --chat new --json`
+ * output when the runtime includes one. The concise JSON view only prints a
+ * message id on some versions, so callers combine this with a before/after
+ * `bot chats` diff and verify the id against the chat list.
+ */
+export function parseOrcaCreatedChatId(value: unknown): string | undefined {
+  const keys = ['newChatId', 'chatId', 'chat_id', 'orcaSessionId', 'orca_session_id', 'sessionId', 'session_id']
+  const seen = new Set<unknown>()
+  const walk = (node: unknown, depth: number): string | undefined => {
+    if (depth > 6 || !node || typeof node !== 'object' || seen.has(node)) return undefined
+    seen.add(node)
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const found = walk(item, depth + 1)
+        if (found) return found
+      }
+      return undefined
+    }
+    const record = node as Record<string, unknown>
+    for (const key of keys) {
+      const raw = record[key]
+      if (typeof raw === 'string' && raw.trim()) {
+        const cleaned = raw.trim().replace(/^orca_session_id:/, '')
+        if (cleaned) return cleaned
+      }
+    }
+    for (const [key, child] of Object.entries(record)) {
+      if (key === 'from' || key === 'caller' || key === 'sender' || key === 'source') continue
+      const found = walk(child, depth + 1)
+      if (found) return found
+    }
+    return undefined
+  }
+  return walk(value, 0)
+}
+
+function chatTarget(chat: OrcaChatInfo): string {
+  return chat.sessionId ?? chat.id
+}
+
+function findChatByTarget(chats: OrcaChatInfo[], target: string): OrcaChatInfo | undefined {
+  return chats.find((chat) => chat.id === target || chat.sessionId === target)
+}
+
+/** Room chats must be open and explicitly NOT Home (`home: false`); fail closed. */
+function isOpenDedicatedRoomChat(chat: OrcaChatInfo | undefined): chat is OrcaChatInfo {
+  return Boolean(chat && !chat.closed && chat.home === false)
+}
+
+function chatBaselineKeys(chats: OrcaChatInfo[]): Set<string> {
+  const keys = new Set<string>()
+  for (const chat of chats) {
+    keys.add(chat.id)
+    if (chat.sessionId) keys.add(chat.sessionId)
+  }
+  return keys
+}
+
+function chatInBaseline(chat: OrcaChatInfo, baseline: Set<string>): boolean {
+  return baseline.has(chat.id) || Boolean(chat.sessionId && baseline.has(chat.sessionId))
+}
+
+interface PendingRoomChat {
+  baseline: Set<string>
+  id?: string
+  /** Consecutive retries where the created chat was not yet visible in `bot chats`. */
+  misses: number
+}
+
+/** Per bot + scope memory of a chat creation whose verification failed, so retries reuse it instead of orphaning chats. */
+const pendingRoomChats = new Map<string, PendingRoomChat>()
+
+/** Bound how many retries wait for a just-created chat to appear before giving up and creating a fresh one. */
+const MAX_PENDING_ROOM_CHAT_MISSES = 3
 
 /** Parse `orca status --json` (assumed schema): version + reachability. */
 export function parseOrcaStatus(value: unknown): { version?: string; host?: string } {
@@ -691,6 +780,131 @@ export class OrcaCliClient {
     return parseOrcaStatus(value)
   }
 
+  /**
+   * Resolve the dedicated collaboration-room chat for a bot — never Home.
+   *
+   * With `chatId` given, the chat list is re-validated: the chat must still
+   * exist (by chat id or session id), be open, and be explicitly NOT Home
+   * (`home === false`); a stale, closed, or Home room chat is replaced with
+   * a fresh dedicated one. Without `chatId`, a new dedicated chat is created
+   * via `orca orchestration send --to bot:<name> --chat new --type handoff`,
+   * and the exact created chat is identified from the send result and/or a
+   * before/after chat-list diff, then verified open + non-Home. Home chats
+   * are filtered out in every branch (fail closed when `home` is missing).
+   * A creation whose post-check failed is remembered per bot + scope so the
+   * next retry validates and reuses that exact chat instead of creating
+   * another orphan.
+   */
+  async ensureRoomChat(
+    botName: string,
+    chatId?: string,
+    signal?: AbortSignal,
+    scope?: string
+  ): Promise<string> {
+    const safeBotName = assertSafeOrcaArg(botName, 'Orca Bot 名称')
+    const safeChatId = chatId
+      ? assertSafeOrcaArg(chatId.replace(/^orca_session_id:/, ''), 'Orca 会话 ID')
+      : undefined
+    const pendingKey = `${this.binary}\0${this.config.environment ?? ''}\0${safeBotName}\0${scope ?? ''}`
+    const creationFailed = (): OrcaCliError =>
+      new OrcaCliError('no-chat', `无法为 Orca Bot「${botName}」创建专用协作会话，请稍后重试。`)
+    let chats: OrcaChatInfo[]
+    if (safeChatId) {
+      chats = await this.listChats(safeBotName, signal)
+      const existing = findChatByTarget(chats, safeChatId)
+      if (isOpenDedicatedRoomChat(existing)) return chatTarget(existing)
+    } else {
+      chats = await this.listChats(safeBotName, signal)
+      const pending = pendingRoomChats.get(pendingKey)
+      if (pending) {
+        let reused: OrcaChatInfo | undefined
+        // Whether the earlier creation is now observable (so a fresh baseline is
+        // safe) versus still invisible to `bot chats` (eventual consistency).
+        let settled: boolean
+        if (pending.id) {
+          const candidate = findChatByTarget(chats, pending.id)
+          settled = candidate !== undefined
+          if (isOpenDedicatedRoomChat(candidate)) reused = candidate
+        } else {
+          const fresh = chats.filter((chat) => !chatInBaseline(chat, pending.baseline))
+          settled = fresh.length > 0
+          if (fresh.length === 1 && isOpenDedicatedRoomChat(fresh[0])) reused = fresh[0]
+        }
+        if (reused) {
+          pendingRoomChats.delete(pendingKey)
+          return chatTarget(reused)
+        }
+        if (!settled && pending.misses < MAX_PENDING_ROOM_CHAT_MISSES) {
+          // Keep the pending binding so the next retry picks up the chat we
+          // already created instead of spawning a duplicate room chat.
+          pendingRoomChats.set(pendingKey, { ...pending, misses: pending.misses + 1 })
+          throw creationFailed()
+        }
+        pendingRoomChats.delete(pendingKey)
+      }
+    }
+    const baseline = chatBaselineKeys(chats)
+    pendingRoomChats.set(pendingKey, { baseline, misses: 0 })
+    const inviteSubject = 'BotArk collaboration room'
+    const inviteBody =
+      'This chat is the dedicated channel for a BotArk collaboration room. ' +
+      'Room messages from BotArk will arrive here; keep replies in this chat.'
+    let createdFromOutput: string | undefined
+    try {
+      const sent = await this.runJson(
+        [
+          'orchestration', 'send',
+          '--to', `bot:${safeBotName}`,
+          '--chat', 'new',
+          '--type', 'handoff',
+          '--subject', inviteSubject,
+          '--body', inviteBody
+        ],
+        { signal, timeoutMs: 60_000 }
+      )
+      createdFromOutput = parseOrcaCreatedChatId(sent.value)
+      if (createdFromOutput) pendingRoomChats.set(pendingKey, { baseline, id: createdFromOutput, misses: 0 })
+    } catch (error) {
+      // Keep the baseline so a retry can detect a chat created before abort/timeout.
+      throw error
+    }
+    let after: OrcaChatInfo[]
+    try {
+      after = await this.listChats(safeBotName, signal)
+    } catch (error) {
+      // Keep the pending record so the next retry can verify/reuse the created chat.
+      throw error
+    }
+    const outputCandidate = createdFromOutput
+      ? findChatByTarget(after, createdFromOutput)
+      : undefined
+    let created: OrcaChatInfo
+    if (outputCandidate && !chatInBaseline(outputCandidate, baseline)) {
+      created = outputCandidate
+    } else {
+      const fresh = after.filter((chat) => !chatInBaseline(chat, baseline))
+      if (fresh.length !== 1) {
+        // `fresh.length === 0` (or an exact id from send output not listed yet):
+        // the chat we just created is not visible yet — keep the pending binding
+        // so the next retry reuses it instead of creating a duplicate.
+        // Multiple fresh chats with no id are ambiguous: drop the stale baseline.
+        if (fresh.length > 1 && !createdFromOutput) pendingRoomChats.delete(pendingKey)
+        else pendingRoomChats.set(pendingKey, { baseline, id: createdFromOutput, misses: 0 })
+        throw creationFailed()
+      }
+      created = fresh[0]!
+    }
+    const createdId = createdFromOutput ?? created.id
+    if (!isOpenDedicatedRoomChat(created)) {
+      // Remember the exact chat so a retry can re-validate it once its metadata
+      // settles (e.g. `home: false` populated) instead of creating a second chat.
+      pendingRoomChats.set(pendingKey, { baseline, id: createdId, misses: 0 })
+      throw creationFailed()
+    }
+    pendingRoomChats.delete(pendingKey)
+    return chatTarget(created)
+  }
+
   async listBots(signal?: AbortSignal): Promise<OrcaBotInfo[]> {
     const { value } = await this.runJson(['bot', 'list'], { signal })
     return parseOrcaBotList(value)
@@ -756,6 +970,33 @@ export class OrcaCliClient {
   }
 
   /**
+   * Send a message into one specific chat (by chat id / session id) and wait
+   * for the turn to finish. Collaboration rooms use this with the member's
+   * dedicated room chat; Home resolution never happens on this path.
+   * `onAccepted` fires as soon as `agent send` reports acceptance.
+   */
+  async sendToChat(args: {
+    botName: string
+    chatId: string
+    text: string
+    waitTimeoutSeconds?: number
+    signal?: AbortSignal
+    onAccepted?: (requestId?: string) => void
+  }): Promise<OrcaSendResult> {
+    assertSafeOrcaMessageText(args.text)
+    const chatId = assertSafeOrcaArg(args.chatId.replace(/^orca_session_id:/, ''), 'Orca 会话 ID')
+    const chats = await this.listChats(args.botName, args.signal)
+    const chat = findChatByTarget(chats, chatId)
+    if (!isOpenDedicatedRoomChat(chat)) {
+      throw new OrcaCliError(
+        'no-chat',
+        'Orca 协作会话不可用（会话不存在、已关闭或为 Home 会话）'
+      )
+    }
+    return this.sendToSessionTarget(chatTarget(chat), args)
+  }
+
+  /**
    * Send a message to a bot chat and wait for the turn to finish.
    * `onAccepted` fires as soon as `agent send` reports acceptance — after
    * that point a failure is a missing reply, never "not sent".
@@ -768,18 +1009,28 @@ export class OrcaCliClient {
     signal?: AbortSignal
     onAccepted?: (requestId?: string) => void
   }): Promise<OrcaSendResult> {
-    if (!args.text.trim()) {
-      throw new OrcaCliError('invalid-input', 'Orca 消息内容不能为空')
-    }
-    if (args.text.startsWith('--') || args.text.includes('\0')) {
-      throw new OrcaCliError(
-        'invalid-input',
-        '暂不支持发送以 "--" 开头的消息（orca CLI 参数解析器会将其当作命令行参数）。请调整开头措辞后重试。'
-      )
-    }
+    assertSafeOrcaMessageText(args.text)
     const rawSession = args.sessionId?.replace(/^orca_session_id:/, '').trim()
     if (rawSession) assertSafeOrcaArg(rawSession, 'Orca 会话 ID')
     const sessionId = rawSession || (await this.resolveBotSession(args.botName, args.signal))
+    return this.sendToSessionTarget(sessionId, args)
+  }
+
+  /**
+   * Shared send / wait / read-back core for `sendAndWait` (1-1 Home chats)
+   * and `sendToChat` (dedicated room chats). `sessionId` is the resolved
+   * `orca_session_id:` target, already validated by the caller.
+   */
+  private async sendToSessionTarget(
+    sessionId: string,
+    args: {
+      text: string
+      waitTimeoutSeconds?: number
+      signal?: AbortSignal
+      onAccepted?: (requestId?: string) => void
+    }
+  ): Promise<OrcaSendResult> {
+    assertSafeOrcaMessageText(args.text)
     const target = `orca_session_id:${sessionId}`
     // Baseline transcript snapshot before sending, so read-back only accepts
     // an assistant entry appended during this turn (even if identical to an

@@ -7,8 +7,10 @@ import { hasSeenOnboarding } from '@/components/onboarding/onboardingState'
 import { PeerDmView } from '@/components/peers/PeerDmView'
 import { PeerRoomView } from '@/components/peers/PeerRoomView'
 import { PeerPairingDialog } from '@/components/peers/PeerPairingDialog'
+import { WorkspaceRulePromptHost } from '@/rooms/WorkspaceRuleDialog'
 import { Sidebar } from '@/components/sidebar/Sidebar'
 import { usePeerSelection } from '@/services/peerSelection'
+import { startPeerInviteLinkBridge } from '@/services/peerInviteLinkBridge'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { UpdateBanner } from '@/components/update/UpdateBanner'
 import { ToastHost } from '@/components/ui/ToastHost'
@@ -123,7 +125,8 @@ export default function App() {
         account.platformId === 'cue' ||
         account.platformId === 'ds-bot' ||
         account.platformId === 'orca' ||
-        account.platformId === 'today'
+        account.platformId === 'today' ||
+        account.platformId === 'fo'
       ) {
         void connectAccount(account.id)
       }
@@ -263,6 +266,7 @@ export default function App() {
     return startMcpAutoStart((scope, request) => workspace.manage(scope, request))
   }, [])
   useEffect(() => window.electron?.onOpenSettings?.(openSettingsFromMenu), [])
+  useEffect(() => startPeerInviteLinkBridge(), [])
   useEffect(
     () =>
       getBridge()?.credentialVault?.onOpenWebSession?.(({ botId, url }) => {
@@ -361,6 +365,7 @@ export default function App() {
       <OnDemandMount open={pairingOpen}>
         <PeerPairingDialog />
       </OnDemandMount>
+      <WorkspaceRulePromptHost />
     </>
   )
 }

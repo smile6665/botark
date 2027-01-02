@@ -569,8 +569,23 @@ class ElectronHarness {
     return {
       workspace: {
         manage: (scope: string, req: unknown) => this.invokeIpc('botark:workspace', scope, req),
-        run: (scope: string, tool: string, args: Record<string, unknown>, recipient: string) =>
-          this.invokeIpc('botark:workspace', scope, { op: 'run', tool, args, recipient })
+        run: (
+          scope: string,
+          tool: string,
+          args: Record<string, unknown>,
+          recipient: string,
+          caller?: { botId?: string; accountId?: string; external?: boolean }
+        ) =>
+          this.invokeIpc('botark:workspace', scope, {
+            op: 'run',
+            tool,
+            args,
+            recipient,
+            ...(caller ? { caller } : {})
+          }),
+        respondRulePrompt: (response: unknown) =>
+          this.invokeIpc('botark:workspace:rule-prompt:respond', response),
+        onRulePrompt: subChannel('botark:workspace:rule-prompt')
       },
       grok: {
         openLogin: (req: unknown) => this.invokeIpc('bothub:grok:open-login', req),

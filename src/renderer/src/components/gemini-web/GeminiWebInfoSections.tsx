@@ -8,6 +8,7 @@ import type {
 import { EmptyLine, Section } from '@/components/info/Section'
 import { ArkComposeNewSvg, ArkPromptSparkSvg } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { t } from '@/lib/i18n'
 import { cleanSidebarError } from '@/lib/sidebarCompat'
@@ -87,15 +88,13 @@ export function GeminiWebAccountSection({ accountId }: { accountId: string }) {
     <Section
       title={desktopCopy("Gemini 网页版账号", "Gemini Web Account")}
       action={
-        <button
-          type="button"
+        <IconButton
+          label={t('Refresh')}
           onClick={() => void refresh()}
           disabled={loading}
-          className="press-icon inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-hover hover:text-ink"
         >
-          <RefreshCw className={cn('size-3', loading && 'animate-spin')} />
-          {t('Refresh')}
-        </button>
+          <RefreshCw className={cn(loading && 'animate-spin')} />
+        </IconButton>
       }
     >
       <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-2">
@@ -338,15 +337,13 @@ export function GeminiWebConversationsSection({
           >
             <ArkComposeNewSvg className="size-3" />{desktopCopy("新建", "New")}
           </button>
-          <button
-            type="button"
+          <IconButton
+            label={t('Refresh')}
             onClick={() => void refresh()}
             disabled={loading}
-            className="press-icon inline-flex items-center rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
-            aria-label={t('Refresh')}
-          >
-            <RefreshCw className={cn('size-3', loading && 'animate-spin')} />
-          </button>
+            >
+              <RefreshCw className={cn(loading && 'animate-spin')} />
+            </IconButton>
         </div>
       }
     >

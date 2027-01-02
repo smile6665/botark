@@ -33,18 +33,11 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download, cacheKe
     const id = JSON.stringify([cacheKey || title, createdAt])
     return Math.abs(Date.now() - createdAt) < 60_000 && !shownVoices.has(id) ? id : null
   })
-  const [metadataLate, setMetadataLate] = useState(false)
-  const waiting = arrival && !duration && !metadataLate
   useEffect(() => {
     if (!arrival) return
-    if (waiting) {
-      // A remote stream may not report a finite duration until playback.
-      const timer = window.setTimeout(() => setMetadataLate(true), 500)
-      return () => window.clearTimeout(timer)
-    }
     shownVoices.add(arrival)
     if (shownVoices.size > 128) shownVoices.delete(shownVoices.values().next().value!)
-  }, [arrival, waiting])
+  }, [arrival])
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [rate, setRate] = useState(1)
@@ -84,7 +77,7 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download, cacheKe
   }, [])
   const toggle = () => {
     const audio = player.current
-    if (!audio) return
+    if (!audio || !src) return
     if (!audio.paused) audio.pause()
     else void audio.play().catch(error => {
       if (error.name !== 'AbortError' && !audio.error) onError()
@@ -92,9 +85,9 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download, cacheKe
   }
   return (
     <div className="flex max-w-full items-center gap-2 rounded-full bg-bubble px-3 py-2 text-ink"
-      data-voice-arrival={waiting ? 'waiting' : arrival ? 'ready' : undefined}
+      data-voice-arrival={arrival ? 'ready' : undefined}
       style={{ width }} title={title}>
-      <audio ref={player} src={src} preload="metadata" onError={onError}
+      {src ? <audio ref={player} src={src} preload="metadata" onError={onError}
         onDurationChange={e => {
           const seconds = e.currentTarget.duration
           if (!Number.isFinite(seconds) || seconds <= 0) return
@@ -106,9 +99,9 @@ export function MuseVoiceBar({ src, title, createdAt, onError, download, cacheKe
         }}
         onTimeUpdate={e => setTime(e.currentTarget.currentTime)}
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
-        onEnded={() => { setPlaying(false); setTime(0) }} />
-      <button type="button" onClick={toggle} aria-label={playing ? label('暂停', 'Pause') : label('播放', 'Play')}
-        className="grid size-8 shrink-0 place-items-center rounded-full bg-ink/25 hover:bg-ink/35">
+        onEnded={() => { setPlaying(false); setTime(0) }} /> : null}
+      <button type="button" onClick={toggle} disabled={!src} aria-label={playing ? label('暂停', 'Pause') : label('播放', 'Play')}
+        className="grid size-8 shrink-0 place-items-center rounded-full bg-ink/25 hover:bg-ink/35 disabled:opacity-70">
         {playing ? <Pause size={16} fill="currentColor" /> : <Play className="ml-0.5" size={16} fill="currentColor" />}
       </button>
       <div ref={wave} className="relative flex h-8 min-w-0 flex-1 items-center justify-between overflow-hidden focus-within:ring-1">

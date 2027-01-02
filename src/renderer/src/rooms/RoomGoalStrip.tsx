@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Check, ChevronDown, ChevronUp, CircleDashed, Loader2, Target, XCircle } from 'lucide-react'
+import { AgentAvatar } from '@/avatars/AgentAvatar'
 import { ArkConsensusSealSvg } from '@/components/ui/ArkGlyphs'
-import { BotAvatar } from '@/components/ui/Avatar'
+import { StatusDot } from '@/components/ui/Status'
+import { cn } from '@/lib/cn'
 import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
 import { isOnlineAccountStatus } from '@/lib/sidebarCompat'
 import { useBotStore } from '@/store/botStore'
@@ -225,17 +227,24 @@ function RoomTaskRow({
         onClick={() => focusRoomMessage(roomId, task.responseMessageId ?? task.triggerMessageId)}
         className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-hover"
       >
-        <BotAvatar
-          seed={bot?.id ?? task.assigneeBotId}
-          avatar={bot?.avatar}
-          avatarShape={bot?.avatarShape}
-          avatarColor={bot?.avatarColor}
-          platformId={member?.platform ?? bot?.platformId}
-          status={status}
-          isWorking={task.state === 'working'}
-          size="xs"
-          ringClassName="ring-surface"
-        />
+        <span className="relative inline-flex shrink-0">
+          <AgentAvatar
+            botId={task.assigneeBotId}
+            name={task.assigneeName}
+            avatar={bot?.avatar}
+            platformId={member?.platform ?? bot?.platformId}
+            state={task.state === 'working' ? 'think' : task.state === 'queued' ? 'listen' : 'idle'}
+            animate={task.state === 'working' || task.state === 'queued'}
+            size={24}
+            ringClassName="ring-surface"
+          />
+          {status && status !== 'online' && (
+            <StatusDot
+              status={status}
+              className={cn('absolute -top-0.5 -left-0.5 size-2 ring-[1.5px] ring-surface', status === 'busy' && 'animate-pulse')}
+            />
+          )}
+        </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[12.5px] leading-[17px] text-ink">{task.prompt}</span>
           <span className="block truncate text-[11px] leading-[15px] text-ink-muted">

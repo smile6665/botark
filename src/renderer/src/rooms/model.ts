@@ -15,9 +15,13 @@ import {
   type TurnPromptOptions
 } from './roomMemory'
 import type { ChatMediaPart } from '@/types'
+import type { RoomRelayChainState } from './roomRelayCaps'
+import type { RoomStallState } from './roomStallReminder'
 
 export { advanceRoomMemory } from './roomMemory'
 export type { RoomMemory, RoomPromptBudget, RoomPromptBudgetPreset, TurnPromptOptions } from './roomMemory'
+export type { RoomRelayCaps, RoomRelayChainState, RoomRelayPauseReason } from './roomRelayCaps'
+export type { RoomStallConfig, RoomStallPauseReason, RoomStallState } from './roomStallReminder'
 
 export interface RoomMember {
   botId: string
@@ -71,6 +75,8 @@ export interface RoomMessage {
   references?: RoomReference[]
   authorBotId?: string
   notice?: boolean
+  /** Non-blocking BotArk stall nudge posted once per stall episode; not a failure notice. */
+  stallReminder?: boolean
   final?: boolean
   handoffBotIds?: string[]
   localOnly?: boolean
@@ -111,6 +117,20 @@ export interface CollabRoom {
   promptBudget?: RoomPromptBudget
   /** Present on a local room branched from a parent room message; never injected into prompts (mirrored to mobile as `MobileSyncedRoom.branchOrigin`). */
   branchOrigin?: RoomBranchOrigin
+  /** Max consecutive bot→bot relay hops without a human message in `auto` mode (default 6, min 1, max 15). */
+  maxRelayHops?: number
+  /** Max turns a single member may take in one autonomous chain (default 3, min 1, max 10). */
+  maxRevisitsPerMember?: number
+  /** When false, a member cannot immediately hand back to the member that just invoked it (default true). */
+  allowRelayReturn?: boolean
+  /** Local-only autonomous relay chain counters; reset on human briefs, Continue, clear, and branch. */
+  relayChain?: RoomRelayChainState
+  /** Consecutive non-progress autonomous turns before a stall reminder (default 4, 0 = off, range 2..12). */
+  stallRemindAfter?: number
+  /** Additional non-progress turns after the reminder before pausing for review (default 4, range 1..12). */
+  stallEscalateAfter?: number
+  /** Local-only stall counters; reset on human messages, progress, Continue, clear, disable, and branch. */
+  stallState?: RoomStallState
 }
 
 export function normalizeMentionName(name: string): string {
@@ -380,6 +400,14 @@ export function roomFailureNotice(name: string, delivered: boolean): string {
   return delivered ? `${name} 已收到消息，本轮还没有回复。` : `${name} 本轮未送达。`
 }
 
+/**
+ * English, counter-free stall nudge shown to the next speaker inside `turnPrompt`,
+ * matching the rest of the room prompt scaffolding (the transcript keeps the
+ * localized `STALL_REMINDER_NOTICE` diagnostic).
+ */
+export const STALL_REMINDER_PROMPT_LINE =
+  'This room has gone several turns without new progress. Summarize what is settled and move to the next step or a final conclusion.'
+
 const ROOM_NOTICE_SUFFIXES = [
   ' 已收到消息，本轮还没有回复。',
   ' 本轮未送达。',
@@ -427,12 +455,14 @@ export function refusesRoomFrame(platform: PlatformId): boolean {
 }
 
 /**
- * Orca bots message a single personal Home chat via the CLI; injecting room
- * transcripts and `[TOOL]` instructions there would pollute the owner's Home
- * conversation, so Orca stays 1-1 only in this slice.
+ * Orca bots message a dedicated per-room chat via the CLI (`ensureRoomChat`
+ * creates one and Home is never resolved for room traffic), so they can join
+ * rooms like any other platform. Today's adapter has no session/conversation
+ * model a room turn could target, and Fo tasks run as 1-1 Wajo MCP
+ * conversations, so both stay 1-1 only.
  */
 export function supportsCollabRooms(platform: PlatformId): boolean {
-  return platform !== 'orca' && platform !== 'today'
+  return platform !== 'today' && platform !== 'fo'
 }
 
 /** Deterministic revision key for the room's current human brief. */
@@ -467,6 +497,7 @@ export function turnPrompt(
   const compactFrame = opts.compactFrame ?? (rawCursor > 0 && !cursorOutOfRange)
 
   const rawPostText = (message: RoomMessage): string => {
+    if (message.stallReminder) return STALL_REMINDER_PROMPT_LINE
     const text = plainAssistant && (message.authorBotId || message.final)
       ? stripRoomProtocolLines(message.text)
       : message.text

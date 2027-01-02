@@ -14,6 +14,7 @@ import type {
   TodaySendRequest,
   TodaySendResult
 } from './today'
+import type { FoAskRequest, FoAskResult, FoAuthStatus, FoConfigureRequest, FoReplyRequest } from './fo'
 import type { SlackBridge } from './slack'
 import type { WorkspaceBridge } from './workspace'
 import type { PortalBridge } from './workspacePortal'
@@ -168,6 +169,8 @@ export interface MuseBridge {
   /** Show the hidden login window (manual checkpoint). False when none is open. */
   showLogin(accountId: string): Promise<boolean>
   getQuota(accountId: string): Promise<MuseQuotaSnapshot | null>
+  getBackgroundOnline?(accountId: string): Promise<boolean>
+  setBackgroundOnline?(accountId: string, enabled: boolean): Promise<boolean>
   refreshQuota(accountId: string): Promise<MuseQuotaSnapshot>
   getInvite(accountId: string): Promise<MuseInviteSnapshot | null>
   refreshInvite(accountId: string): Promise<MuseInviteSnapshot>
@@ -216,6 +219,11 @@ export interface MuseBridge {
     accountId: string,
     config?: MuseProxyConfigInput
   ): Promise<import('./ipc').MuseProxyTestResult>
+  /** Probe the platform's canonical API through the account's saved egress (direct or proxy). */
+  testPlatformConnectivity?(
+    accountId: string,
+    platformId: string
+  ): Promise<import('./platformConnectivity').PlatformConnectivityResult>
   listProxyPool(): Promise<MuseProxyPoolItemView[]>
   importProxyPool(
     rawText: string,
@@ -240,6 +248,10 @@ export interface UpdateBridge {
   version(): Promise<string>
   /** Re-open the dedicated update popup for the latest known update, if any. */
   openPrompt(): Promise<{ ok: true }>
+  /** Read the persisted background update-check preference (default: true). */
+  getAutoCheck(): Promise<{ autoCheckForUpdates: boolean }>
+  /** Persist and immediately apply the background update-check preference. */
+  setAutoCheck(enabled: boolean): Promise<{ autoCheckForUpdates: boolean }>
   onEvent(listener: (event: UpdateStatusEvent) => void): () => void
 }
 
@@ -279,6 +291,17 @@ export interface TodayBridge {
   rpc(request: TodayRpcRequest): Promise<TodayRpcResult>
   openLogin(accountId: string): Promise<TodayAuthStatus>
   cancelLogin?(accountId: string): Promise<void>
+}
+
+export interface FoBridge {
+  authStatus(accountId: string): Promise<FoAuthStatus>
+  listAccounts(): Promise<FoAuthStatus[]>
+  configure(request: FoConfigureRequest): Promise<FoAuthStatus>
+  clearAuth(accountId: string): Promise<FoAuthStatus>
+  /** Clear the remembered Fo conversation without removing the stored API key. */
+  forgetConversation(accountId: string): Promise<FoAuthStatus>
+  ask(request: FoAskRequest): Promise<FoAskResult>
+  reply(request: FoReplyRequest): Promise<FoAskResult>
 }
 
 export interface DotBridge {
@@ -423,6 +446,7 @@ export interface BotHubBridge {
   readonly hark: HarkBridge
   readonly dot: DotBridge
   readonly today?: TodayBridge
+  readonly fo?: FoBridge
   readonly hermes: HermesBridge
   readonly antigravity: AntigravityBridge
   readonly geminiWeb?: GeminiWebBridge
@@ -434,6 +458,7 @@ export interface BotHubBridge {
   readonly slack?: SlackBridge
   readonly workspace?: WorkspaceBridge
   readonly workspacePortal?: PortalBridge
+  readonly projects?: import('./projects').ProjectsBridge
   readonly dispatchMcp?: DispatchMcpBridge
   readonly dispatchRuntime?: import('./dispatchMcp').DispatchRuntimeBridge
   readonly dispatchRuns?: import('./dispatchMcp').DispatchRunsBridge

@@ -65,10 +65,10 @@ describe('relay client registration failures', () => {
       socket.write(wsTextFrame(encodeChallenge(newChallengeNonce())))
       setTimeout(() => socket.end(), 20)
     })
-    const client = new RelayClient({ url, identity: identity(), connectTimeoutMs: 2000 })
-    const started = Date.now()
-    await expect(client.start()).rejects.toThrow(/closed|registration|socket/i)
-    expect(Date.now() - started).toBeLessThan(1500)
+    // A connect timeout far above the test timeout proves rejection comes from the
+    // socket close (not the registration timeout), without a wall-clock stopwatch.
+    const client = new RelayClient({ url, identity: identity(), connectTimeoutMs: 60_000 })
+    await expect(client.start()).rejects.toThrow(/closed during registration/i)
     await client.stop()
   })
 

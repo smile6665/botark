@@ -2,6 +2,7 @@
  * Per-account native Muse clients (main process). Cookies stay inside the
  * account's persist partition; requests go through `session.fetch`.
  */
+import { recordHttp, responseBytes } from './traffic'
 import { randomUUID } from 'node:crypto'
 import { readJsonFile, writeJsonAtomic } from '../jsonFile'
 import { join } from 'node:path'
@@ -104,7 +105,12 @@ export class MuseNativeRegistry {
     const ses = electronSession.fromPartition(this.partitionFor(accountId))
     const userAgent = cleanChromeUserAgentForGoogle(typeof ses.getUserAgent === 'function' ? ses.getUserAgent() : '')
     const gateway = new MuseNativeGateway({
-      fetch: (url, init) => ses.fetch(url, { credentials: 'include', ...init }),
+      fetch: async (url, init) => {
+        const res = await ses.fetch(url, { credentials: 'include', ...init })
+        recordHttp(accountId, String(url), responseBytes(res))
+        return res
+      },
+      trafficAccount: accountId,
       userAgent,
       keepAlive: true,
       resolveAgent: () => createProxyAgent(accountId),

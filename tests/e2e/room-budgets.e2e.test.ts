@@ -183,6 +183,10 @@ describe('Issue #249 E2E: configurable room prompt budgets & round-limit continu
       room.id,
       '[DECISION] 早期人类决策：所有群聊默认注入预算保持 2,200 字符，存储容量提升到 32,000。\n[CONSTRAINT] 必须保持移动端快照字节一致性。\n@Grok start'
     )
+    // Default relay loop-prevention caps pause long autonomous chains; continue to finish the full run.
+    while (useRooms.getState().roundLimitPauses[room.id]) {
+      await continueRoom(room.id)
+    }
     // Fold additional human decisions so stored memory exceeds 4k chars of human rules alone.
     for (let i = 1; i <= 12; i++) {
       useRooms.setState((s) => ({

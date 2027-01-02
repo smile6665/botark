@@ -40,7 +40,8 @@ const LOGIN_CTA_LABEL: Record<PlatformId, string> = {
   cue: 'Sign in with Cue',
   'ds-bot': 'Configure DS Bot connection',
   orca: 'Configure Orca connection',
-  today: 'Sign in with Today'
+  today: 'Sign in with Today',
+  fo: 'Connect Fo'
 }
 
 // Raw English keys translated at render time (ui/Status.tsx's STATUS_LABEL freezes the startup locale).
@@ -110,6 +111,9 @@ export function AccountList({ bot, accounts }: AccountListProps) {
         return
       case 'today':
         useBotStore.getState().setSettingsOpen(true, 'today-accounts')
+        return
+      case 'fo':
+        useBotStore.getState().setSettingsOpen(true, 'fo-accounts')
         return
     }
   }

@@ -30,8 +30,11 @@ import {
   listRendererRooms,
   registerDispatchRuntimeIpc,
   resetDispatchRuntimeForTests,
+  runRendererRoomTask,
   sanitizeRoomMessagesSnapshot,
+  sanitizeMuseAccountSnapshots,
   sanitizeRoomSnapshots,
+  sanitizeRoomTaskResult,
   sanitizeRunLifecycleEvent,
   stopRendererRun
 } from './dispatchRuntimeBridge'
@@ -123,6 +126,25 @@ describe('dispatchRuntimeBridge sanitizers', () => {
       hasMore: true,
       messages: [{ id: 'm1', author: 'A', role: 'user', text: 'hi', notice: true }]
     })
+  })
+
+  it('sanitizes Meta Muse account snapshots to whitelisted, valid target ids only (#376)', () => {
+    expect(sanitizeMuseAccountSnapshots('nope')).toEqual([])
+    const accounts = sanitizeMuseAccountSnapshots([
+      { accountId: 'muse_1', label: '  Work Muse  ', importKey: 'secret@example.com', cookie: 'hatch_sess=abc' },
+      { accountId: 'muse_1', label: 'duplicate' },
+      { accountId: '', label: 'empty' },
+      { accountId: '__proto__', label: 'pollution' },
+      { accountId: 'muse:colon', label: 'separator' },
+      { accountId: 'muse_2' },
+      'not-an-object'
+    ])
+    expect(accounts).toEqual([
+      { accountId: 'muse_1', label: 'Work Muse' },
+      { accountId: 'muse_2', label: 'muse_2' }
+    ])
+    expect(JSON.stringify(accounts)).not.toContain('secret@example.com')
+    expect(JSON.stringify(accounts)).not.toContain('hatch_sess')
   })
 })
 
@@ -289,5 +311,74 @@ describe('dispatchRuntimeBridge IPC', () => {
     expect(await listRendererRooms()).toEqual([])
     expect(await getRendererRoomMessages('room-1', { limit: 20 })).toBeUndefined()
     expect(await stopRendererRun({ runId: 'bot:1', kind: 'bot', botId: '1' })).toMatchObject({ ok: false, stopped: false })
+  })
+
+  it('runs a delegated room task and returns only sanitized post-delegation replies (#376)', async () => {
+    contents.autoRespond = (request) => {
+      if (request.op !== 'run_room_task') throw new Error('unexpected op')
+      return {
+        op: 'run_room_task',
+        ok: true,
+        result: {
+          roomId: request.roomId,
+          roomName: 'Squad',
+          messages: [
+            { id: 'r1', author: 'Alpha', authorBotId: 'b1', role: 'assistant', text: 'Final answer' },
+            { id: 'r2', author: 'Tool', role: 'member', text: 'raw tool output' },
+            { id: 'r3', author: 'Alpha', authorBotId: 'b1', role: 'assistant', text: '[TOOL] {"name":"read_file"}' }
+          ]
+        }
+      }
+    }
+    const reply = await runRendererRoomTask('room-1', 'Do the task', new AbortController().signal)
+    expect(reply).toBe('Alpha: Final answer')
+    const sent = contents.sent.at(-1)!.request
+    expect(sent).toMatchObject({ op: 'run_room_task', roomId: 'room-1', task: 'Do the task' })
+    expect(sent.op === 'run_room_task' && sent.runTag.startsWith('dispatch-room:')).toBe(true)
+  })
+
+  it('propagates abort to an owned stop_run so revoking a token stops the in-flight room task (#376)', async () => {
+    const controller = new AbortController()
+    const origSend = contents.send.bind(contents)
+    const stopRequests: DispatchRendererRuntimeRequest[] = []
+    contents.autoRespond = (request) =>
+      request.op === 'stop_run' ? { op: 'stop_run', ok: true, stopped: true } : { op: request.op, ok: false, error: 'x', message: 'x' }
+    vi.spyOn(contents, 'send').mockImplementation((channel, requestId, request) => {
+      if (request.op === 'stop_run') {
+        stopRequests.push(request)
+        origSend(channel, requestId, request)
+        return
+      }
+      // Leave run_room_task pending until the 125s timeout; abort must settle the call immediately.
+      contents.sent.push({ channel, requestId, request })
+    })
+
+    const run = runRendererRoomTask('room-1', 'Long task', controller.signal)
+    const runTag = contents.sent.at(-1)!.request
+    controller.abort()
+    await expect(run).rejects.toThrow(/aborted/i)
+    expect(stopRequests).toHaveLength(1)
+    expect(stopRequests[0]).toEqual({
+      op: 'stop_run',
+      runId: runTag.op === 'run_room_task' ? runTag.runTag : '',
+      kind: 'room',
+      roomId: 'room-1'
+    })
+    expect(stopRequests[0]!.op === 'stop_run' && stopRequests[0]!.runId.startsWith('dispatch-room:')).toBe(true)
+    clearDispatchRuntimeState()
+  })
+
+  it('surfaces renderer room_busy errors and paused-without-reply outcomes clearly (#376)', async () => {
+    contents.autoRespond = () => ({ op: 'run_room_task', ok: false, error: 'room_busy', message: 'Room is busy.' })
+    await expect(runRendererRoomTask('room-1', 'Hi', new AbortController().signal)).rejects.toThrow('Room is busy.')
+
+    contents.autoRespond = () => ({
+      op: 'run_room_task',
+      ok: true,
+      result: { roomId: 'room-1', roomName: 'Squad', messages: [], paused: true }
+    })
+    await expect(runRendererRoomTask('room-1', 'Hi', new AbortController().signal)).rejects.toThrow(/paused/)
+    expect(sanitizeRoomTaskResult({ roomId: 'room-1', messages: 'bad' })).toMatchObject({ roomId: 'room-1', messages: [] })
+    expect(sanitizeRoomTaskResult({ roomId: '', messages: [] })).toBeUndefined()
   })
 })

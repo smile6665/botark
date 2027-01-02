@@ -2,6 +2,7 @@ import { act, createContext, createElement, Fragment, useContext, type ReactNode
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MuseProxyTestResult, MuseProxyView, MuseSchedule } from '@shared/ipc'
+import type { PlatformConnectivityResult } from '@shared/platformConnectivity'
 import { adapterRegistry } from '@adapters/registry'
 import type { MuseApproval, PlatformAdapter } from '@adapters/types'
 import {
@@ -910,6 +911,63 @@ describe('Muse info sections account isolation and status-flip dedup', () => {
     })
     expect(testBtn().disabled).toBe(false)
     expect(saveBtn().disabled).toBe(false)
+  })
+
+  it('ProxySection runs an on-demand platform connectivity probe and renders localized RTT and failure reasons', async () => {
+    const getProxy = vi.fn(async (): Promise<MuseProxyView> => ({ mode: 'direct', hasPassword: false }))
+    const firstProbe = deferred<PlatformConnectivityResult>()
+    const testPlatformConnectivity = vi.fn(() => firstProbe.promise)
+    Object.assign(window, { electron: { muse: { getProxy, testPlatformConnectivity } } })
+
+    await act(async () => {
+      root.render(createElement(ProxySection, { accountId: 'acc_a' }))
+      await Promise.resolve()
+    })
+
+    const probeBtn = () =>
+      allNodes(container).find(
+        (n) => n.nodeName === 'BUTTON' && (n.textContent.includes('Test connectivity') || n.textContent.includes('Testing…') || n.textContent.includes('接続をテスト'))
+      )!
+
+    await act(async () => { probeBtn().click() })
+    expect(testPlatformConnectivity).toHaveBeenCalledWith('acc_a', 'meta-muse')
+    expect(probeBtn().disabled).toBe(true)
+    expect(probeBtn().textContent).toContain('Testing…')
+
+    await act(async () => {
+      firstProbe.resolve({
+        ok: true,
+        platformId: 'meta-muse',
+        targetHost: 'muse.ai',
+        egress: 'proxy',
+        rttMs: 128,
+        statusCode: 200,
+        statusClass: '2xx',
+        checkedAt: 1
+      })
+      await firstProbe.promise
+    })
+    expect(container.textContent).toContain('Reachable · 128 ms · HTTP 2xx · via proxy · muse.ai')
+    expect(probeBtn().disabled).toBe(false)
+
+    // A structured failure reason is localized in the active locale (never shown as a raw enum key).
+    await act(async () => { usePrefsStore.setState({ locale: 'ja' }) })
+    const secondProbe = deferred<PlatformConnectivityResult>()
+    testPlatformConnectivity.mockImplementationOnce(() => secondProbe.promise)
+    await act(async () => { probeBtn().click() })
+    await act(async () => {
+      secondProbe.resolve({
+        ok: false,
+        platformId: 'meta-muse',
+        targetHost: 'muse.ai',
+        egress: 'proxy',
+        reason: 'proxy_config',
+        checkedAt: 2
+      })
+      await secondProbe.promise
+    })
+    expect(container.textContent).toContain('保存済みプロキシを読み取れません。直接接続はブロックされました')
+    expect(container.textContent).not.toContain('proxy_config')
   })
 
   it('ProxySection rejects an unparsed proxy URL with an out-of-range port left in Host instead of falling back to port 80', async () => {

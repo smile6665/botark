@@ -7,6 +7,7 @@ import { useLocale, useT } from '@/lib/i18n'
 import { useBotStore } from '@/store/botStore'
 import type { BotAccount } from '@/types'
 import {
+  formatQuotaFleetSummary,
   formatQuotaRemainingLabel,
   formatQuotaResetLabel,
   QUOTA_SUPPORTED_PLATFORMS,
@@ -43,6 +44,7 @@ function QuotaTile({
       type="button"
       onClick={onSelect}
       data-testid={`quota-tile-${quota.accountId}`}
+      data-stale={quota.stale ? 'true' : undefined}
       className={cn(
         'press flex min-w-0 flex-col gap-1.5 rounded-xl border px-2.5 py-2 text-left transition-colors',
         active ? 'border-line-strong bg-sunken/60' : 'border-line bg-surface hover:bg-hover/60'
@@ -65,7 +67,7 @@ function QuotaTile({
           )}
         >
           {formatQuotaRemainingLabel(quota, t)}
-          {quota.approximate && quota.status !== 'unknown' ? ' ~' : ''}
+          {quota.approximate && !quota.stale && quota.status !== 'unknown' ? ' ~' : ''}
         </span>
       </div>
       {pct !== undefined && (
@@ -80,10 +82,17 @@ function QuotaTile({
           <div className={cn('h-full rounded-full transition-[width] duration-300', barTone)} style={{ width: `${pct}%` }} />
         </div>
       )}
-      {(quota.detail || resetLabel || quota.approximate) && (
+      {(quota.detail || resetLabel || quota.approximate || quota.stale) && (
         <div className="flex items-center justify-between gap-2 text-[10.5px] leading-3.5 text-ink-muted">
-          <span className="truncate">{quota.detail ?? (quota.approximate ? t('quotaOverview.stale') : '')}</span>
-          {resetLabel && <span className="shrink-0">{resetLabel}</span>}
+          <span className="truncate">{quota.detail ?? (quota.approximate && !quota.stale ? '~' : '')}</span>
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            {quota.stale && (
+              <span data-testid={`quota-stale-${quota.accountId}`} className="font-medium text-status-attention-ink">
+                {t('quotaOverview.stale')}
+              </span>
+            )}
+            {resetLabel && <span>{resetLabel}</span>}
+          </span>
         </div>
       )}
     </button>
@@ -107,6 +116,10 @@ export function QuotaOverviewStrip({ quotas: quotasProp }: QuotaOverviewStripPro
   const accounts = useMemo(() => Object.values(accountsMap), [accountsMap])
   const normalized = useNormalizedQuotas()
   const quotas = quotasProp ?? normalized.list
+  const fleetSummary = useMemo(
+    () => formatQuotaFleetSummary(quotas, Date.now(), t),
+    [quotas, t]
+  )
 
   const supportedAccounts = useMemo(
     () => accounts.filter((account) => QUOTA_SUPPORTED_PLATFORMS.has(account.platformId)),
@@ -179,6 +192,16 @@ export function QuotaOverviewStrip({ quotas: quotasProp }: QuotaOverviewStripPro
           <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} aria-hidden />
         </button>
       </div>
+
+      {quotas.length > 0 && fleetSummary && (
+        <p
+          data-testid="quota-fleet-summary"
+          title={fleetSummary}
+          className="mt-1.5 truncate text-[11px] leading-4 text-ink-secondary tabular-nums"
+        >
+          {fleetSummary}
+        </p>
+      )}
 
       {quotas.length === 0 ? (
         <p className="mt-2 text-[11.5px] text-ink-muted">{t('quotaOverview.empty')}</p>

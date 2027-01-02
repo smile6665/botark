@@ -214,7 +214,11 @@ function allNodes(root: TestNode): TestNode[] {
 }
 
 function copyButton(root: TestNode): TestNode | undefined {
-  return allNodes(root).find((node) => node.nodeName === 'BUTTON' && ['Copy invite', 'Copied'].includes(node.textContent.trim()))
+  return allNodes(root).find((node) => node.nodeName === 'BUTTON' && ['Copy invite', 'Copied'].includes(node.attributes['aria-label'] ?? ''))
+}
+
+function copyButtonLabel(root: TestNode): string | undefined {
+  return copyButton(root)?.attributes['aria-label']
 }
 
 describe('PeerInviteCard rotation edge cases', () => {
@@ -291,7 +295,7 @@ describe('PeerInviteCard rotation edge cases', () => {
       await vi.advanceTimersByTimeAsync(2_000)
     })
 
-    expect(copyButton(container)?.textContent.trim()).toBe('Copy invite')
+    expect(copyButtonLabel(container)).toBe('Copy invite')
   })
 
   it('clears copied feedback on the very first commit of a rotated invite and still copies the new one', async () => {
@@ -300,7 +304,7 @@ describe('PeerInviteCard rotation edge cases', () => {
 
     function Probe({ token, expiresAt }: { token: string; expiresAt: number }) {
       useLayoutEffect(() => {
-        if (token === 'token-rotated') rotatedCommits.push(container.textContent)
+        if (token === 'token-rotated') rotatedCommits.push(`${container.textContent}|${copyButtonLabel(container) ?? ''}`)
       })
       return createElement(PeerInviteCard, { token, expiresAt })
     }
@@ -311,7 +315,7 @@ describe('PeerInviteCard rotation edge cases', () => {
     await act(async () => {
       copyButton(container)!.dispatchEvent(new Event('click'))
     })
-    expect(copyButton(container)?.textContent.trim()).toBe('Copied')
+    expect(copyButtonLabel(container)).toBe('Copied')
 
     await act(async () => {
       root.render(createElement(Probe, { token: 'token-rotated', expiresAt: now + 300_000 }))
@@ -319,12 +323,13 @@ describe('PeerInviteCard rotation edge cases', () => {
     expect(rotatedCommits.length).toBeGreaterThan(0)
     for (const commit of rotatedCommits) {
       expect(commit).not.toContain('Copied')
+      expect(commit).toContain('Copy invite')
     }
 
     await act(async () => {
       copyButton(container)!.dispatchEvent(new Event('click'))
     })
     expect(clipboardMock.writeText).toHaveBeenLastCalledWith('token-rotated')
-    expect(copyButton(container)?.textContent.trim()).toBe('Copied')
+    expect(copyButtonLabel(container)).toBe('Copied')
   })
 })

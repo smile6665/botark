@@ -173,6 +173,7 @@ BotArk 直接对接各平台原生通信协议，右侧操作台（`⌘I`）会�
 | <img src="../../src/renderer/src/assets/platforms/dot.svg" width="18" height="18" align="absmiddle" /> **ChatGPT Dot** | 网页弹窗登录，或**单条 / 多行批量粘贴 AT、RT、JSON 导入** | 1 个账号 → 1 个 Dot 助手（自带 Refresh Token 自动续期） | Orbit 角色切换、Dot / Native（`gpt-6-astra`）双模式、核心目标编辑、**换号一键迁移目标与记忆**、Pages 页面与文件库 |
 | <img src="../../src/renderer/src/assets/platforms/hark.svg" width="18" height="18" align="absmiddle" /> **Hark** | Google / 邮箱窗口登录，或**粘贴 Session Cookie 导入** | 1 个账号 → 1 个 Hark 助手 + **顶部项目空间胶囊** | **Hark 项目空间管理**（新建、秒切、归档项目会话）、定时巡检任务、生成产物下载、云端浏览器实时画面与工作区连接器 |
 | <img src="../../src/renderer/src/assets/platforms/hermes.png" width="18" height="18" align="absmiddle" /> **Hermes** | **自动检测本机 `~/.hermes`**，或填写远程 API Server 地址与 `API_SERVER_KEY`（钥匙串加密） | 1 个实例 / Profile（`/p/<name>`）→ 1 个 Hermes 助手（多实例并行） | 原生 Session SSE 流式对话与工具追踪、高危命令实时审批、持久化会话切换、Cron 定时任务、Skills 与本地 MCP 回环桥 |
+| <img src="../../src/renderer/src/assets/platforms/fo.svg" width="18" height="18" align="absmiddle" /> **Fo** (`wajo.ai`) | Wajo API Key（`wak_…`，需 OG Fo 或更高套餐，保险箱加密），经官方 MCP 服务器连接 | 1 个 API Key → 1 个 Fo 助手 | 任务对话与 working 状态轮询、会话连续性、设置中更换密钥与断开连接 |
 
 ---
 

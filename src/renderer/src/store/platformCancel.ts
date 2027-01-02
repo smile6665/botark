@@ -82,8 +82,8 @@ export async function cancelPlatformTurn(bot: Bot): Promise<void> {
     if (res && res.ok === false) {
       throw new Error(res.message || '未能确认停止 DS Bot 运行')
     }
-  } else if (bot.platformId === 'today') {
-    // Today polling is aborted through the delivery AbortController in cancelGeneration.
+  } else if (bot.platformId === 'today' || bot.platformId === 'fo') {
+    // Today and Fo stop waiting locally through the delivery AbortController in cancelGeneration.
   } else if (bot.platformId === 'orca' && bridge?.orca?.rpc) {
     const res = await bridge.orca.rpc({
       accountId: bot.activeAccountId,

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MuseHistoryMessageView } from '@shared/ipc'
 import type { Bot, BotAccount, ChatMediaPart, ChatMessage } from '@/types'
-import { flushWorkspacePersistence, useBotStore } from './botStore'
+import { clearMuseSessionTranscripts, flushWorkspacePersistence, useBotStore } from './botStore'
 import { historyRefreshCoordinator } from './historyRefresh'
 
 const museBot: Bot = {
@@ -110,6 +110,7 @@ function makeLocalStorage() {
 describe('Muse generated image rehydration deduplication (#173)', () => {
   beforeEach(() => {
     historyRefreshCoordinator.clear()
+    clearMuseSessionTranscripts()
   })
 
   afterEach(() => {

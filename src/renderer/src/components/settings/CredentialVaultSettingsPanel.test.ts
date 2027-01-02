@@ -196,7 +196,8 @@ function allNodes(root: TestNode): TestNode[] {
 }
 
 function findButton(root: TestNode, label: string): TestNode | undefined {
-  return allNodes(root).find((node) => node.nodeName === 'BUTTON' && node.textContent.trim() === label)
+  return allNodes(root).find((node) => node.nodeName === 'BUTTON' && node.attributes['aria-label'] === label)
+    ?? allNodes(root).find((node) => node.nodeName === 'BUTTON' && node.textContent.trim() === label)
     ?? allNodes(root).find((node) => node.nodeName === 'BUTTON' && node.textContent.includes(label))
 }
 

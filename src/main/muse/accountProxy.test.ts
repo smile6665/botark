@@ -97,6 +97,21 @@ describe('account proxy fails closed', () => {
     expect(setProxy).toHaveBeenCalledWith(expect.objectContaining({ proxyRules: 'http://127.0.0.1:9' }))
   })
 
+  it('never echoes malformed decrypted proxy plaintext in ProxyConfigUnreadableError (#376 security review)', async () => {
+    const plaintext = 'socks5://alice:SUPER_SECRET@proxy.local:1080'
+    const enc = Buffer.from(`ok:${plaintext}`, 'utf8').toString('base64')
+    writeFileSync(join(dir, 'muse-account-proxy.json'), JSON.stringify({ acc_malformed: { enc } }))
+    const err = await loadProxyConfig('acc_malformed').then(
+      () => undefined,
+      (e: unknown) => e
+    )
+    expect(err).toBeInstanceOf(ProxyConfigUnreadableError)
+    const message = (err as Error).message
+    for (const fragment of ['socks5://a', 'socks5', 'alice', 'SUPER_SECRET', 'proxy.local', 'not valid JSON', 'Unexpected token']) {
+      expect(message, `leaked ${fragment}`).not.toContain(fragment)
+    }
+  })
+
   it('accounts without a proxy use system network stack', async () => {
     await expect(loadProxyConfig('nobody')).resolves.toEqual({ mode: 'direct' })
     await applyProxyToPartition('nobody')

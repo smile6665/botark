@@ -1679,7 +1679,7 @@ fun CreateRoomSheet(
 
                 if (eligibleBots.isEmpty()) {
                     Text(
-                        text = tr("暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Orca Bot 暂仅支持单聊）。"),
+                        text = tr("暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Today Bot 暂不支持协作群聊）。"),
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                         fontFamily = ArkSansFamily,

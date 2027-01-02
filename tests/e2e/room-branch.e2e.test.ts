@@ -125,7 +125,7 @@ describe('Area 3 (#272): Branch a local room from any message', () => {
     sendMessage.mockClear()
     workspaceManage.mockClear()
     const branchPointId = parentAfter.messages[1]!.id
-    const branched = branchRoom(parent.id, branchPointId)!
+    const branched = (await branchRoom(parent.id, branchPointId))!
     expect(branched).toBeDefined()
     expect(branched.mode).toBe('manual')
     expect(branched.messages.map((m) => m.id)).toEqual(parentAfter.messages.slice(0, 2).map((m) => m.id))

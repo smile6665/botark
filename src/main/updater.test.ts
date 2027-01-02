@@ -190,6 +190,23 @@ describe('updater', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
+  it('keeps automatic checks disabled even if the auto-check switch is turned back on', async () => {
+    vi.useFakeTimers()
+    globalThis.fetch = vi.fn(async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
+
+    await loadUpdater()
+    expect(await handlers.get(UPDATE_CHANNELS.getAutoCheck)!(mainEvent())).toEqual({ autoCheckForUpdates: false })
+    expect(await handlers.get(UPDATE_CHANNELS.setAutoCheck)!(mainEvent(), true)).toEqual({ autoCheckForUpdates: false })
+    expect(await handlers.get(UPDATE_CHANNELS.getAutoCheck)!(mainEvent())).toEqual({ autoCheckForUpdates: false })
+
+    await vi.advanceTimersByTimeAsync(8_000)
+    await vi.advanceTimersByTimeAsync(4 * 60 * 60 * 1000)
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+
+    expect(autoUpdaterMock.checkForUpdates).not.toHaveBeenCalled()
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+  })
+
   it('keeps manual checks via GitHub fallback and never calls downloadUpdate or quitAndInstall', async () => {
     globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
       tag_name: 'v0.30.0',
@@ -338,7 +355,7 @@ describe('updater', () => {
 
   it('validates the primary window sender on every primary update IPC handler', async () => {
     await loadUpdater()
-    const channels = [UPDATE_CHANNELS.check, UPDATE_CHANNELS.install, UPDATE_CHANNELS.version, UPDATE_CHANNELS.openPrompt]
+    const channels = [UPDATE_CHANNELS.check, UPDATE_CHANNELS.install, UPDATE_CHANNELS.version, UPDATE_CHANNELS.openPrompt, UPDATE_CHANNELS.getAutoCheck, UPDATE_CHANNELS.setAutoCheck]
     for (const channel of channels) {
       const handler = handlers.get(channel)!
       for (const bad of [

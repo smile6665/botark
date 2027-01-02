@@ -80,6 +80,22 @@ Public peer state only, via `writeJsonAtomic(..., 0o600)`: `userData/peer-sync/p
 
 **Strike rule.** A failed-attempt counter increments only when `msg1` decrypts and the token inside it does not match (`safeEqual`). Unauthenticated garbage does not count and must not delete the invite. Also required: a per-IP rate limit, a small cap on concurrent handshakes, and a handshake timeout. Five counted failures drop that invite.
 
+### Deep links (`botark://peer-invite`)
+
+Clicking a `botark://peer-invite?…` link (in a browser, chat app, or terminal) opens BotArk and pre-fills the **Pair a desktop** dialog for review ([#263](https://github.com/qybaihe/botark/issues/263)). Implementation: `src/main/peersync/deepLink.ts`, wired in `src/main/index.ts`, preload `peerSync.onInviteLink`, and `src/renderer/src/services/peerInviteLinkBridge.ts`.
+
+**Registration per platform.** `electron-builder.config.cjs` declares `{ name: 'BotArk', schemes: ['botark'] }` beside `cuedev` and `today-connector`, which emits `CFBundleURLTypes` on macOS and `MimeType=x-scheme-handler/botark;` in the Linux `.desktop` entry (`.deb` and AppImage). At startup, packaged builds also call `registerPeerInviteProtocol()` best-effort:
+
+- **macOS:** `app.setAsDefaultProtocolClient('botark')` if not already default (`Info.plist` already declares the scheme).
+- **Windows:** `app.setAsDefaultProtocolClient('botark')` writes `HKCU\Software\Classes\botark` (NSIS does not register URL schemes at install time).
+- **Linux `.deb`:** `app.setAsDefaultProtocolClient('botark')` via `xdg-settings` against the installed `botark.desktop`.
+- **Linux AppImage:** no system `.desktop` exists, so BotArk writes `$XDG_DATA_HOME/applications/botark-peer-invite.desktop` (or `~/.local/share/applications/…`) with `Exec` pointing at `$APPIMAGE` (never the ephemeral `/tmp/.mount_*` path) and runs `xdg-mime default` without a shell, matching `cueDesktopHandoff.ts`.
+- **Unpackaged / dev:** registration is skipped so `npm run dev` never steals `botark://` from an installed BotArk. Links still work when passed on argv (`electron . 'botark://peer-invite?…'`). Any registration failure degrades to paste-only with a static warning; it never crashes startup.
+
+**Delivery paths.** macOS delivers `open-url` (which can fire before `app.whenReady()`); Windows and Linux deliver the URL on cold-start `process.argv` or, when BotArk is already running, on `second-instance` argv (the single-instance lock is unchanged). A valid link brings the existing window to the front — including out of the tray or a login-item `--hidden` start — and is queued until both the main window and the renderer's `onInviteLink` listener are ready, then delivered once. The same invite (by `SHA-256` of its nonce, bounded to 32 entries) is never delivered twice in one process, and a newer link replaces an undelivered one.
+
+**Security.** A deep link is untrusted input. `parsePeerInviteDeepLink` caps raw length, strips one pair of wrapping quotes, rejects any whitespace, control character, or `#` fragment (which WHATWG `URL` would otherwise strip or hide), requires the `botark://` scheme, and then runs the **same** `decodeInvite` validator as the paste path (host `peer-invite`, query-key allowlist, canonical X25519/Ed25519 keys, LAN/Tailscale endpoint allowlist, 1 s–10 min TTL, clock skew, expiry). Malformed, oversized, expired, or unknown `botark://` paths are ignored without crashing. Opening a link **never** starts PeerSync, dials, or accepts a peer: the user still selects **Listen** and **Pair**, both desktops show the 6-digit SAS, and DMs stay blocked until both owners **Accept**. Raw URLs are never logged because the token carries the pairing secret.
+
 **`hello` (authenticated, inside the handshake).** PR 2 sends only `dm.v1`. It does not advertise disabled names.
 
 ```json

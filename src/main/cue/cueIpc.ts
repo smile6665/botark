@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
+import { assertPrimaryWindowSender } from '../ipcSenderGuard'
 import {
   CUE_CHANNELS,
   type CueAuthSessionPayload,
@@ -56,10 +57,6 @@ import {
   setCueWatchEventEmitter,
   stopCueAccountWatch
 } from './cueWatchManager'
-
-function ownerWindow(event: IpcMainInvokeEvent): BrowserWindow | undefined {
-  return BrowserWindow.fromWebContents(event.sender) ?? undefined
-}
 
 function broadcast(payload: CueTurnEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -551,7 +548,7 @@ export async function importAndVerifyCueCredentials(
   return st
 }
 
-export function registerCueIpc(): void {
+export function registerCueIpc(getWindow: () => BrowserWindow | null): void {
   setCueWatchEventEmitter((ev) => broadcast(ev))
   onCueHandoffSignedIn((ev) => {
     closeCueLoginWindow(ev.accountId, true)
@@ -597,25 +594,29 @@ export function registerCueIpc(): void {
   }
 
   ipcMain.handle(CUE_CHANNELS.openLogin, async (event, req: CueOpenLoginRequest | string) => {
+    const win = assertPrimaryWindowSender(event, getWindow)
     const accountId = typeof req === 'string' ? req : req.accountId
     const openInBrowser = typeof req === 'object' && Boolean(req?.openInBrowser)
-    await openCueLoginWindow(accountId, ownerWindow(event), { openInBrowser })
+    await openCueLoginWindow(accountId, win, { openInBrowser })
     return buildAuthStatus(accountId)
   })
 
-  ipcMain.handle(CUE_CHANNELS.cancelLogin, async (_event, accountId: string) => {
+  ipcMain.handle(CUE_CHANNELS.cancelLogin, async (event, accountId: string) => {
+    assertPrimaryWindowSender(event, getWindow)
     await cancelCueLogin(accountId)
     return buildAuthStatus(accountId)
   })
 
   ipcMain.handle(
     CUE_CHANNELS.importCredentials,
-    async (_event, req: CueImportCredentialsRequest) => {
+    async (event, req: CueImportCredentialsRequest) => {
+      assertPrimaryWindowSender(event, getWindow)
       return importAndVerifyCueCredentials(req)
     }
   )
 
-  ipcMain.handle(CUE_CHANNELS.clearAuth, async (_event, accountId: string) => {
+  ipcMain.handle(CUE_CHANNELS.clearAuth, async (event, accountId: string) => {
+    assertPrimaryWindowSender(event, getWindow)
     const signedOut = accountId === '*' ? listSavedCueAccountIds() : [accountId]
     revokeCueLoginNonce(accountId)
     closeCueLoginWindow(accountId, true)
@@ -626,15 +627,18 @@ export function registerCueIpc(): void {
     return buildAuthStatus(accountId)
   })
 
-  ipcMain.handle(CUE_CHANNELS.authStatus, async (_event, accountId: string) => {
+  ipcMain.handle(CUE_CHANNELS.authStatus, async (event, accountId: string) => {
+    assertPrimaryWindowSender(event, getWindow)
     return buildAuthStatus(accountId)
   })
 
-  ipcMain.handle(CUE_CHANNELS.getSession, async (_event, accountId: string) => {
+  ipcMain.handle(CUE_CHANNELS.getSession, async (event, accountId: string) => {
+    assertPrimaryWindowSender(event, getWindow)
     return buildSessionPayload(accountId)
   })
 
-  ipcMain.handle(CUE_CHANNELS.rpc, async (_event, req: CueRpcRequest & { requestId?: string }) => {
+  ipcMain.handle(CUE_CHANNELS.rpc, async (event, req: CueRpcRequest & { requestId?: string }) => {
+    assertPrimaryWindowSender(event, getWindow)
     return runCueRpc(req)
   })
 }

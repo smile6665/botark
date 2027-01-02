@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
-import { Button } from '@/components/ui/Button'
+import { Check, Copy } from 'lucide-react'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
 import { formatInviteCountdown, inviteSecondsLeft } from '@/lib/peerInvite'
@@ -76,7 +77,13 @@ export function PeerInviteCard({ token, expiresAt, className }: PeerInviteCardPr
         <span className="text-[12px] text-ink-secondary tabular-nums">
           {tr('Expires in {time}', { time: formatInviteCountdown(secondsLeft) })}
         </span>
-        <Button size="sm" onClick={copy}>{copyState === 'copied' ? tr('Copied') : tr('Copy invite')}</Button>
+        <IconButton
+          label={copyState === 'copied' ? tr('Copied') : tr('Copy invite')}
+          onClick={copy}
+          className="border border-line bg-hover"
+        >
+          {copyState === 'copied' ? <Check className="text-status-online" /> : <Copy />}
+        </IconButton>
       </div>
       {copyState === 'failed' && (
         <p className="text-[12px] text-status-error">{tr('Could not copy the invite')}</p>

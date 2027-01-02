@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/SegmentedControl'
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
+import { t } from '@/lib/i18n'
 import { shortcutLabel } from '@/lib/shortcuts'
 import { submitCanvasBrief, openCanvasSource } from './canvasNavigation'
 import { ArtifactsGallery } from './ArtifactsGallery'
@@ -152,10 +153,14 @@ function QuickBriefComposer() {
           <CornerDownLeft className="size-3" aria-hidden />
           {desktopCopy('Enter 发送 · Shift+Enter 换行', 'Enter to send · Shift+Enter for newline')}
         </span>
-        <Button size="sm" variant="primary" disabled={!ready} onClick={() => void send()}>
-          <Send className="size-3.5" aria-hidden />
-          {sending ? desktopCopy('发送中…', 'Sending…') : desktopCopy('发送', 'Send')}
-        </Button>
+        <IconButton
+          tone="primary"
+          label={sending ? t('Sending…') : t('Send message')}
+          disabled={!ready}
+          onClick={() => void send()}
+        >
+          <Send />
+        </IconButton>
       </div>
       {error && <p className="mt-1.5 text-[12px] text-status-error-ink">{desktopNotice(error)}</p>}
     </section>

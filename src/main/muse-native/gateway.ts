@@ -3,6 +3,7 @@
  * HTTP-over-Noise RPC, NDJSON subscriptions, heartbeat and reconnect.
  * Secrets (auth_token / notary / cookies) are never logged.
  */
+import { recordGatewayBytes } from './traffic'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { ClientRequest, IncomingMessage } from 'node:http'
@@ -83,6 +84,8 @@ interface PendingStream {
   onEvent?: (e: Record<string, unknown>) => void
   onDone?: (err?: Error) => void
   timer?: ReturnType<typeof setTimeout>
+  /** RPC method that opened this stream (traffic accounting only). */
+  method?: string
 }
 
 /** RV challenge detection, mirrors muse.ai `(0,s.d)` (field1 bytes, field2 1|2, field3 32B). */
@@ -237,6 +240,8 @@ export interface MuseNativeGatewayOptions {
   /** Refresh agent before each connect (e.g. after proxy settings change). */
   resolveAgent?: () => Promise<import('node:https').Agent | undefined>
   log?: (msg: string, extra?: Record<string, unknown>) => void
+  /** Account id the traffic counter files this gateway's bytes under. */
+  trafficAccount?: string
 }
 
 export class MuseNativeGateway extends EventEmitter {
@@ -519,6 +524,7 @@ export class MuseNativeGateway extends EventEmitter {
     }
     if (!frame) return
     this.lastHeartbeatResponseAt = Date.now()
+    recordGatewayBytes(this.opts.trafficAccount, this.streams.get(frame.streamId)?.method ?? 'other', data.length)
     if (process.env['BOTHUB_MUSE_NATIVE_TRACE'] === '1') {
       const size = frame.kind === 'response' ? frame.body.length : frame.kind === 'bodyChunk' ? frame.data.length : 0
       const end = frame.kind === 'reset' ? true : frame.endBody
@@ -730,7 +736,9 @@ export class MuseNativeGateway extends EventEmitter {
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted()
       const id = this.send(req.service, req.verb, req.path, req.body, headers)
+      recordGatewayBytes(this.opts.trafficAccount, method, 0, true)
       const st: PendingStream = {
+        method,
         service: req.service, subscription: false, chunks: [], lines: new LineSplitter(MAX_NDJSON_LINE_CHARS), decoder: new TextDecoder(),
         ackSeen: false, resolveUnary: resolve, rejectUnary: reject, maxResponseBytes
       }
@@ -906,7 +914,9 @@ export class MuseNativeGateway extends EventEmitter {
     ack.catch(() => undefined)
     done.catch(() => undefined)
     const id = this.send(req.service, req.verb, req.path, req.body)
+    recordGatewayBytes(this.opts.trafficAccount, method, 0, true)
     const st: PendingStream = {
+      method,
       service: req.service,
       subscription: true,
       chunks: [],

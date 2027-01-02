@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Archive, ArchiveRestore, ArrowUp, ChevronRight, Volume2, VolumeX } from 'lucide-react'
-import type { PeerRoomView as PeerRoom } from '@shared/peerSync'
+import type { PeerRoomMessageView, PeerRoomView as PeerRoom } from '@shared/peerSync'
 import { PaneHeader } from '@/components/layout/PaneHeader'
+import { JumpToLatest, ReadUpToHere } from '@/components/chat/JumpToLatest'
+import { MessageTime } from '@/components/chat/MessageTime'
 import { TranscriptExportMenu } from '@/components/chat/TranscriptExportMenu'
 import { usePromptSlashMenu } from '@/components/chat/PromptSlashMenu'
+import { firstUnreadId, useTranscriptFollow } from '@/components/chat/useTranscriptFollow'
 import { ArkDrawerToggleSvg, ArkRelayOrbSvg } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
@@ -16,10 +19,12 @@ import { shortcutLabel } from '@/lib/shortcuts'
 import { resizeComposerTextarea } from '@/lib/composerAutosize'
 import { usePeerSyncState } from '@/services/peerSyncBridge'
 import { usePeerSelection } from '@/services/peerSelection'
+import { peerConversation, usePeerMessageFocus } from './peerFocus'
 import { usePeerRoomPrefs } from './peerRoomPrefs'
 import { markPeerRoomReadIfViewing } from './peerRoomRead'
 import { useBotStore } from '@/store/botStore'
 import { RoomAvatarCluster } from '@/rooms/RoomAvatarCluster'
+import { PeerShareProjectFiles } from '@/projects/PeerShareProjectFiles'
 
 /** Human PeerSync room. Remote text stays in this view and never enters a collaboration room. */
 export function PeerRoomView({ roomId }: { roomId?: string }) {
@@ -93,20 +98,88 @@ function CreateRoom({ onCreated }: { onCreated: (roomId: string) => void }) {
   )
 }
 
+const NO_MESSAGES: readonly PeerRoomMessageView[] = []
+
+const PeerRoomRow = memo(function PeerRoomRow({ id, body, at, mine, authorLabel, initial, showMarker }: {
+  id: string
+  body: string
+  at: number
+  mine: boolean
+  authorLabel: string
+  initial: string
+  showMarker: boolean
+}) {
+  return (
+    <Fragment>
+      {showMarker && <ReadUpToHere />}
+      <div
+        data-peer-message-id={id}
+        tabIndex={-1}
+        className={cn(
+          'flex w-full animate-veil-in',
+          mine ? 'flex-col items-end gap-1' : 'items-start gap-3'
+        )}
+      >
+        {mine ? (
+          <>
+            <div className="max-w-[76%] rounded-[20px] bg-bubble-user px-4 py-2.5 text-[14px] leading-[22px] whitespace-pre-wrap break-words text-main">
+              {body}
+            </div>
+            <MessageTime at={at} />
+          </>
+        ) : (
+          <>
+            <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-hover text-[11px] font-semibold text-ink-secondary uppercase ring-1 ring-line">
+              {initial}
+            </span>
+            <div className="min-w-0 max-w-[76%]">
+              <div className="mb-1 flex items-baseline gap-2">
+                <p className="min-w-0 truncate text-[12.5px] font-semibold tracking-tight text-ink">
+                  {authorLabel}
+                </p>
+                <MessageTime at={at} />
+              </div>
+              <div className="rounded-2xl bg-bubble px-4 py-3 text-[14px] leading-[22px] whitespace-pre-wrap break-words text-ink">
+                {body}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </Fragment>
+  )
+})
+
 function RoomConversation({ room }: { room: PeerRoom }) {
   const tr = useT()
   useDesktopLocale()
   const locale = useLocale()
   const state = usePeerSyncState()
-  const messages = state?.roomTranscripts[room.roomId] ?? []
+  const messages = state?.roomTranscripts[room.roomId] ?? NO_MESSAGES
   const [body, setBody] = useState('')
   const [error, setError] = useState<string>()
+  const last = messages.at(-1)
+  const followItems = useMemo(
+    () => messages.map((message) => ({ id: message.id, counts: message.direction === 'in' || message.botName !== undefined })),
+    [messages]
+  )
+  const list = useTranscriptFollow<HTMLDivElement>({
+    items: followItems,
+    // A reply from one of the owner's bots was not just typed, so it must not pull the view down.
+    lastIsMine: last?.direction === 'out' && last.botName === undefined,
+    // Read once, before this visit marks the messages as read.
+    initialMarker: () => firstUnreadId(messages, usePeerRoomPrefs.getState().lastRead[room.roomId])
+  })
+  usePeerMessageFocus(peerConversation.room(room.roomId), list.ref, list.following)
   const sync = getBridge()?.peerSync
   const infoOpen = useBotStore((s) => s.infoPanelOpen)
   const toggleInfoPanel = useBotStore((s) => s.toggleInfoPanel)
   const appearance = usePeerRoomPrefs((s) => s.appearance[room.roomId])
   const open = !room.left && !room.adminRevoked && !room.conflict
-  const names = new Map(room.members.map((member) => [member.peerId, member.label || member.peerId.slice(0, 8)]))
+  const names = useMemo(
+    () => new Map(room.members.map((member) => [member.peerId, member.label || member.peerId.slice(0, 8)])),
+    [room.members]
+  )
   const lastAt = messages.at(-1)?.at
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const MAX_COMPOSER_HEIGHT = 200
@@ -276,39 +349,27 @@ function RoomConversation({ room }: { room: PeerRoom }) {
           </p>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-          <div className="mx-auto flex max-w-[780px] flex-col gap-5">
-            {messages.map((message) => (
-              <div
-                key={message.id}
-                data-peer-message-id={message.id}
-                className={cn(
-                  'flex w-full animate-veil-in',
-                  message.direction === 'out' ? 'flex-col items-end gap-1' : 'items-start gap-3'
-                )}
-              >
-                {message.direction === 'out' ? (
-                  <div className="max-w-[76%] rounded-[20px] bg-bubble-user px-4 py-2.5 text-[14px] leading-[22px] whitespace-pre-wrap break-words text-main">
-                    {message.body}
-                  </div>
-                ) : (
-                  <>
-                    <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-hover text-[11px] font-semibold text-ink-secondary uppercase ring-1 ring-line">
-                      {(names.get(message.from) ?? message.from).slice(0, 1)}
-                    </span>
-                    <div className="min-w-0 max-w-[76%]">
-                      <p className="mb-1 text-[12.5px] font-semibold tracking-tight text-ink">
-                        {message.botName ?? names.get(message.from) ?? message.from.slice(0, 8)}
-                      </p>
-                      <div className="rounded-2xl bg-bubble px-4 py-3 text-[14px] leading-[22px] whitespace-pre-wrap break-words text-ink">
-                        {message.body}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-            ))}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div ref={list.ref} onScroll={list.onScroll} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            <div className="mx-auto flex max-w-[780px] flex-col gap-5">
+              {messages.map((message) => {
+                const senderName = names.get(message.from)
+                return (
+                  <PeerRoomRow
+                    key={message.id}
+                    id={message.id}
+                    body={message.body}
+                    at={message.at}
+                    mine={message.direction === 'out'}
+                    authorLabel={message.botName ?? senderName ?? message.from.slice(0, 8)}
+                    initial={(senderName ?? message.from).slice(0, 1)}
+                    showMarker={list.markerId === message.id}
+                  />
+                )
+              })}
+            </div>
           </div>
+          {list.away && <JumpToLatest unseen={list.unseen} onClick={list.jumpToLatest} />}
         </div>
       )}
 
@@ -324,6 +385,13 @@ function RoomConversation({ room }: { room: PeerRoom }) {
           >
             <div className="flex items-end gap-0.5">
               {prompts.button}
+              <PeerShareProjectFiles
+                disabled={!open}
+                onInsert={(text) => {
+                  setBody((current) => [current, text].filter(Boolean).join('\n\n'))
+                  requestAnimationFrame(() => textareaRef.current?.focus())
+                }}
+              />
               <textarea
                 {...prompts.textareaProps}
                 ref={textareaRef}

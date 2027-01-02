@@ -50,6 +50,54 @@ describe('redactDispatchSummary', () => {
     expect(out).toContain('session_token=[REDACTED]')
   })
 
+  it('redacts AWS SigV4, GCS, and CloudFront presigned URL signatures, credentials, and security tokens', () => {
+    const awsHexSig = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    // All-digit hex edge case: would slip past letter+digit standalone heuristics.
+    const awsDigitSig = '1234567890123456789012345678901234567890123456789012345678901234'
+    const awsAccessKey = 'AKIAIOSFODNN7EXAMPLE'
+    const awsSessionToken = 'FwoGZXIvYXdzEBYaDH1234567890sessiontokenvalue'
+    const gcsAccessId = 'botark-signer@my-project.iam.gserviceaccount.com'
+    const gcsSignature = 'mE2%2Fabc%2Bdef%3D%3Dshort'
+    const cfPolicy = 'eyJTdGF0ZW1lbnQiOlt7IlJlc291cmNlIjoiaHR0cHM6Ly9jZG4ifV19'
+    const cfSignature = 'AbCdEf~0123456789_-xyz'
+    const cfKeyPairId = 'K1234567890ABCDEF'
+
+    const awsUrl =
+      `https://bucket.s3.amazonaws.com/report.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256` +
+      `&X-Amz-Credential=${awsAccessKey}%2F20261230%2Fus-east-1%2Fs3%2Faws4_request` +
+      `&X-Amz-Date=20261230T000000Z&X-Amz-Expires=900` +
+      `&X-Amz-Security-Token=${awsSessionToken}&X-Amz-Signature=${awsHexSig}`
+    const awsDigitUrl = `https://bucket.s3.amazonaws.com/a.png?X-Amz-Signature=${awsDigitSig}`
+    const gcsUrl = `https://storage.googleapis.com/bucket/obj?GoogleAccessId=${gcsAccessId}&Expires=1790000000&Signature=${gcsSignature}`
+    const cfUrl = `https://cdn.example.com/a.mp4?Policy=${cfPolicy}&Signature=${cfSignature}&Key-Pair-Id=${cfKeyPairId}`
+
+    for (const url of [awsUrl, awsDigitUrl, gcsUrl, cfUrl, `"${awsUrl}"`]) {
+      const out = redactDispatchSummary(url, 1_000)
+      for (const leaked of [
+        awsHexSig,
+        awsDigitSig,
+        awsAccessKey,
+        awsSessionToken,
+        gcsAccessId,
+        gcsSignature,
+        cfPolicy,
+        cfSignature,
+        cfKeyPairId
+      ]) {
+        expect(out, `leaked ${leaked} in ${out}`).not.toContain(leaked)
+      }
+      expect(out).toContain('[REDACTED]')
+    }
+    // Non-secret URL structure is preserved, and a quoted URL keeps its closing quote.
+    const quoted = redactDispatchSummary(`"${awsUrl}"`, 1_000)
+    expect(quoted).toContain('X-Amz-Signature=[REDACTED]"')
+    expect(quoted).toContain('X-Amz-Credential=[REDACTED]&')
+    expect(quoted).toContain('X-Amz-Security-Token=[REDACTED]&')
+    // GCS URL-encoded signature keeps the trailing non-secret Expires parameter.
+    expect(redactDispatchSummary(gcsUrl, 1_000)).toContain('Signature=[REDACTED]')
+    expect(redactDispatchSummary(gcsUrl, 1_000)).toContain('Expires=1790000000')
+  })
+
   it('collapses whitespace/control chars and truncates long private bodies', () => {
     const long = `Line one\nLine two\u0000 ${'x'.repeat(600)}`
     const out = redactDispatchSummary(long, 120)
@@ -206,5 +254,79 @@ describe('DispatchAuditLog', () => {
     const onDisk = await readFile(filePath, 'utf8')
     expect(onDisk).not.toContain('super-secret-target-token-123456')
     expect(onDisk).not.toContain('\\u202e')
+  })
+
+  it('persists targetMode (fresh vs continue) across 0600 disk reloads even when a UUID session id is redacted (#376)', async () => {
+    const log = new DispatchAuditLog({ filePath, maxEntries: 10 })
+    log.record({
+      tokenId: 'tok_1',
+      tokenLabel: 'Caller',
+      clientAddress: '127.0.0.1',
+      tool: 'delegate_task',
+      category: 'send',
+      target: 'bot:meta-muse:muse_1',
+      targetMode: 'fresh',
+      decision: 'allow',
+      outcome: 'ok'
+    })
+    log.record({
+      tokenId: 'tok_1',
+      tokenLabel: 'Caller',
+      clientAddress: '127.0.0.1',
+      tool: 'delegate_task',
+      category: 'send',
+      target: 'session:meta-muse:muse_1:a1b2c3d4-e5f6-4789-abcd-ef1234567890',
+      targetMode: 'continue',
+      decision: 'approved',
+      outcome: 'ok'
+    })
+    // Unknown targetMode values are dropped on record.
+    log.record({
+      tokenId: 'tok_1',
+      tokenLabel: 'Caller',
+      clientAddress: '127.0.0.1',
+      tool: 'delegate_task',
+      category: 'send',
+      target: 'room:room_1',
+      targetMode: 'bogus' as never,
+      decision: 'allow',
+      outcome: 'ok'
+    })
+
+    const info = await stat(filePath)
+    if (process.platform !== 'win32') expect(info.mode & 0o777).toBe(0o600)
+    const reloaded = new DispatchAuditLog({ filePath, maxEntries: 10 }).list()
+    const [roomEntry, continueEntry, freshEntry] = reloaded
+    expect(freshEntry).toMatchObject({ target: 'bot:meta-muse:muse_1', targetMode: 'fresh' })
+    expect(continueEntry?.targetMode).toBe('continue')
+    expect(continueEntry?.target?.startsWith('session:meta-muse:muse_1:')).toBe(true)
+    expect(roomEntry?.targetMode).toBeUndefined()
+  })
+
+  it('redacts presigned URL signatures in delegated task summaries and errors before persisting to disk', async () => {    const log = new DispatchAuditLog({ filePath, maxEntries: 5 })
+    const sig = 'deadbeef0123456789deadbeef0123456789deadbeef0123456789deadbeef'
+    const gcsSig = 'zZ9%2Fpresigned%2Bsig%3D'
+    const entry = log.record({
+      tokenId: 'tok_presigned',
+      tokenLabel: 'Caller',
+      clientAddress: '127.0.0.1',
+      tool: 'delegate_task',
+      category: 'send',
+      target: 'room:room_research',
+      summary:
+        `Fetch https://bucket.s3.amazonaws.com/f.pdf?X-Amz-Security-Token=sess-abc-123&X-Amz-Signature=${sig} ` +
+        `then https://storage.googleapis.com/b/o?GoogleAccessId=svc@p.iam.gserviceaccount.com&Signature=${gcsSig}`,
+      decision: 'approved',
+      outcome: 'error',
+      errorCategory: 'execution_failed'
+    })
+    expect(entry.summary).not.toContain(sig)
+    expect(entry.summary).not.toContain(gcsSig)
+    expect(entry.summary).not.toContain('sess-abc-123')
+    expect(entry.summary).not.toContain('svc@p.iam.gserviceaccount.com')
+    const onDisk = await readFile(filePath, 'utf8')
+    for (const leaked of [sig, gcsSig, 'sess-abc-123', 'svc@p.iam.gserviceaccount.com']) {
+      expect(onDisk, `leaked ${leaked}`).not.toContain(leaked)
+    }
   })
 })

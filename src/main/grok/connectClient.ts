@@ -403,6 +403,215 @@ export async function mapWithConcurrency<T>(
 
 export const GROK_MULTIPART_PUT_CONCURRENCY = 3
 
+/** Presigned upload PUT stages surfaced in transport diagnostics (never URLs or header values). */
+export type GrokAttachmentUploadStage = 'single PUT' | 'multipart PUT' | 'agent file PUT'
+
+/**
+ * Hop-by-hop / transport-managed request headers that Chromium `net.fetch` (Electron 45.7.0)
+ * rejects (`net::ERR_INVALID_ARGUMENT`), blocks (`net::ERR_BLOCKED_BY_CLIENT`), or turns into
+ * a CORS preflight (`net::ERR_FAILED`), or undici rejects on the per-account proxy path.
+ * `Content-Length` and `Host` are validated separately before being dropped.
+ */
+const TRANSPORT_MANAGED_UPLOAD_HEADERS = new Set([
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+  'expect',
+  'set-cookie',
+  'referer',
+  'origin'
+])
+
+function defaultPortForProtocol(protocol: string): string {
+  if (protocol === 'https:') return '443'
+  if (protocol === 'http:') return '80'
+  return ''
+}
+
+function parsePresignedUploadUrl(rawUrl: string, stage: GrokAttachmentUploadStage): URL {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('unsupported protocol')
+    }
+    return parsed
+  } catch {
+    throw new Error(`Attachment ${stage} target URL is not a valid HTTP(S) URL`)
+  }
+}
+
+function hostHeaderMatchesUrl(rawHost: string, uploadUrl: URL): boolean {
+  const match = /^(\[[^\]]+\]|[^:\s]+)(?::(\d{1,5}))?$/.exec(rawHost.trim())
+  if (!match) return false
+  if (match[1]!.toLowerCase() !== uploadUrl.hostname.toLowerCase()) return false
+  const defaultPort = defaultPortForProtocol(uploadUrl.protocol)
+  const urlPort = uploadUrl.port || defaultPort
+  const headerPort = match[2] ?? defaultPort
+  return headerPort === urlPort
+}
+
+/**
+ * Validate and normalize server-returned presigned PUT headers before handing them to
+ * Electron `net.fetch` (direct) or undici (per-account proxy).
+ *
+ * - `Content-Length` (any casing): must be a non-negative integer equal to `body.byteLength`
+ *   (for multipart, THAT PART's byte length), then dropped so the transport generates it.
+ * - `Host` (any casing): must match the upload URL's host and effective port, then dropped.
+ * - Hop-by-hop / Chromium-forbidden headers (`Transfer-Encoding`, `Connection`, `Keep-Alive`,
+ *   `Upgrade`, `TE`, `Trailer`, `Expect`, `Set-Cookie`, `Referer`, `Origin`, `Proxy-*`,
+ *   `Sec-Fetch-*`) are dropped.
+ * - Every signature-relevant / end-to-end header (`x-amz-checksum-sha256`, `x-amz-*`, `x-goog-*`,
+ *   `Content-Type`, etc.) is preserved verbatim with its original casing. Case-variant
+ *   duplicates collapse when identical and fail closed when their values differ so Chromium
+ *   never comma-merges ambiguous signed headers on the wire.
+ */
+export function normalizePresignedUploadHeaders(
+  source: Record<string, string> | undefined,
+  opts: {
+    url: string
+    body: Uint8Array
+    stage?: GrokAttachmentUploadStage
+  }
+): Record<string, string> {
+  const stage = opts.stage ?? 'single PUT'
+  const uploadUrl = parsePresignedUploadUrl(opts.url, stage)
+  const normalized: Record<string, string> = {}
+  const seenEndToEnd = new Map<string, { name: string; value: string }>()
+  for (const [name, rawValue] of Object.entries(source ?? {})) {
+    const lower = name.toLowerCase()
+    const value = String(rawValue)
+    if (lower === 'content-length') {
+      const declared = value.trim()
+      if (
+        !/^\d+$/.test(declared) ||
+        !Number.isSafeInteger(Number(declared)) ||
+        Number(declared) !== opts.body.byteLength
+      ) {
+        throw new Error(
+          `Attachment ${stage} Content-Length header does not match the ${opts.body.byteLength}-byte upload body`
+        )
+      }
+      continue
+    }
+    if (lower === 'host') {
+      if (!hostHeaderMatchesUrl(value, uploadUrl)) {
+        throw new Error(`Attachment ${stage} Host header does not match the upload URL host`)
+      }
+      continue
+    }
+    if (
+      TRANSPORT_MANAGED_UPLOAD_HEADERS.has(lower) ||
+      lower.startsWith('proxy-') ||
+      lower.startsWith('sec-fetch-')
+    ) {
+      continue
+    }
+    const existing = seenEndToEnd.get(lower)
+    if (existing) {
+      if (existing.value !== value) {
+        throw new Error(`Attachment ${stage} has conflicting ${lower} header values`)
+      }
+      continue
+    }
+    seenEndToEnd.set(lower, { name, value })
+    normalized[name] = value
+  }
+  return normalized
+}
+
+const SENSITIVE_UPLOAD_QUERY_PARAM_NAMES =
+  'x-amz-signature|x-amz-credential|x-amz-security-token|x-amz-session-token|x-goog-signature|x-goog-credential|awsaccesskeyid|signature|sig|token|access_token|api_key|apikey|x-api-key|key'
+
+const SENSITIVE_UPLOAD_QUERY_NAME_RE = new RegExp(`^(?:${SENSITIVE_UPLOAD_QUERY_PARAM_NAMES})$`, 'i')
+const SENSITIVE_UPLOAD_QUERY_RE = new RegExp(`\\b(${SENSITIVE_UPLOAD_QUERY_PARAM_NAMES})=[^&\\s"']*`, 'gi')
+const SENSITIVE_UPLOAD_HEADER_NAME_RE =
+  /(?:auth|cookie|token|secret|signature|credential|checksum|api[-_]?key|^key$)/i
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Redact `value` from `text`. Values of 4+ chars are always stripped verbatim; shorter
+ * non-empty values are only stripped when `sensitive` is true and only as standalone tokens
+ * so short non-sensitive values (`Content-Length: 4`, `partNumber=1`) never mangle prose.
+ */
+function redactUploadValue(text: string, value: string, sensitive: boolean): string {
+  if (!value) return text
+  if (value.length >= 4) return text.split(value).join('[redacted]')
+  if (!sensitive) return text
+  return text.replace(
+    new RegExp(`(?<![A-Za-z0-9_+/-])${escapeRegExp(value)}(?![A-Za-z0-9_+/=-])`, 'g'),
+    '[redacted]'
+  )
+}
+
+function redactUploadSecrets(
+  text: string,
+  url: string,
+  headers: Record<string, string> | undefined
+): string {
+  let safe = text
+  if (url) {
+    safe = safe.split(url).join('[redacted-url]')
+    try {
+      const parsed = new URL(url)
+      if (parsed.search) safe = safe.split(parsed.search).join('[redacted-query]')
+      const withoutQuery = `${parsed.origin}${parsed.pathname}`
+      if (withoutQuery !== parsed.origin) safe = safe.split(withoutQuery).join('[redacted-url]')
+      for (const [name, value] of parsed.searchParams) {
+        safe = redactUploadValue(safe, value, SENSITIVE_UPLOAD_QUERY_NAME_RE.test(name))
+      }
+    } catch {
+      /* validated before request dispatch */
+    }
+  }
+  safe = safe.replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted-url]')
+  safe = safe.replace(SENSITIVE_UPLOAD_QUERY_RE, '$1=[redacted]')
+  safe = safe.replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+  for (const [name, rawValue] of Object.entries(headers ?? {})) {
+    safe = redactUploadValue(safe, String(rawValue).trim(), SENSITIVE_UPLOAD_HEADER_NAME_RE.test(name))
+  }
+  return safe
+}
+
+/**
+ * Add the upload stage (`single PUT` / `multipart PUT` / `agent file PUT`) to transport-level
+ * upload failures while preserving `GrokConnectError` and abort/timeout classification, and
+ * redacting presigned URLs, query signatures, tokens, cookies, and header values.
+ */
+export function sanitizeUploadTransportError(
+  stage: GrokAttachmentUploadStage,
+  error: unknown,
+  context: { url: string; headers?: Record<string, string> }
+): unknown {
+  if (error instanceof GrokConnectError) return error
+  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+    return error
+  }
+  const parts: string[] = []
+  if (error instanceof Error) {
+    if (error.message) parts.push(error.message)
+    const cause = (error as { cause?: unknown }).cause
+    if (cause instanceof Error) {
+      const code = (cause as { code?: unknown }).code
+      const detail = cause.message || (typeof code === 'string' ? code : '')
+      if (detail && detail !== error.message) parts.push(detail)
+    }
+  } else if (error != null) {
+    parts.push(String(error))
+  }
+  const reason = redactUploadSecrets(
+    parts.join(': ') || 'request failed',
+    context.url,
+    context.headers
+  )
+  return new Error(`Attachment ${stage} transport error: ${reason.slice(0, 240)}`)
+}
+
 export class GrokConnectClient {
   private readonly baseUrl: string
   private readonly opts: GrokConnectClientOptions
@@ -677,15 +886,13 @@ export class GrokConnectClient {
           )
           const target = (p['target'] ?? {}) as { url?: string; headers?: Record<string, string> }
           if (!target.url) throw new Error(`Missing presigned URL for part ${partNumber}`)
-          const putRes = await this.fetchImpl(target.url, {
-            method: 'PUT',
-            headers: { ...(target.headers ?? {}) },
-            body: req.bytes.subarray(offset, offset + size),
+          const partBytes = req.bytes.subarray(offset, offset + size)
+          await this.putPresignedUpload(
+            'multipart PUT',
+            { url: target.url, headers: target.headers },
+            partBytes,
             signal
-          })
-          if (!putRes.ok) {
-            throw new Error(`Attachment multipart PUT failed (${putRes.status})`)
-          }
+          )
         }, signal)
       } else {
         let target = putTarget
@@ -704,22 +911,19 @@ export class GrokConnectClient {
               : undefined)) as { url?: string; headers?: Record<string, string> } | null
         }
         if (!target?.url) throw new Error('Missing presigned PUT URL for attachment upload')
-        const headers: Record<string, string> = { ...(target.headers ?? {}) }
+        const rawHeaders: Record<string, string> = { ...(target.headers ?? {}) }
         if (
           req.mimeType &&
-          !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')
+          !Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'content-type')
         ) {
-          headers['content-type'] = req.mimeType
+          rawHeaders['content-type'] = req.mimeType
         }
-        const putRes = await this.fetchImpl(target.url, {
-          method: 'PUT',
-          headers,
-          body: req.bytes,
+        await this.putPresignedUpload(
+          'single PUT',
+          { url: target.url, headers: rawHeaders },
+          req.bytes,
           signal
-        })
-        if (!putRes.ok) {
-          throw new Error(`Attachment PUT failed (${putRes.status})`)
-        }
+        )
       }
 
       const done = await this.unary<Record<string, unknown>, Record<string, unknown>>(
@@ -760,6 +964,46 @@ export class GrokConnectClient {
       signal
     )
   }
+
+  /**
+   * Shared presigned PUT path for single, multipart, and agent-file (`USE_BOX`) uploads.
+   * Normalizes transport-managed headers (so Chromium `net.fetch` does not reject the PUT
+   * with `net::ERR_INVALID_ARGUMENT`) and labels transport errors with their upload stage.
+   */
+  private async putPresignedUpload(
+    stage: GrokAttachmentUploadStage,
+    target: { url: string; headers?: Record<string, string> },
+    body: Buffer,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const headers = normalizePresignedUploadHeaders(target.headers, {
+      url: target.url,
+      body,
+      stage
+    })
+    let putRes: Response
+    try {
+      putRes = await this.fetchImpl(target.url, {
+        method: 'PUT',
+        headers,
+        body,
+        signal
+      })
+    } catch (error) {
+      throw sanitizeUploadTransportError(stage, error, {
+        url: target.url,
+        headers: target.headers
+      })
+    }
+    try {
+      if (!putRes.ok) {
+        throw new Error(`Attachment ${stage} failed (${putRes.status})`)
+      }
+    } finally {
+      await putRes.body?.cancel().catch(() => undefined)
+    }
+  }
+
   async uploadAgentFile(req: {
     agentId: string
     fileName: string
@@ -783,21 +1027,18 @@ export class GrokConnectClient {
     if (!uploadToken || !putUrl) {
       throw new Error('BeginGrokBotAgentFileUpload missing uploadToken or url')
     }
-    const headers: Record<string, string> = {
+    const rawHeaders: Record<string, string> = {
       ...((begin['headers'] as Record<string, string> | undefined) ?? {})
     }
-    if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
-      headers['content-type'] = contentType
+    if (!Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'content-type')) {
+      rawHeaders['content-type'] = contentType
     }
-    const putRes = await this.fetchImpl(putUrl, {
-      method: 'PUT',
-      headers,
-      body: req.bytes,
+    await this.putPresignedUpload(
+      'agent file PUT',
+      { url: putUrl, headers: rawHeaders },
+      req.bytes,
       signal
-    })
-    if (!putRes.ok) {
-      throw new Error(`Agent file PUT failed (${putRes.status})`)
-    }
+    )
     const finished = await this.unary<Record<string, unknown>, Record<string, unknown>>(
       'FinishGrokBotAgentFileUpload',
       {

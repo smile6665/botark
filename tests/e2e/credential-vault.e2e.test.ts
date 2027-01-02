@@ -137,7 +137,7 @@ describe('E2E: Unified Credential Vault broker, Decision Inbox approval & non-pl
     resetDispatchMcpForTests()
     setDispatchTunnelEnabled(false)
 
-    registerVaultIpc()
+    registerVaultIpc(() => win as unknown as Electron.BrowserWindow)
     registerWebViewIpc()
     attachWebViewManager(win as unknown as Electron.BrowserWindow)
     registerCredentialVaultIpc(() => win as unknown as Electron.BrowserWindow)

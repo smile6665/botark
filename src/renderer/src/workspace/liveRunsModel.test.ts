@@ -1,5 +1,4 @@
-import { performance } from 'node:perf_hooks'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { PlatformId } from '@adapters/types'
 import type { CollabRoom, RoomMember } from '@/rooms/model'
 import { REPLY_BUSY_LIMIT_MS, REPLY_IDLE_LIMIT_MS } from '@/store/replyWatchdog'
@@ -646,14 +645,15 @@ describe('collectLiveRuns — memoization & 15-bot / 5-room / 200-delta perf san
     const speakers = Object.fromEntries(rooms.map((r) => [r.id, 'Muse']))
     const turnProgress = Object.fromEntries(rooms.map((r) => [r.id, { turn: 1, limit: 4 }]))
 
-    const selectLiveRuns = memoizeWorkspaceSelector(collectLiveRuns)
+    const computeSpy = vi.fn(collectLiveRuns)
+    const selectLiveRuns = memoizeWorkspaceSelector(computeSpy)
     const target = bots[0]!
     let state = baseInput({ bots, accounts, messages, typing, rooms, speakers, turnProgress })
 
     const first = selectLiveRuns(state)
     expect(first).toHaveLength(20)
+    expect(computeSpy).toHaveBeenCalledTimes(1)
 
-    const start = performance.now()
     let latest = first
     for (let step = 1; step <= 200; step++) {
       const targetList = messages[target.id]!
@@ -673,9 +673,9 @@ describe('collectLiveRuns — memoization & 15-bot / 5-room / 200-delta perf san
       }
       latest = next
     }
-    const elapsed = performance.now() - start
     expect(latest.find((r) => r.id === `bot:${target.id}`)?.summary).toContain('Streaming chunk')
+    // Re-selecting with shallow-equal inputs is a memo hit: no recomputation at all.
     expect(selectLiveRuns({ ...state })).toBe(latest)
-    expect(elapsed).toBeLessThan(1_000)
+    expect(computeSpy).toHaveBeenCalledTimes(201)
   })
 })

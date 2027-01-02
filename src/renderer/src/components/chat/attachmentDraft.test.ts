@@ -299,17 +299,32 @@ describe('attachment drafts', () => {
 })
 
 describe('Markdown inline parsing', () => {
-  it('scans 64,000 unmatched opening brackets in linear time', () => {
-    const unmatched = '['.repeat(64_000)
+  it('scans 64,000 unmatched opening brackets without rescanning for a closing bracket', () => {
     const markdown = (text: string) => renderToStaticMarkup(createElement(MarkdownText, { text }))
     markdown('**bold** [link](https://example.test)')
-    const start = performance.now()
-    const link = createInlineLinkScanner(unmatched)(0)
-    const markup = markdown(unmatched)
-    const elapsed = performance.now() - start
-    expect(link).toBeNull()
-    expect(elapsed).toBeLessThan(250)
-    expect(markup).toContain(unmatched)
+    const countCloseBracketSearches = (size: number) => {
+      const unmatched = '['.repeat(size)
+      const indexOfSpy = vi.spyOn(String.prototype, 'indexOf')
+      let link: ReturnType<ReturnType<typeof createInlineLinkScanner>>
+      let markup: string
+      let closeSearches: number
+      try {
+        link = createInlineLinkScanner(unmatched)(0)
+        markup = markdown(unmatched)
+        closeSearches = indexOfSpy.mock.calls.filter((call) => call[0] === ']').length
+      } finally {
+        indexOfSpy.mockRestore()
+      }
+      return { link, markup, unmatched, closeSearches }
+    }
+
+    const small = countCloseBracketSearches(4_000)
+    const large = countCloseBracketSearches(64_000)
+    expect(large.link).toBeNull()
+    expect(large.markup).toContain(large.unmatched)
+    // Once no ']' exists, the scanner is exhausted in O(1) lookups regardless of size.
+    expect(large.closeSearches).toBeLessThanOrEqual(4)
+    expect(large.closeSearches).toBe(small.closeSearches)
   })
 
   it('preserves link and image rendering alongside code, emphasis, tables, lists and quotes', () => {

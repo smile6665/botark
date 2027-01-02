@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -121,6 +121,8 @@ describe('dispatch MCP IPC controller', () => {
 
     await ipc({ op: 'setAllowlist', targets: [{ accountId: 'acc-1', agentId: 'agent-1' }] })
     setDispatchTunnelEnabled(true)
+    await ipc({ op: 'setTunnelMode', mode: 'quick' })
+    mocks.confirm.mockClear()
     mocks.confirm.mockResolvedValueOnce({ response: 0 })
     const canceled = await ipc({ op: 'start' })
     expect(canceled.runtime.running).toBe(false)
@@ -168,6 +170,8 @@ describe('dispatch MCP IPC controller', () => {
   it('does not leave the connector running when stopped while tunnel startup is pending', async () => {
     await ipc({ op: 'setAllowlist', targets: [{ accountId: 'acc-1', agentId: 'agent-1' }] })
     setDispatchTunnelEnabled(true)
+    await ipc({ op: 'setTunnelMode', mode: 'quick' })
+    mocks.confirm.mockClear()
     let resolveConfirm!: (value: { response: number }) => void
     mocks.confirm.mockImplementationOnce(() => new Promise((resolve) => { resolveConfirm = resolve }))
 
@@ -194,6 +198,226 @@ describe('dispatch MCP IPC controller', () => {
     expect(late.runtime.running).toBe(false)
     expect(kill).toHaveBeenCalledTimes(1)
     expect((await ipc({ op: 'getState' })).runtime.running).toBe(false)
+  })
+
+  it('enabling the connector from Settings defaults to local-only and never spawns cloudflared', async () => {
+    setDispatchTunnelEnabled(true)
+    await ipc({ op: 'setAllowlist', targets: [{ accountId: 'acc-1', agentId: 'agent-1' }] })
+
+    const initial = await ipc({ op: 'getState' })
+    expect(initial.config.tunnelMode).toBe('off')
+    expect(initial.config.publicTunnelOptIn).toBe(false)
+
+    const started = await ipc({ op: 'start' })
+    expect(started.runtime.running).toBe(true)
+    expect(started.runtime.tunnelMode).toBe('off')
+    expect(started.runtime.mcpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
+    expect(mocks.startTunnel).not.toHaveBeenCalled()
+    expect(mocks.confirm).not.toHaveBeenCalled()
+
+    // Bearer auth is still enforced on the loopback listener.
+    const unauth = await fetch(started.runtime.mcpUrl!, { method: 'POST', body: '{}' })
+    expect(unauth.status).toBe(401)
+    const authed = await fetch(started.runtime.mcpUrl!, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${started.token!}` },
+      body: '{}'
+    })
+    expect(authed.status).not.toBe(401)
+
+    // Stopping and re-enabling the connector without opt-in stays local-only.
+    await ipc({ op: 'stop' })
+    const restarted = await ipc({ op: 'start' })
+    expect(restarted.runtime.running).toBe(true)
+    expect(restarted.runtime.tunnelMode).toBe('off')
+    expect(restarted.runtime.mcpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
+    expect(mocks.startTunnel).not.toHaveBeenCalled()
+    expect(mocks.confirm).not.toHaveBeenCalled()
+  })
+
+  it('requires explicit opt-in with informed confirmation for public quick tunnel and respects stored preference across restarts', async () => {
+    setDispatchTunnelEnabled(true)
+    await ipc({ op: 'setAllowlist', targets: [{ accountId: 'acc-1', agentId: 'agent-1' }] })
+
+    // 1. Declining the risk confirmation keeps local-only mode and never opens a tunnel.
+    mocks.confirm.mockResolvedValueOnce({ response: 0 })
+    const declined = await ipc({ op: 'setTunnelMode', mode: 'quick' })
+    expect(declined.config.tunnelMode).toBe('off')
+    expect(declined.config.publicTunnelOptIn).toBe(false)
+    const dialogOpts = mocks.confirm.mock.calls[0]![1] as {
+      message: string
+      detail: string
+      buttons: string[]
+      defaultId: number
+      cancelId: number
+    }
+    expect(dialogOpts.message).toContain('public Cloudflare tunnel')
+    expect(dialogOpts.detail).toContain('public internet')
+    expect(dialogOpts.detail).toContain('Bearer token')
+    expect(dialogOpts.detail).toContain('closes automatically')
+    expect(dialogOpts.buttons).toContain('Expose via public Cloudflare tunnel')
+    expect(dialogOpts.defaultId).toBe(0)
+    expect(dialogOpts.cancelId).toBe(0)
+
+    const localStart = await ipc({ op: 'start' })
+    expect(localStart.runtime.mcpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
+    expect(mocks.startTunnel).not.toHaveBeenCalled()
+    await ipc({ op: 'stop' })
+
+    // 2. Confirming the risk dialog persists explicit opt-in and starts the public quick tunnel.
+    mocks.confirm.mockResolvedValueOnce({ response: 1 })
+    const optedIn = await ipc({ op: 'setTunnelMode', mode: 'quick' })
+    expect(optedIn.config.tunnelMode).toBe('quick')
+    expect(optedIn.config.publicTunnelOptIn).toBe(true)
+
+    const kill1 = vi.fn()
+    mocks.startTunnel.mockResolvedValueOnce({
+      publicUrl: 'https://optin-1.trycloudflare.com',
+      proc: { kill: kill1, once: vi.fn(), exitCode: null }
+    })
+    mocks.confirm.mockClear()
+    const started = await ipc({ op: 'start' })
+    expect(started.runtime.running).toBe(true)
+    expect(started.runtime.tunnelMode).toBe('quick')
+    expect(started.runtime.mcpUrl).toBe('https://optin-1.trycloudflare.com/mcp')
+    expect(mocks.startTunnel).toHaveBeenCalledTimes(1)
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    expect((mocks.confirm.mock.calls[0]![1] as { detail: string }).detail).toContain('public internet')
+
+    // 3. Disabling then re-enabling the connector respects the stored explicit preference.
+    await ipc({ op: 'stop' })
+    expect(kill1).toHaveBeenCalledTimes(1)
+
+    const kill2 = vi.fn()
+    mocks.startTunnel.mockResolvedValueOnce({
+      publicUrl: 'https://optin-2.trycloudflare.com',
+      proc: { kill: kill2, once: vi.fn(), exitCode: null }
+    })
+    mocks.confirm.mockClear()
+    const restarted = await ipc({ op: 'start' })
+    expect(restarted.runtime.running).toBe(true)
+    expect(restarted.runtime.mcpUrl).toBe('https://optin-2.trycloudflare.com/mcp')
+    expect(mocks.startTunnel).toHaveBeenCalledTimes(2)
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+
+    // 4. Switching tunnel mode Off kills the tunnel and revokes opt-in, so returning to quick re-prompts.
+    const switchedOff = await ipc({ op: 'setTunnelMode', mode: 'off' })
+    expect(switchedOff.runtime.running).toBe(false)
+    expect(kill2).toHaveBeenCalledTimes(1)
+    expect(switchedOff.config.tunnelMode).toBe('off')
+    expect(switchedOff.config.publicTunnelOptIn).toBe(false)
+
+    mocks.confirm.mockResolvedValueOnce({ response: 0 })
+    const declinedAgain = await ipc({ op: 'setTunnelMode', mode: 'quick' })
+    expect(declinedAgain.config.tunnelMode).toBe('off')
+    expect(declinedAgain.config.publicTunnelOptIn).toBe(false)
+  })
+
+  it('migrates a legacy implicit quick-tunnel config to local-only with a Settings notice and never auto-opens a tunnel', async () => {
+    await writeFile(
+      join(tempDir, 'botark-dispatch-mcp.json'),
+      JSON.stringify({
+        tunnelMode: 'quick',
+        allowedTargets: [{ accountId: 'acc-1', agentId: 'agent-1' }]
+      }),
+      'utf8'
+    )
+    resetDispatchMcpForTests()
+    setDispatchTunnelEnabled(true)
+
+    const loaded = await ipc({ op: 'getState' })
+    expect(loaded.config.tunnelMode).toBe('off')
+    expect(loaded.config.publicTunnelOptIn).toBe(false)
+    expect(loaded.config.legacyQuickTunnelNotice).toBe(true)
+
+    const started = await ipc({ op: 'start' })
+    expect(started.runtime.running).toBe(true)
+    expect(started.runtime.tunnelMode).toBe('off')
+    expect(started.runtime.mcpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
+    expect(mocks.startTunnel).not.toHaveBeenCalled()
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    await ipc({ op: 'stop' })
+
+    // Explicit opt-in clears the migration notice.
+    mocks.confirm.mockResolvedValueOnce({ response: 1 })
+    const opted = await ipc({ op: 'setTunnelMode', mode: 'quick' })
+    expect(opted.config.tunnelMode).toBe('quick')
+    expect(opted.config.publicTunnelOptIn).toBe(true)
+    expect(opted.config.legacyQuickTunnelNotice).toBeUndefined()
+  })
+
+  it('persists dismissLegacyTunnelNotice across reloads without changing tunnel mode, opt-in, or starting a tunnel', async () => {
+    await writeFile(
+      join(tempDir, 'botark-dispatch-mcp.json'),
+      JSON.stringify({
+        tunnelMode: 'quick',
+        allowedTargets: [{ accountId: 'acc-1', agentId: 'agent-1' }]
+      }),
+      'utf8'
+    )
+    resetDispatchMcpForTests()
+    setDispatchTunnelEnabled(true)
+
+    const loaded = await ipc({ op: 'getState' })
+    expect(loaded.config.tunnelMode).toBe('off')
+    expect(loaded.config.publicTunnelOptIn).toBe(false)
+    expect(loaded.config.legacyQuickTunnelNotice).toBe(true)
+
+    // Same main-frame guard as every other dispatch IPC op.
+    await expect(
+      ipc({ op: 'dismissLegacyTunnelNotice' }, { sender: {}, senderFrame: sender.mainFrame })
+    ).rejects.toThrow('Desktop window required')
+
+    const dismissed = await ipc({ op: 'dismissLegacyTunnelNotice' })
+    expect(dismissed.config.legacyQuickTunnelNotice).toBeUndefined()
+    expect(dismissed.config.tunnelMode).toBe('off')
+    expect(dismissed.config.publicTunnelOptIn).toBe(false)
+    expect(dismissed.runtime.running).toBe(false)
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    expect(mocks.startTunnel).not.toHaveBeenCalled()
+
+    const onDisk = JSON.parse(await readFile(join(tempDir, 'botark-dispatch-mcp.json'), 'utf8')) as Record<string, unknown>
+    expect(onDisk['tunnelMode']).toBe('off')
+    expect(onDisk['publicTunnelOptIn']).toBe(false)
+    expect(onDisk['legacyQuickTunnelNotice']).toBe(false)
+
+    // Reopening Settings (or restarting) reloads from disk and stays dismissed.
+    resetDispatchMcpForTests()
+    const reloaded = await ipc({ op: 'getState' })
+    expect(reloaded.config.legacyQuickTunnelNotice).toBeUndefined()
+    expect(reloaded.config.tunnelMode).toBe('off')
+    expect(reloaded.config.publicTunnelOptIn).toBe(false)
+  })
+
+  it('keeps headless autostart loopback-only unless BOTARK_DISPATCH_TUNNEL=1 is explicitly set, even after UI opt-in', async () => {
+    setDispatchTunnelEnabled(true)
+    await ipc({ op: 'setAllowlist', targets: [{ accountId: 'acc-1', agentId: 'agent-1' }] })
+    mocks.confirm.mockResolvedValueOnce({ response: 1 })
+    const opted = await ipc({ op: 'setTunnelMode', mode: 'quick' })
+    expect(opted.config.publicTunnelOptIn).toBe(true)
+
+    const headless = await maybeStartDispatchConnectorFromEnv({
+      BOTARK_DISPATCH_AUTOSTART: '1',
+      BOTARK_DISPATCH_TOKEN_SHA256: hashDispatchToken('headless-local-only-token-123456')
+    })
+    expect(headless?.runtime.running).toBe(true)
+    expect(headless?.runtime.tunnelMode).toBe('off')
+    expect(headless?.runtime.mcpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
+    expect(mocks.startTunnel).not.toHaveBeenCalled()
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    await stopDispatchConnector()
+
+    mocks.startTunnel.mockResolvedValueOnce({
+      publicUrl: 'https://headless-explicit.trycloudflare.com',
+      proc: { kill: vi.fn(), once: vi.fn(), exitCode: null }
+    })
+    const withTunnel = await maybeStartDispatchConnectorFromEnv({
+      BOTARK_DISPATCH_AUTOSTART: '1',
+      BOTARK_DISPATCH_TUNNEL: '1',
+      BOTARK_DISPATCH_TOKEN_SHA256: hashDispatchToken('headless-explicit-token-123456')
+    })
+    expect(withTunnel?.runtime.mcpUrl).toBe('https://headless-explicit.trycloudflare.com/mcp')
+    expect(mocks.startTunnel).toHaveBeenCalledTimes(1)
   })
 
   it('parses server-mode env config safely and rejects invalid ports, idle timeouts, or short tokens', () => {
@@ -509,7 +733,9 @@ describe('dispatch MCP IPC controller', () => {
     const listed = await callTool(scopedToken, 'list_agents', {})
     expect(listed.status).toBe(200)
     expect(JSON.parse(listed.body.result!.content[0]!.text)).toEqual({
-      agents: [{ id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources' }]
+      agents: [
+        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok', mode: 'fresh' }
+      ]
     })
 
     const outOfScope = await callTool(scopedToken, 'delegate_task', { agent_id: 'acc-1:agent-2', task: 'Nope' })
@@ -812,8 +1038,8 @@ describe('dispatch MCP IPC controller', () => {
     expect(listed.status).toBe(200)
     expect(JSON.parse(listed.body.result!.content[0]!.text)).toEqual({
       agents: [
-        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources' },
-        { id: 'acc-1:agent-2', name: 'Writer Bot', description: 'Drafts docs' }
+        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok', mode: 'fresh' },
+        { id: 'acc-1:agent-2', name: 'Writer Bot', description: 'Drafts docs', kind: 'bot', platform: 'grok', mode: 'fresh' }
       ].slice(0, 1)
     })
 
@@ -933,7 +1159,9 @@ describe('dispatch MCP IPC controller', () => {
 
     const listed = await callTool('list_agents', {})
     expect(JSON.parse(listed.result.content[0]!.text)).toEqual({
-      agents: [{ id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources' }]
+      agents: [
+        { id: 'acc-1:agent-1', name: 'Research Bot', description: 'Finds sources', kind: 'bot', platform: 'grok', mode: 'fresh' }
+      ]
     })
     const blocked = await callTool('delegate_task', { agent_id: 'acc-1:agent-2', task: 'Escalate scope' })
     expect(blocked.result.isError).toBe(true)

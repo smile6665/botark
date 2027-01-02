@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   emptyDsBotSecretsView,
   mapDsBotSecretsState,
@@ -288,11 +288,24 @@ describe('dsBotSecrets protocol mapping & security boundaries', () => {
     const slice = bigSecret.slice(8_000, 8_060)
     const hostError = `Upstream rejected key fragment "${slice}" and full ${bigSecret}`
 
-    const started = performance.now()
-    const out = redactDsBotSecretText(hostError, [bigSecret])
-    const elapsed = performance.now() - started
+    // Rolling-hash scan is O(|secret| + |text|): it never materializes O(|secret|^2)
+    // substrings of the 16 KiB secret. Assert bounded work instead of a 50 ms budget.
+    const charCodeAtSpy = vi.spyOn(String.prototype, 'charCodeAt')
+    const sliceSpy = vi.spyOn(String.prototype, 'slice')
+    let out: string
+    let charCodeAtCalls: number
+    let sliceCalls: number
+    try {
+      out = redactDsBotSecretText(hostError, [bigSecret])
+      charCodeAtCalls = charCodeAtSpy.mock.calls.length
+      sliceCalls = sliceSpy.mock.calls.length
+    } finally {
+      charCodeAtSpy.mockRestore()
+      sliceSpy.mockRestore()
+    }
 
-    expect(elapsed).toBeLessThan(50)
+    expect(charCodeAtCalls).toBeLessThanOrEqual(8 * (bigSecret.length + hostError.length))
+    expect(sliceCalls).toBeLessThanOrEqual(64)
     expect(out).not.toContain(slice)
     expect(out).not.toContain(bigSecret.slice(0, 100))
     expect(out).toContain('[secret]')

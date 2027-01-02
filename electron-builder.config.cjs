@@ -6,7 +6,8 @@
 //   macOS Notarization:    (APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID)
 //                       or (APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER)
 //                       or (APPLE_KEYCHAIN_PROFILE [+ APPLE_KEYCHAIN])
-//   Windows:               WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD
+//   Windows (local/PFX):   WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD
+//   Windows (CI):          SignPath Foundation post-build signing in release.yml (see docs/release-signing.md)
 const { existsSync } = require('node:fs')
 const { join } = require('node:path')
 const has = (name) => Boolean(process.env[name] && process.env[name].trim())
@@ -47,6 +48,12 @@ module.exports = {
       from: 'build/icon.png',
       to: 'icon.png'
     },
+    // Bundlers strip license comments from minified chunks, so ship third-party
+    // attributions (e.g. Bloub MIT) alongside the packaged app.
+    {
+      from: 'THIRD_PARTY_NOTICES.md',
+      to: 'THIRD_PARTY_NOTICES.md'
+    },
     ...(hasBundledTunnelBin
       ? [
           {
@@ -66,6 +73,10 @@ module.exports = {
     {
       name: 'Today Connector OAuth Callback',
       schemes: ['today-connector']
+    },
+    {
+      name: 'BotArk',
+      schemes: ['botark']
     }
   ],
   mac: {

@@ -205,7 +205,8 @@ function makeState(overrides: Partial<DispatchMcpStateView['config']> = {}, audi
       categoryPolicies: { ...DEFAULT_DISPATCH_CATEGORY_POLICIES },
       hasToken: true,
       tokens: [],
-      tunnelMode: 'quick',
+      tunnelMode: 'off',
+      publicTunnelOptIn: false,
       namedTunnel: { publicUrl: '', hasToken: false, persistent: true },
       cloudflareAccess: { enabled: false, teamDomain: '', audience: '' },
       ...overrides
@@ -281,7 +282,7 @@ describe('DispatchMcpSettingsPanel named tunnel & Cloudflare Access UI (#245)', 
 
   it('selects Named domain, saves hostname + vault token, exposes configured MCP URL, and saves Cloudflare Access settings', async () => {
     const requests: DispatchMcpRequest[] = []
-    let mode: DispatchTunnelMode = 'quick'
+    let mode: DispatchTunnelMode = 'off'
     let publicUrl = ''
     let hasToken = false
     let access = { enabled: false, teamDomain: '', audience: '' }
@@ -408,7 +409,7 @@ describe('DispatchMcpSettingsPanel named tunnel & Cloudflare Access UI (#245)', 
       }
     })
 
-    let mode: DispatchTunnelMode = 'quick'
+    let mode: DispatchTunnelMode = 'off'
     let tailscaleConfig = { serveHttps: false, httpsPort: 443 }
     let tailscaleStatus: DispatchMcpStateView['tailscaleStatus'] = {
       cliInstalled: false,
@@ -534,6 +535,177 @@ describe('DispatchMcpSettingsPanel named tunnel & Cloudflare Access UI (#245)', 
     expect(container.textContent).toContain('100.64.0.0/10 interface detected (Tailscale CLI not found — unverified)')
     expect(container.textContent).not.toContain('Connected to Tailscale')
     expect(container.textContent).toContain('Binds only the detected 100.64.0.0/10 IP (100.101.102.103)')
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('defaults to local-only, exposes an explicit public tunnel opt-in button, and surfaces a dismissible legacy migration notice', async () => {
+    const requests: DispatchMcpRequest[] = []
+    let mode: DispatchTunnelMode = 'off'
+    let publicTunnelOptIn = false
+    let legacyQuickTunnelNotice = true
+    const snapshot = (): DispatchMcpStateView => ({
+      ...makeState({
+        tunnelMode: mode,
+        publicTunnelOptIn,
+        ...(legacyQuickTunnelNotice ? { legacyQuickTunnelNotice: true } : {})
+      }),
+      runtime: { running: false, tunnelMode: mode }
+    })
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      requests.push(req)
+      if (req.op === 'setTunnelMode') {
+        mode = req.mode
+        publicTunnelOptIn = req.mode === 'quick'
+        legacyQuickTunnelNotice = false
+      }
+      if (req.op === 'dismissLegacyTunnelNotice') {
+        legacyQuickTunnelNotice = false
+      }
+      return snapshot()
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    await act(async () => {
+      root.render(createElement(DispatchMcpSettingsPanel))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    // Local-only by default with a clear legacy migration notice and explicit opt-in control.
+    expect(container.textContent).toContain('Tunnel is off. Enabling the connector listens on 127.0.0.1 only')
+    const notice = allNodes(container).find((n) => n.attributes['data-legacy-tunnel-notice'] === 'true')
+    expect(notice).toBeDefined()
+    expect(notice!.textContent).toContain('Public Cloudflare quick tunnels are now opt-in')
+    const exposeBtn = allNodes(container).find((n) => n.attributes['data-expose-public-tunnel'] === 'true')
+    expect(exposeBtn).toBeDefined()
+    expect(exposeBtn!.textContent).toContain('Expose via public Cloudflare tunnel')
+
+    // Dismissing the legacy notice persists via IPC without changing tunnel mode.
+    const dismissNotice = allNodes(notice!).find(
+      (n) => n.nodeName === 'BUTTON' && n.attributes['aria-label'] === 'Dismiss'
+    )
+    expect(dismissNotice).toBeDefined()
+    expect(dismissNotice!.attributes['title']).toBe('Dismiss')
+    await click(dismissNotice!)
+    expect(requests).toContainEqual({ op: 'dismissLegacyTunnelNotice' })
+    expect(requests.some((r) => r.op === 'setTunnelMode')).toBe(false)
+    expect(allNodes(container).some((n) => n.attributes['data-legacy-tunnel-notice'] === 'true')).toBe(false)
+    expect(allNodes(container).some((n) => n.attributes['data-expose-public-tunnel'] === 'true')).toBe(true)
+
+    // Clicking the explicit opt-in control requests quick tunnel mode (main process shows risk confirmation).
+    await click(allNodes(container).find((n) => n.attributes['data-expose-public-tunnel'] === 'true')!)
+    expect(requests).toContainEqual({ op: 'setTunnelMode', mode: 'quick' })
+    expect(allNodes(container).some((n) => n.attributes['data-expose-public-tunnel'] === 'true')).toBe(false)
+    expect(container.textContent).toContain('Public internet URL (https://….trycloudflare.com) protected by your Bearer token')
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('keeps the dismissed legacy migration notice hidden after Settings is closed and reopened', async () => {
+    const requests: DispatchMcpRequest[] = []
+    let legacyQuickTunnelNotice = true
+    const snapshot = (): DispatchMcpStateView => ({
+      ...makeState({
+        tunnelMode: 'off',
+        publicTunnelOptIn: false,
+        ...(legacyQuickTunnelNotice ? { legacyQuickTunnelNotice: true } : {})
+      }),
+      runtime: { running: false, tunnelMode: 'off' }
+    })
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      requests.push(req)
+      if (req.op === 'dismissLegacyTunnelNotice') legacyQuickTunnelNotice = false
+      return snapshot()
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    await act(async () => {
+      root.render(createElement(DispatchMcpSettingsPanel))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    const notice = allNodes(container).find((n) => n.attributes['data-legacy-tunnel-notice'] === 'true')!
+    expect(notice).toBeDefined()
+    await click(allNodes(notice).find((n) => n.nodeName === 'BUTTON' && n.attributes['aria-label'] === 'Dismiss')!)
+    expect(requests).toContainEqual({ op: 'dismissLegacyTunnelNotice' })
+    expect(requests.some((r) => r.op === 'setTunnelMode' || r.op === 'start')).toBe(false)
+    expect(allNodes(container).some((n) => n.attributes['data-legacy-tunnel-notice'] === 'true')).toBe(false)
+
+    // Full unmount + fresh mount simulates closing and reopening Settings.
+    await act(async () => { root.unmount() })
+    root = createRoot(container as unknown as Element)
+    await act(async () => {
+      root.render(createElement(DispatchMcpSettingsPanel))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(allNodes(container).some((n) => n.attributes['data-legacy-tunnel-notice'] === 'true')).toBe(false)
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('keeps Cloudflare Access visible and disableable when tunnel mode is off after legacy migration', async () => {
+    const requests: DispatchMcpRequest[] = []
+    let access = { enabled: true, teamDomain: 'legacyteam.cloudflareaccess.com', audience: 'legacy-aud-123' }
+    const snapshot = (): DispatchMcpStateView => ({
+      ...makeState({
+        tunnelMode: 'off',
+        publicTunnelOptIn: false,
+        legacyQuickTunnelNotice: true,
+        cloudflareAccess: access
+      }),
+      runtime: { running: false, tunnelMode: 'off' }
+    })
+    const request = vi.fn<DispatchMcpBridge['request']>(async (req) => {
+      requests.push(req)
+      if (req.op === 'setCloudflareAccess') {
+        access = req.enabled
+          ? normalizeCloudflareAccessConfig({ enabled: true, teamDomain: req.teamDomain, audience: req.audience })
+          : { ...access, enabled: false }
+      }
+      return snapshot()
+    })
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    await act(async () => {
+      root.render(createElement(DispatchMcpSettingsPanel))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    const accessTablist = () =>
+      allNodes(container).find(
+        (n) => n.attributes['role'] === 'tablist' && n.attributes['aria-label'] === 'Cloudflare Access verification'
+      )
+
+    // Migrated legacy user (quick -> off) with Access still enabled must see the section and its Off control.
+    expect(container.textContent).toContain('Tunnel is off.')
+    expect(accessTablist()).toBeDefined()
+    expect(allNodes(container).find((n) => n.attributes['data-access-team-input'] === 'true')?.value).toBe(
+      'legacyteam.cloudflareaccess.com'
+    )
+
+    const offTab = allNodes(accessTablist()!).find((n) => n.nodeName === 'BUTTON' && n.attributes['data-tab'] === 'off')!
+    await click(offTab)
+    expect(requests).toContainEqual({
+      op: 'setCloudflareAccess',
+      enabled: false,
+      teamDomain: 'legacyteam.cloudflareaccess.com',
+      audience: 'legacy-aud-123'
+    })
+    expect(requests.some((r) => r.op === 'setTunnelMode')).toBe(false)
+    expect(access.enabled).toBe(false)
+    expect(accessTablist()).toBeUndefined()
+    expect(consoleError).not.toHaveBeenCalled()
+  })
+
+  it('hides Cloudflare Access when tunnel mode is off and Access is disabled', async () => {
+    const request = vi.fn<DispatchMcpBridge['request']>(async () => ({
+      ...makeState({ tunnelMode: 'off', cloudflareAccess: { enabled: false, teamDomain: '', audience: '' } }),
+      runtime: { running: false, tunnelMode: 'off' }
+    }))
+    Object.assign(window, { electron: { dispatchMcp: { request } } })
+    await act(async () => {
+      root.render(createElement(DispatchMcpSettingsPanel))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(
+      allNodes(container).some(
+        (n) => n.attributes['role'] === 'tablist' && n.attributes['aria-label'] === 'Cloudflare Access verification'
+      )
+    ).toBe(false)
     expect(consoleError).not.toHaveBeenCalled()
   })
 })
