@@ -49,6 +49,7 @@ import {
   buildGeminiWebUploadStartUrl,
   buildGetConversationPayload,
   buildListConversationsPayload,
+  buildPinConversationPayload,
   buildRenameConversationPayload,
   buildStreamGenerateBody,
   buildStreamGeneratePayload,
@@ -70,6 +71,7 @@ import {
   isRealGeminiWebCandidateId,
   isRealGeminiWebResponseId,
   mergeGeminiWebCookies,
+  mergeGeminiWebConversationLists,
   parseGeminiWebConversation,
   parseGeminiWebConversations,
   parseGeminiWebModels,
@@ -1188,6 +1190,42 @@ function storeListPageHandle(accountId: string, generation: number, pageToken: s
   return handle
 }
 
+function isGeminiWebAuthFailure(error: unknown): boolean {
+  return error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)
+}
+
+async function fetchGeminiWebConversationListRpc(
+  accountId: string,
+  pageSize: number,
+  pageToken: string | undefined,
+  pinned: boolean
+): Promise<ReturnType<typeof parseGeminiWebConversations>> {
+  const raw = await callGeminiWebRpc(accountId, {
+    rpcId: GEMINI_WEB_RPC_IDS.LIST_CONVERSATIONS,
+    payload: buildListConversationsPayload(pageSize, pageToken, pinned)
+  })
+  const parsed = parseGeminiWebConversations(raw)
+  if (!pinned) return parsed
+  return {
+    conversations: parsed.conversations.map((item) => ({ ...item, pinned: true })),
+    nextPageToken: parsed.nextPageToken
+  }
+}
+
+async function fetchGeminiWebPinnedConversations(
+  accountId: string,
+  pageSize: number
+): Promise<GeminiWebConversationSummary[]> {
+  try {
+    // Gemini Web keeps pinned chats on a separate MaZiqc category (`[1, null, 1]`).
+    const parsed = await fetchGeminiWebConversationListRpc(accountId, Math.max(pageSize, 50), undefined, true)
+    return parsed.conversations
+  } catch (error) {
+    if (isGeminiWebAuthFailure(error)) throw error
+    return []
+  }
+}
+
 export async function fetchGeminiWebConversationPage(
   accountId: string,
   pageSize = 30,
@@ -1203,19 +1241,17 @@ export async function fetchGeminiWebConversationPage(
     pageToken = saved.pageToken
   }
 
+  const pinnedItems = pageToken ? [] : await fetchGeminiWebPinnedConversations(accountId, pageSize)
+
   try {
-    const raw = await callGeminiWebRpc(accountId, {
-      rpcId: GEMINI_WEB_RPC_IDS.LIST_CONVERSATIONS,
-      payload: buildListConversationsPayload(pageSize, pageToken)
-    })
-    const parsed = parseGeminiWebConversations(raw)
-    if (parsed.conversations.length > 0 || pageToken) {
+    const parsed = await fetchGeminiWebConversationListRpc(accountId, pageSize, pageToken, false)
+    if (parsed.conversations.length > 0 || pageToken || pinnedItems.length > 0) {
       const nextToken = parsed.nextPageToken && parsed.nextPageToken !== pageToken && parsed.conversations.length > 0
         ? parsed.nextPageToken
         : undefined
       const nextPageHandle = nextToken ? storeListPageHandle(accountId, generation, nextToken) : undefined
       return {
-        items: parsed.conversations,
+        items: mergeGeminiWebConversationLists(pinnedItems, parsed.conversations),
         nextPageHandle,
         source: 'rpc',
         hasMore: Boolean(nextPageHandle)
@@ -1223,16 +1259,14 @@ export async function fetchGeminiWebConversationPage(
     }
   } catch (error) {
     if (pageToken) throw error
-    if (error instanceof GeminiWebRpcError && (error.status === 401 || error.status === 403 || error.status === 429)) {
-      throw error
-    }
+    if (isGeminiWebAuthFailure(error)) throw error
     // Fall back to the conversation list embedded in /app bootstrap only for the first page.
   }
 
   const { bootstrap } = await fetchGeminiWebBootstrap(accountId, { forceRefresh: true })
   return {
-    items: bootstrap.conversations,
-    source: 'bootstrap',
+    items: mergeGeminiWebConversationLists(pinnedItems, bootstrap.conversations),
+    source: pinnedItems.length > 0 ? 'rpc' : 'bootstrap',
     hasMore: false
   }
 }
@@ -1546,6 +1580,19 @@ export async function renameGeminiWebConversation(
   await callGeminiWebRpc(accountId, {
     rpcId: GEMINI_WEB_RPC_IDS.RENAME_CONVERSATION,
     payload: buildRenameConversationPayload(normalizedId, title)
+  })
+}
+
+export async function pinGeminiWebConversation(
+  accountId: string,
+  conversationId: string,
+  pinned: boolean,
+  title?: string
+): Promise<void> {
+  const normalizedId = normalizeGeminiWebConversationId(conversationId)
+  await callGeminiWebRpc(accountId, {
+    rpcId: GEMINI_WEB_RPC_IDS.RENAME_CONVERSATION,
+    payload: buildPinConversationPayload(normalizedId, pinned, title)
   })
 }
 

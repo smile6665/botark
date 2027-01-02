@@ -2436,6 +2436,7 @@ export interface GeminiWebRpcRequest {
     | 'listModels'
     | 'getConversation'
     | 'renameConversation'
+    | 'pinConversation'
     | 'deleteConversation'
     | 'fetchMedia'
     | 'setPrefs'
@@ -2445,6 +2446,7 @@ export interface GeminiWebRpcRequest {
   forceRefresh?: boolean
   conversationId?: string
   title?: string
+  pinned?: boolean
   url?: string
   name?: string
   gemId?: string

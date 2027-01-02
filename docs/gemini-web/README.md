@@ -79,11 +79,15 @@ Gemini Web's frontend (`BardChatUi`) uses Google's Wiz bootstrap + `batchexecute
      `[[<uploadedFileRef>, 1, null, <mimeType>], <filename>, null, null, null, null, null, null, [0]]`
      tuple per uploaded image (text-only turns keep `inner[0][3] = null`).
      Streamed candidate snapshots are reassembled by `GeminiWebStreamAccumulator`.
-   - `MaZiqc`: conversation list (falls back to `/app` bootstrap conversations if empty or rotated).
+   - `MaZiqc`: conversation list. Recent chats use `[pageSize, pageToken, [0, null, 1]]`;
+     pinned chats are a separate category `[pageSize, null, [1, null, 1]]`. The first page
+     fetches both, marks pinned rows (`entry[2] === true`), and sorts pinned chats first.
+     Falls back to `/app` bootstrap conversations if the recent list is empty or rotated.
    - Conversation history: `/app/<id>` `AF_initDataCallback` primary, `hNvQHb`
      (`ListConversationTurns`, newest-first normalized to chronological) RPC fallback.
-   - `MUAZcd` (`UpdateConversation`, `[null, [["title"]], [c_id, title]]`) / `GzXR5e`
-     (`DeleteConversation`, `[c_id]`): rename / delete conversation.
+   - `MUAZcd` (`UpdateConversation`, `[null, [["title"]], [c_id, title]]` or
+     `[null, [["pinned"]], [c_id, title|null, pinned]]`) / `GzXR5e`
+     (`DeleteConversation`, `[c_id]`): rename / pin / delete conversation.
    - Gems: optional Gem ID or `https://gemini.google.com/gem/<id>` URL bootstraps from the Gem page.
 
 4. **Outgoing image attachments (`content-push.googleapis.com/upload/` Scotty resumable upload)**
