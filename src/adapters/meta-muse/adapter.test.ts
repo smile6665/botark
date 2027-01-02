@@ -237,6 +237,38 @@ describe('MuseAdapter approvals', () => {
     expect(events.some((event) => event.type === 'message' && event.message.text === 'Hello')).toBe(true)
   })
 
+  it('forwards every growing snapshot of a long Muse reply before the final message', async () => {
+    const adapter = new MuseAdapter()
+    await adapter.ensureSession('acc_1')
+    const events: AdapterEvent[] = []
+    adapter.subscribe((event) => events.push(event))
+    let resolveSend!: (value: unknown) => void
+    rpcMock.mockImplementation((req: { method: string }) => req.method === 'chat.stream'
+      ? new Promise((resolve) => { resolveSend = resolve })
+      : Promise.resolve({}))
+    const send = adapter.sendMessage({ accountId: 'acc_1', conversationId: 'bot', text: 'hello' })
+    await vi.waitFor(() => expect(rpcMock).toHaveBeenCalledWith(expect.objectContaining({ method: 'chat.stream' })))
+    const sendId = rpcMock.mock.calls.find(([req]) => req.method === 'chat.stream')?.[0]?.sendId as string
+    const full = '你好，这是一段很长的 Muse 回复。' + '后续内容会继续追加。'.repeat(12)
+    for (let length = 1; length <= full.length; length += 1) {
+      mainEventListener?.({
+        type: 'stream', accountId: 'acc_1', conversationId: 'bot', sendId,
+        messageId: 'muse_native_long', text: full.slice(0, length), done: false
+      })
+    }
+    const deltas = events.filter((event) => event.type === 'message_delta').map((event) => event.type === 'message_delta' ? event.text : '')
+    expect(deltas[0]).toBe(full[0])
+    expect(deltas.at(-1)).toBe(full)
+    expect(deltas).toHaveLength(full.length)
+    mainEventListener?.({
+      type: 'stream', accountId: 'acc_1', conversationId: 'bot', sendId,
+      messageId: 'muse_native_long', text: full, done: true
+    })
+    resolveSend({ text: full, assistant_message_id: 'muse_native_long' })
+    await expect(send).resolves.toMatchObject({ messageId: sendId })
+    expect(events.some((event) => event.type === 'message' && event.message.text === full)).toBe(true)
+  })
+
   it('correlates acceptance and fallback delivery by send ID within the same conversation', async () => {
     const adapter = new MuseAdapter()
     await adapter.ensureSession('acc_1')
