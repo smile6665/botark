@@ -5,6 +5,7 @@ import { cn } from '@/lib/cn'
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, useBotStore } from '@/store/botStore'
 import { resolveThemeMode, usePrefsStore } from '@/store/prefsStore'
 import { t, useT } from '@/lib/i18n'
+import { WindowControlsEndProvider } from '@/components/layout/windowControls'
 
 interface AppShellProps {
   sidebar: ReactNode
@@ -40,8 +41,8 @@ function ClaudeCodeTitlebar() {
   return (
     <header
       className={cn(
-        'cc-chrome-bar drag-region flex shrink-0 items-center justify-between border-b px-3 text-xs select-none',
-        runtimePlatform === 'darwin' ? 'h-[46px] pl-[78px]' : 'h-[38px]'
+        'cc-chrome-bar drag-region window-controls-end flex shrink-0 items-center justify-between border-b px-3 text-xs select-none',
+        runtimePlatform === 'darwin' ? 'h-[46px] pl-[78px]' : 'window-controls-start h-[38px]'
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5">
@@ -220,7 +221,9 @@ export function AppShell({ sidebar, main, aside, asideOpen }: AppShellProps) {
 
         <div className="flex min-w-0 flex-1">
           <div className="flex min-w-0 flex-1 overflow-hidden bg-main">
-            <main className="flex min-w-0 flex-1 flex-col">{main}</main>
+            <main className="flex min-w-0 flex-1 flex-col">
+              <WindowControlsEndProvider end={!isClaude && !asideOpen}>{main}</WindowControlsEndProvider>
+            </main>
             {/* Keep the content at its final width while the edge moves. */}
             <aside
               aria-label={t('Bot details')}
@@ -239,7 +242,7 @@ export function AppShell({ sidebar, main, aside, asideOpen }: AppShellProps) {
                   asideOpen ? 'translate-x-0 opacity-100 duration-200' : 'translate-x-2 opacity-0 duration-150'
                 )}
               >
-                {aside}
+                <WindowControlsEndProvider end={!isClaude && asideOpen}>{aside}</WindowControlsEndProvider>
               </div>
             </aside>
           </div>

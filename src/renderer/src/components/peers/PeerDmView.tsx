@@ -13,6 +13,7 @@ import { PeerDmQueue } from './PeerDmQueue'
 import { peerConversation, usePeerMessageFocus } from './peerFocus'
 import { usePeerRoomPrefs } from './peerRoomPrefs'
 import { markPeerDmReadIfViewing } from './peerRoomRead'
+import { useWindowControlsEnd } from '@/components/layout/windowControls'
 
 /** Human DM. Remote text is shown as a message, not routed through a bot or a collaboration room. */
 export function PeerDmView({ peerId }: { peerId: string }) {
@@ -50,6 +51,7 @@ const PeerDmRow = memo(function PeerDmRow({ id, body, at, mine, showMarker }: {
 
 function PeerDmConversation({ peer }: { peer: PeerSyncPeerView }) {
   const tr = useT()
+  const windowControlsEnd = useWindowControlsEnd()
   const peerId = peer.peerId
   const state = usePeerSyncState()
   const messages = state?.transcripts[peerId] ?? NO_MESSAGES
@@ -102,7 +104,7 @@ function PeerDmConversation({ peer }: { peer: PeerSyncPeerView }) {
   }
   return (
     <div className="flex h-full min-h-0 flex-col bg-main">
-      <header className="flex items-center justify-between border-b border-line px-4 py-3">
+      <header className={cn('drag-region flex min-h-[52px] items-center justify-between border-b border-line px-4 py-3', windowControlsEnd && 'window-controls-end')}>
         <div>
           <h1 className="text-[15px] font-semibold text-ink">{peer.label || tr('Peer')}</h1>
           <p className="text-[12px] text-ink-secondary">
@@ -159,7 +161,7 @@ function PeerActions({ peer }: { peer: PeerSyncPeerView }) {
   const sync = getBridge()?.peerSync
   if (!sync) return null
   return (
-    <div className="flex gap-2">
+    <div className="no-drag flex gap-2">
       {peer.status === 'pending' && (
         <>
           <Button size="sm" variant="primary" onClick={() => void sync.accept(peer.peerId)}>{tr('Accept')}</Button>
