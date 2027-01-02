@@ -966,7 +966,19 @@ export async function streamChat(
         if (!id || doneIds.has(id)) break
         ensureBubble(id)
         const chunk = p['text']
-        appendLiveText(id, typeof chunk === 'string' ? chunk : '', e.seq)
+        if (typeof chunk === 'string' && chunk) {
+          appendLiveText(id, chunk, e.seq)
+        } else {
+          // Some gateway frames only carry the snapshot in display_text.
+          const snapshot = assistantTextFromPayload(p)
+          if (snapshot) {
+            const merged = mergeMonotonic(texts.get(id) ?? '', snapshot)
+            texts.set(id, merged)
+            const live = liveTexts.get(id) ?? { text: '', deltas: [] }
+            if (merged.length >= live.text.length) live.text = merged
+            liveTexts.set(id, live)
+          }
+        }
         clearSettle()
         clearGrace()
         pushUpdate(id, false)

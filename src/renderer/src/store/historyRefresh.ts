@@ -8,7 +8,7 @@ export const HISTORY_FOCUS_MIN_GAP_MS = 5_000
 export const HISTORY_POLL_INTERVAL_MS = 30_000
 export const LIVE_STREAM_FRESH_MS = 60_000
 
-const LIVE_STREAM_PLATFORMS: ReadonlySet<PlatformId> = new Set(['grok', 'dot', 'cue', 'ds-bot'])
+const LIVE_STREAM_PLATFORMS: ReadonlySet<PlatformId> = new Set(['grok', 'dot', 'cue', 'ds-bot', 'meta-muse'])
 const MAX_TRACKED_BOTS = 512
 
 export function hasLiveHistoryStream(platformId: PlatformId): boolean {

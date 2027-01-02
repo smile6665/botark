@@ -504,6 +504,27 @@ describe('Muse session lifecycle', () => {
     }))
   })
 
+  it('applies display_text snapshots from passive text_append frames that omit payload.text', async () => {
+    await manager.ensure('direct-bot', 'account')
+    const internals = manager as unknown as {
+      sessions: Map<string, { activeSessionId?: string }>
+      onChatWatchEvent(accountId: string, event: { name: string; payload: object }): void
+    }
+    internals.sessions.get('account')!.activeSessionId = 'direct'
+    const listener = vi.fn()
+    manager.onEvent(listener)
+
+    internals.onChatWatchEvent('account', {
+      name: 'delta.text_append', payload: { session_id: 'direct', message_id: 'web-snap', user_message_id: 'u1', display_text: 'Hel' }
+    })
+    internals.onChatWatchEvent('account', {
+      name: 'delta.text_append', payload: { session_id: 'direct', message_id: 'web-snap', user_message_id: 'u1', display_text: 'Hello' }
+    })
+    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'stream', messageId: 'muse_native_web-snap', text: 'Hello', done: false
+    }))
+  })
+
   it('sends a stable UUID node_id instead of accountId on the hook fallback (#255 review)', async () => {
     vi.stubEnv('BOTHUB_MUSE_TRANSPORT', 'hook')
     mocks.getCookies.mockResolvedValue([hatch('signed-in')])

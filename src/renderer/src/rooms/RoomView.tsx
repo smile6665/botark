@@ -34,6 +34,7 @@ import { resizeComposerTextarea } from '@/lib/composerAutosize'
 import { focusRoomMessage, ROOM_FOCUS_EVENT, takeRoomMessageFocus } from './roomFocus'
 import { JumpToLatest } from '@/components/chat/JumpToLatest'
 import { MarkdownText } from '@/components/chat/MarkdownText'
+import { StreamingReplyText } from '@/components/chat/StreamingReplyText'
 import { MessageTime } from '@/components/chat/MessageTime'
 import { useTranscriptFollow } from '@/components/chat/useTranscriptFollow'
 import { MediaPreview } from '@/components/chat/MediaPreview'
@@ -694,7 +695,9 @@ export const RoomMessageRow = memo(function RoomMessageRow({
             </div>
           </div>
           <div className="px-5 py-4 text-[14px] leading-[23px] text-ink">
-            {cleanText && <MarkdownText text={cleanText} onFileLinkClick={onFileLinkClick} />}
+            {cleanText && (isLive
+              ? <StreamingReplyText text={cleanText} streaming onFileLinkClick={onFileLinkClick} />
+              : <MarkdownText text={cleanText} onFileLinkClick={onFileLinkClick} />)}
             {media}
             {preview}
           </div>
@@ -733,7 +736,9 @@ export const RoomMessageRow = memo(function RoomMessageRow({
 
         {cleanText && (
           <div className="rounded-2xl bg-bubble px-4 py-3 text-[14px] leading-[22px] text-ink">
-            <MarkdownText text={cleanText} onFileLinkClick={onFileLinkClick} />
+            {isLive
+              ? <StreamingReplyText text={cleanText} streaming onFileLinkClick={onFileLinkClick} />
+              : <MarkdownText text={cleanText} onFileLinkClick={onFileLinkClick} />}
           </div>
         )}
         {media}

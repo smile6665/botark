@@ -92,6 +92,7 @@
   --animate-mark-pop: mark-pop 430ms var(--ease-spring-pop) both;
   --animate-typing: typing 1.2s ease-in-out infinite;
   --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-stream-caret: stream-caret 1s steps(1, end) infinite;
   --animate-grok-breathe: grok-breathe 3.8s ease-in-out infinite;
   --animate-grok-working: grok-working 1.8s ease-in-out infinite;
   --animate-grok-poke: grok-poke 640ms var(--ease-spring-pop) both;
@@ -195,6 +196,16 @@
     }
     to {
       background-position: -50% 0;
+    }
+  }
+  @keyframes stream-caret {
+    0%,
+    49% {
+      opacity: 1;
+    }
+    50%,
+    100% {
+      opacity: 0;
     }
   }
   @keyframes grok-breathe {
@@ -341,6 +352,17 @@
   background-clip: text;
   color: transparent;
   animation: var(--animate-shimmer);
+}
+
+@utility stream-caret {
+  display: inline-block;
+  width: 0.12em;
+  height: 1em;
+  margin-left: 0.12em;
+  border-radius: 1px;
+  background: currentColor;
+  vertical-align: text-bottom;
+  animation: var(--animate-stream-caret);
 }
 
 /* Electron window chrome helpers (no-ops in a regular browser). */

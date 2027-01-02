@@ -15,6 +15,7 @@ import { SwitchPill } from '@/components/ui/Controls'
 import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { MarkdownText } from './MarkdownText'
+import { StreamingReplyText } from './StreamingReplyText'
 import { getMessageMedia, looksLikeAudio, MediaPreview, UserAttachmentItem, WorkspaceImage } from './MediaPreview'
 import type { NativeDocumentTarget } from './NativeDocumentDialog'
 import { SessionInteractiveCard } from './SessionInteractiveCard'
@@ -38,6 +39,8 @@ interface MessageBubbleProps {
   accountLabel?: string
   secretByToolCallId?: ReadonlyMap<string, DsBotSecretRequestView>
   onRetry?: (messageId: string) => void
+  /** True while this bubble is the live assistant reply still receiving tokens. */
+  streaming?: boolean
 }
 
 function DeliveryState({
@@ -936,7 +939,8 @@ export const MessageBubble = memo(function MessageBubble({
   isLastInRun,
   accountLabel,
   secretByToolCallId,
-  onRetry
+  onRetry,
+  streaming = false
 }: MessageBubbleProps) {
   useDesktopLocale()
   const fallbackBot = useBotStore((s) => (bot ? undefined : s.bots.find((b) => b.id === original.botId)))
@@ -1065,6 +1069,7 @@ export const MessageBubble = memo(function MessageBubble({
 
   const isLongMarkdownReport =
     !mine &&
+    !streaming &&
     message.text.length > 360 &&
     (/(^|\n)#{1,4}\s+|\n\|.+\|\n|```/.test(message.text) || message.text.length > 800)
   const reportTitleMatch = !mine ? /^(?:---[\s\S]*?---\s*)?#+\s+(.+)$/m.exec(message.text) : null
@@ -1187,8 +1192,9 @@ export const MessageBubble = memo(function MessageBubble({
                 !articleExpanded && message.text.length > 720 && 'max-h-[340px] overflow-hidden'
               )}
             >
-              <MarkdownText
+              <StreamingReplyText
                 text={message.text}
+                streaming={streaming}
                 suppressWorkspaceImages={media.length > 0}
                 onLinkClick={handleMarkdownLinkClick}
                 onFileLinkClick={handleFileLinkClick}
@@ -1232,8 +1238,9 @@ export const MessageBubble = memo(function MessageBubble({
             {mine ? (
               message.text
             ) : (
-              <MarkdownText
+              <StreamingReplyText
                 text={message.text}
+                streaming={streaming}
                 suppressWorkspaceImages={media.length > 0}
                 onLinkClick={handleMarkdownLinkClick}
                 onFileLinkClick={handleFileLinkClick}

@@ -2365,6 +2365,24 @@ describe('Muse room late thread sync and mid-reply stall recovery', () => {
     await expect(turn).resolves.toMatchObject({ text: 'ABC' })
   })
 
+  it('streams display_text snapshots when a text_append frame omits payload.text', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_snap', message_id: 'usr_snap' }) })
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'sess_snap', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    fake.pushChatEvent('delta.text_append', { session_id: 'sess_snap', message_id: 'bot_snap', display_text: 'Hel' }, 1)
+    await tick(0)
+    fake.pushChatEvent('delta.text_append', { session_id: 'sess_snap', message_id: 'bot_snap', display_text: 'Hello' }, 2)
+    await tick(0)
+    expect(updates.map((u) => u.text)).toEqual(expect.arrayContaining(['Hel', 'Hello']))
+    fake.pushChatEvent('delta.message_done', {
+      session_id: 'sess_snap', message_id: 'bot_snap', status: 'completed', display_text: 'Hello'
+    }, 3)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({ text: 'Hello' })
+  })
+
   it('keeps waiting without polling history while a tool or approval blocks the turn', async () => {
     fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_block', message_id: 'usr_b' }) })
     fake.historyPayload = {
