@@ -2365,6 +2365,31 @@ describe('Muse room late thread sync and mid-reply stall recovery', () => {
     await expect(turn).resolves.toMatchObject({ text: 'ABC' })
   })
 
+  it('emits every growing snapshot of a long streamed reply before completion', async () => {
+    fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_long', message_id: 'usr_long' }) })
+    turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
+      text: 'hi', nodeId: 'dev', sessionId: 'sess_long', threadSync: true, allowLateThreadSync: true
+    }, (u) => updates.push(u), { signal: controller.signal, settleMs: 1500, timeoutMs: 60_000 })
+    await tick(0)
+    const full = '你好，这是一段很长的 Muse 回复。' + '后续内容会继续追加。'.repeat(20)
+    for (let index = 0; index < full.length; index += 1) {
+      fake.pushChatEvent('delta.text_append', {
+        session_id: 'sess_long', message_id: 'bot_long', parent_message_id: 'usr_long', text: full[index]!
+      }, index + 1)
+      await tick(0)
+    }
+    const liveTexts = updates.filter((update) => !update.done).map((update) => update.text)
+    expect(liveTexts[0]).toBe(full[0])
+    expect(liveTexts.at(-1)).toBe(full)
+    expect(liveTexts).toHaveLength(full.length)
+    expect(liveTexts.every((text, index) => text === full.slice(0, index + 1))).toBe(true)
+    fake.pushChatEvent('delta.message_done', {
+      session_id: 'sess_long', message_id: 'bot_long', status: 'completed', display_text: full
+    }, full.length + 1)
+    await tick(1500)
+    await expect(turn).resolves.toMatchObject({ text: full })
+  })
+
   it('streams display_text snapshots when a text_append frame omits payload.text', async () => {
     fake.plans.send.push({ ack: Promise.resolve({ session_id: 'sess_snap', message_id: 'usr_snap' }) })
     turn = streamChat(fake as unknown as MuseNativeGateway, channel, {
