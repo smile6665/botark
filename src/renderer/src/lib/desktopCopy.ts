@@ -1,4 +1,5 @@
 import { usePrefsStore, type Locale } from '@/store/prefsStore'
+import { FO_ERROR_KEYS } from '@shared/fo'
 import { desktopNotices } from './desktopNotices'
 import { translate } from './i18n'
 import { JA } from '@shared/i18n.ja'
@@ -54,14 +55,40 @@ const noticePatterns = Object.entries(desktopNotices).flatMap(([zh, en]) => {
   return [{ fixedLength: literal.length, regex: new RegExp('^'+parts.map(escapeRe).join('([\\s\\S]*?)')+'$'), slots, en }]
 }).sort((a, b) => b.fixedLength - a.fixedLength)
 
+const FO_ERROR_KEY_SET: ReadonlySet<string> = new Set(FO_ERROR_KEYS)
+const ACCEPTED_THEN_FAILED_ZH = '已送达，但等待回复时出错；重发前先确认对方是否已回复'
+const ACCEPTED_THEN_FAILED_EN = 'Delivered, but waiting for the reply failed. Check for a reply before sending again.'
+
+/**
+ * Fo main-process and adapter errors are English i18n keys. Translate exact
+ * matches (and the accepted-then-failed wrapper around them) in every
+ * non-English locale, including Simplified Chinese.
+ */
+function localizeFoError(diagnostic: string, locale: Locale): string | undefined {
+  if (locale === 'en') return undefined
+  const trimmed = diagnostic.trim()
+  if (FO_ERROR_KEY_SET.has(trimmed)) return translate(locale, trimmed)
+  for (const prefix of [ACCEPTED_THEN_FAILED_ZH, ACCEPTED_THEN_FAILED_EN]) {
+    if (!trimmed.startsWith(`${prefix}（`) || !trimmed.endsWith('）')) continue
+    const inner = trimmed.slice(prefix.length + 1, -1).trim()
+    if (!FO_ERROR_KEY_SET.has(inner)) return undefined
+    const outer = locale === 'zh' ? ACCEPTED_THEN_FAILED_ZH : translate(locale, ACCEPTED_THEN_FAILED_EN)
+    return `${outer}（${translate(locale, inner)}）`
+  }
+  return undefined
+}
+
 /** At a diagnostic display boundary, localize only known app copy, never arbitrary text. */
 export function desktopNotice(value: string): string
 export function desktopNotice(value: string | undefined): string | undefined
 export function desktopNotice(value: string | null | undefined): string | null | undefined
 export function desktopNotice(value: string | null | undefined): string | null | undefined {
   const noticeLocale = usePrefsStore.getState().locale
-  if (!value || noticeLocale === 'zh') return value
+  if (!value) return value
   const diagnostic = value.replace(/^Error invoking remote method ['"](?:botark|bothub):[^'"]+['"]:\s*(?:Error:\s*)?/, '')
+  const foLocalized = localizeFoError(diagnostic, noticeLocale)
+  if (foLocalized !== undefined) return foLocalized
+  if (noticeLocale === 'zh') return value
   if (/\p{Script=Han}/u.test(value)) {
     const exact = Object.hasOwn(desktopNotices, diagnostic) ? desktopNotices[diagnostic] : undefined
     if (exact) return englishDictionary(noticeLocale, exact) ?? exact

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { DispatchAuditEntry } from '@shared/dispatchMcp'
+import { canonicalDispatchTargetId, type DispatchAuditEntry } from '@shared/dispatchMcp'
 import type { DispatchAuditInput } from './dispatchAuditLog'
 import {
   generateDispatchToken,
@@ -67,13 +67,17 @@ describe('Dispatch MCP additive Cloudflare Access enforcement (#245)', () => {
       },
       getPolicy: (category) => (category === 'send' ? 'ask' : 'allow'),
       listAgents: async (targets) =>
-        targets.map((t) => ({
-          ...t,
-          id: `${t.accountId}:${t.agentId}`,
-          name: t.agentId,
-          description: '',
-          accountLabel: 'Grok'
-        })),
+        targets.map((t) => {
+          const id = canonicalDispatchTargetId(t)
+          return {
+            id,
+            name: id.split(':').at(-1) ?? id,
+            description: '',
+            accountLabel: 'Grok',
+            kind: 'bot' as const,
+            platformId: 'grok'
+          }
+        }),
       requestApproval,
       runTask,
       onAudit: (entry: DispatchAuditInput) => {
@@ -106,7 +110,7 @@ describe('Dispatch MCP additive Cloudflare Access enforcement (#245)', () => {
     )
     expect(listed.status).toBe(200)
     expect(parseTool(listed.body)).toEqual({
-      agents: [{ id: 'acc-1:agent-research', name: 'agent-research', description: '' }]
+      agents: [{ id: 'acc-1:agent-research', name: 'agent-research', description: '', kind: 'bot', platform: 'grok' }]
     })
 
     // 5. Valid Access + valid Bearer + out-of-scope target -> still blocked by token scope.

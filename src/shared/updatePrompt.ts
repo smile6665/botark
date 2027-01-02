@@ -14,6 +14,31 @@ export const RELEASE_NOTES_MAX_LENGTH = 8_000
 export const RELEASE_NOTES_RAW_MAX_LENGTH = 32 * 1024
 export const UPDATE_PROMPT_SNOOZE_MS = 24 * 60 * 60 * 1000
 export const UPDATE_PREFERENCES_FILE = 'update-preferences.json'
+export const UPDATE_CHECK_PREFERENCES_FILE = 'update-check-preferences.json'
+
+export interface UpdateCheckPreferences {
+  /** Whether BotArk checks GitHub Releases automatically in the background (default: true). */
+  autoCheckForUpdates: boolean
+}
+
+export const DEFAULT_UPDATE_CHECK_PREFERENCES: Readonly<UpdateCheckPreferences> = {
+  autoCheckForUpdates: true
+}
+
+/**
+ * Strict validator for the on-disk automatic-update-check preferences file.
+ * Corrupt, unknown, or wrongly-typed payloads return null so callers fall back to `true`.
+ */
+export function parseUpdateCheckPreferences(raw: unknown): UpdateCheckPreferences | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (key !== 'version' && key !== 'autoCheckForUpdates') return null
+  }
+  if (record['version'] !== undefined && record['version'] !== 1) return null
+  if (typeof record['autoCheckForUpdates'] !== 'boolean') return null
+  return { autoCheckForUpdates: record['autoCheckForUpdates'] }
+}
 
 export type UpdatePromptPhase = 'available' | 'downloading' | 'downloaded' | 'installing' | 'opened-release' | 'error'
 

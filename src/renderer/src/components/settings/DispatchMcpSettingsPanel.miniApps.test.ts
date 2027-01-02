@@ -352,12 +352,24 @@ describe('DispatchMcpSettingsPanel mini apps management', () => {
       digest: apps.find((a) => a.id === 'draft-app')!.digest
     })
 
-    // Delete app.
+    // Delete app: icon-only trigger arms a visible two-step confirm before firing deleteMiniApp.
     const updatedRow = allNodes(container).find(
       (n) => n.nodeName === 'LI' && n.attributes['data-mini-app-row'] === 'draft-app'
     )!
-    await click(findButton(updatedRow, 'Delete')!)
-    expect(requests).toContainEqual({ op: 'deleteMiniApp', appId: 'draft-app' })
+    const deleteTrigger = allNodes(updatedRow).find(
+      (n) => n.nodeName === 'BUTTON' && n.attributes['aria-label'] === 'Delete mini app Draft App'
+    )
+    expect(deleteTrigger).toBeDefined()
+    expect(deleteTrigger!.attributes['title']).toBe('Delete mini app Draft App')
+    expect(deleteTrigger!.textContent.trim()).toBe('')
+    await click(deleteTrigger!)
+    expect(requests.filter((r) => r.op === 'deleteMiniApp')).toEqual([])
+
+    const armedRow = allNodes(container).find(
+      (n) => n.nodeName === 'LI' && n.attributes['data-mini-app-row'] === 'draft-app'
+    )!
+    await click(findButton(armedRow, 'Confirm delete')!)
+    expect(requests.filter((r) => r.op === 'deleteMiniApp')).toEqual([{ op: 'deleteMiniApp', appId: 'draft-app' }])
     expect(container.textContent).not.toContain('Draft App')
     expect(consoleError).not.toHaveBeenCalled()
   })

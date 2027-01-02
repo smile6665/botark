@@ -688,6 +688,24 @@ final class MobileP1Tests: XCTestCase {
         )
     }
 
+    func testRoomEligibilityEmptyStateNamesTodayInsteadOfOrcaAcrossLocales() throws {
+        let key = "No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Today bots can't join collaboration rooms yet)."
+        let expected: [String: String] = [
+            "en": "No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Today bots can't join collaboration rooms yet).",
+            "zh-Hans": "暂无可用成员，请先在电脑端 BotArk 连接至少两个智能体（Today Bot 暂不支持协作群聊）。",
+            "ja": "ルームに参加できる接続済みのデスクトップ Bot がありません。BotArk デスクトップで 2 つ以上の Bot を接続してください（Today Bot はコラボレーションルームにまだ対応していません）。",
+            "ko": "대화방에 넣을 수 있는 연결된 데스크톱 Bot이 없어요. BotArk 데스크톱에서 Bot을 두 개 이상 연결해 주세요(Today Bot은 아직 협업 대화방에 참여할 수 없어요)."
+        ]
+        for (language, copy) in expected {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            let localized = bundle.localizedString(forKey: key, value: nil, table: nil)
+            XCTAssertEqual(localized, copy, "Unexpected \(language) room empty-state copy")
+            XCTAssertTrue(localized.contains("Today"))
+            XCTAssertFalse(localized.contains("Orca"))
+        }
+    }
+
     // MARK: - Helpers
 
     private static func makeDesktop() -> PairedDesktopInfo {

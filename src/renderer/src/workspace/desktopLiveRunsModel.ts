@@ -116,6 +116,24 @@ export function resolveDesktopRunTarget(run: DesktopLiveRunView, lookup: Desktop
 }
 
 /**
+ * Resolve the renderer-local account powering a desktop Live Run so the overview can show
+ * quota headroom next to running work without exposing account ids over the main IPC projection.
+ */
+export function resolveDesktopRunAccountId(
+  run: DesktopLiveRunView,
+  lookup: DesktopRunTargetLookup
+): string | undefined {
+  const target = resolveDesktopRunTarget(run, lookup)
+  if (target.kind === 'bot') return target.bot?.activeAccountId || undefined
+  const room = target.room
+  if (!room) return undefined
+  const member =
+    (run.botId ? room.members.find((candidate) => candidate.botId === run.botId) : undefined) ??
+    room.members.find((candidate) => candidate.platform === run.platformId)
+  return member?.accountId || undefined
+}
+
+/**
  * Navigate to the run's 1:1 bot chat or collaboration room. Returns `false` (without
  * navigating) when the bot or room was deleted so the panel can show a localized notice.
  */

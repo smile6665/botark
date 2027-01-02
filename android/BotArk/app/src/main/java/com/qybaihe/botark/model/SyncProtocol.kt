@@ -78,10 +78,10 @@ enum class PlatformId(
             this == QWEN || this == DOUBAO || this == GEMINI || this == GEMINI_WEB
 
     // Mirrors desktop supportsCollabRooms (src/renderer/src/rooms/model.ts):
-    // Orca and Today are 1-1 only and cannot join collaboration rooms; qwen,
+    // Today is 1-1 only and cannot join collaboration rooms; Orca, qwen,
     // doubao, gemini, and gemini-web can.
     val supportsCollabRooms: Boolean
-        get() = this != ORCA && this != TODAY
+        get() = this != TODAY
 
     val defaultHomeUrl: String
         get() = when (this) {

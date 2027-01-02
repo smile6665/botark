@@ -2,13 +2,15 @@ import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Activity, CheckCircle2, Loader2, ShieldCheck, XCircle } from 'lucide-react'
 import type { MihomoNodeItem, MihomoStatusView, MuseProxyConfigInput, MuseProxyMode, MuseProxyTestResult, MuseProxyView } from '@shared/ipc'
+import { redactProxyCredentials, type PlatformConnectivityResult } from '@shared/platformConnectivity'
 import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { TextInput } from '@/components/ui/Field'
 import { Select } from '@/components/ui/Select'
 import { RefreshButton } from '@/components/muse/RefreshButton'
 import { getBridge } from '@/lib/bridge'
-import { t } from '@/lib/i18n'
+import { formatConnectivitySummary } from '@/lib/connectivityCopy'
+import { t, useT } from '@/lib/i18n'
 import { useBotStore } from '@/store/botStore'
 
 const MODES: Array<{ value: MuseProxyMode; label: () => string }> = [
@@ -185,6 +187,7 @@ export function ProxySection({ accountId }: { accountId: string }) {
 
 function AccountProxySection({ accountId }: { accountId: string }) {
   useDesktopLocale()
+  const tr = useT()
   const platformId = useBotStore((s) => s.accounts[accountId]?.platformId)
   const [view, setView] = useState<MuseProxyView | null>(null)
   const [mode, setMode] = useState<MuseProxyMode>('direct')
@@ -196,6 +199,8 @@ function AccountProxySection({ accountId }: { accountId: string }) {
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<MuseProxyTestResult | null>(null)
+  const [probing, setProbing] = useState(false)
+  const [probeResult, setProbeResult] = useState<PlatformConnectivityResult | null>(null)
   const [error, setError] = useState<string>()
   const [hint, setHint] = useState<string>()
   const [mihomoStatus, setMihomoStatus] = useState<MihomoStatusView | null>(null)
@@ -204,6 +209,7 @@ function AccountProxySection({ accountId }: { accountId: string }) {
   const accounts = useBotStore((s) => s.accounts)
   const refreshRequest = useRef(0)
   const mutationRequest = useRef(0)
+  const probeRequest = useRef(0)
   const mutating = useRef(false)
   const mounted = useRef(false)
 
@@ -221,6 +227,9 @@ function AccountProxySection({ accountId }: { accountId: string }) {
     }
     const version = ++refreshRequest.current
     const current = () => mounted.current && refreshRequest.current === version && !mutating.current
+    probeRequest.current++
+    setProbing(false)
+    setProbeResult(null)
     setLoading(true)
     setError(undefined)
     setTestResult(null)
@@ -256,6 +265,7 @@ function AccountProxySection({ accountId }: { accountId: string }) {
     return () => {
       refreshRequest.current++
       mutationRequest.current++
+      probeRequest.current++
       mutating.current = false
     }
   }, [refresh])
@@ -285,9 +295,35 @@ function AccountProxySection({ accountId }: { accountId: string }) {
     password: password || undefined
   })
 
+  const runConnectivityProbe = async () => {
+    const muse = getBridge()?.muse
+    if (!muse?.testPlatformConnectivity || !platformId || probing || saving || testing) return
+    const version = ++probeRequest.current
+    const current = () => mounted.current && probeRequest.current === version
+    setProbing(true)
+    setProbeResult(null)
+    try {
+      const res = await muse.testPlatformConnectivity(accountId, platformId)
+      if (current()) setProbeResult(res)
+    } catch (err) {
+      if (current()) {
+        setProbeResult({
+          ok: false,
+          platformId,
+          egress: 'direct',
+          reason: 'network',
+          detail: redactProxyCredentials(err instanceof Error ? err.message : String(err)),
+          checkedAt: Date.now()
+        })
+      }
+    } finally {
+      if (mounted.current) setProbing(false)
+    }
+  }
+
   const runTest = async () => {
     const muse = getBridge()?.muse
-    if (!muse?.testProxy || testing || saving) return
+    if (!muse?.testProxy || testing || saving || probing) return
     const draft = buildDraftInput()
     const validationError = validateProxyDraft(draft)
     if (validationError) {
@@ -320,7 +356,7 @@ function AccountProxySection({ accountId }: { accountId: string }) {
 
   const save = async () => {
     const muse = getBridge()?.muse
-    if (!muse?.setProxy || saving || testing) return
+    if (!muse?.setProxy || saving || testing || probing) return
     const draft = buildDraftInput()
     const validationError = validateProxyDraft(draft)
     if (validationError) {
@@ -419,7 +455,7 @@ function AccountProxySection({ accountId }: { accountId: string }) {
   return (
     <Section
       title={t('Account proxy')}
-      action={<RefreshButton loading={loading} disabled={saving || testing} onClick={() => void refresh()} />}
+      action={<RefreshButton loading={loading} disabled={saving || testing || probing} onClick={() => void refresh()} />}
     >
       {error && <p className="pb-1 text-[12px] text-status-error">{desktopNotice(error)}</p>}
       {hint && <p className="pb-1 text-[12px] text-ink-secondary">{desktopNotice(hint)}</p>}
@@ -562,12 +598,29 @@ function AccountProxySection({ accountId }: { accountId: string }) {
             </span>
           </div>
         )}
+        {probeResult && (
+          <div
+            data-testid="platform-connectivity-result"
+            className={
+              probeResult.ok
+                ? 'flex items-center gap-1.5 rounded-lg border border-status-online/30 bg-status-online/10 px-2.5 py-1.5 text-[11.5px] text-status-online-ink'
+                : 'flex items-start gap-1.5 rounded-lg border border-status-error/30 bg-status-error/10 px-2.5 py-1.5 text-[11.5px] text-status-error'
+            }
+          >
+            {probeResult.ok ? (
+              <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            ) : (
+              <XCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            )}
+            <span className="min-w-0 break-words">{formatConnectivitySummary(probeResult, tr)}</span>
+          </div>
+        )}
         <div className="flex items-center gap-1.5">
           {getBridge()?.muse?.testProxy && (
             <Button
               size="sm"
               variant="ghost"
-              disabled={testing || saving}
+              disabled={testing || saving || probing}
               onClick={() => void runTest()}
               className="flex-1"
             >
@@ -579,10 +632,26 @@ function AccountProxySection({ accountId }: { accountId: string }) {
               {testing ? desktopCopy("检测中…", "Testing…") : desktopCopy("测试延迟", "Test delay")}
             </Button>
           )}
+          {getBridge()?.muse?.testPlatformConnectivity && platformId && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={probing || saving || testing}
+              onClick={() => void runConnectivityProbe()}
+              className="flex-1"
+            >
+              {probing ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden />
+              ) : (
+                <Activity className="size-3.5" aria-hidden />
+              )}
+              {probing ? tr('connectivity.testing') : tr('connectivity.test')}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="secondary"
-            disabled={saving || testing}
+            disabled={saving || testing || probing}
             onClick={() => void save()}
             className="flex-1"
           >

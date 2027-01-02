@@ -129,10 +129,14 @@ export interface MuseQuotaSummary {
   rateLimited: boolean
 }
 
-/** Normalize Unix seconds or milliseconds to epoch milliseconds. */
+const MAX_EPOCH_MS = 8_640_000_000_000_000
+
+/** Normalize Unix seconds or milliseconds to epoch milliseconds, rejecting non-positive/invalid values. */
 export function normalizeResetEpochMs(value: number | null | undefined): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined
-  return value < 1_000_000_000_000 ? Math.round(value * 1000) : Math.round(value)
+  const ms = value < 1_000_000_000_000 ? Math.round(value * 1000) : Math.round(value)
+  if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_EPOCH_MS) return undefined
+  return ms
 }
 
 const EXHAUSTED_QUOTA_STATUS_RE = /\b(?:exhausted|depleted|insufficient|blocked|over_limit|rate_limited|limited)\b/i
@@ -180,14 +184,17 @@ export function summarizeMuseQuotaSnapshot(snap: MuseQuotaSnapshot | null | unde
     }
   }
   const percentUsed = Math.max(0, Math.min(100, Number.isFinite(usage.percentUsed) ? usage.percentUsed : 0))
-  const remainingRatio = Math.round(Math.max(0, Math.min(1, (100 - percentUsed) / 100)) * 10_000) / 10_000
+  // Classify against the unrounded remaining fraction so 99.6% used stays "low" with quota left,
+  // then round only for presentation. (Rounding to 100% used must never manufacture exhausted.)
+  const rawRemaining = Math.max(0, Math.min(1, (100 - percentUsed) / 100))
+  const remainingRatio = Math.round(rawRemaining * 10_000) / 10_000
   const exhausted =
     rateLimited ||
     percentUsed >= 100 ||
-    remainingRatio <= 0 ||
+    rawRemaining <= 0 ||
     EXHAUSTED_QUOTA_STATUS_RE.test(usage.quotaStatus)
   return {
-    level: exhausted ? 'exhausted' : remainingRatio <= LOW_QUOTA_REMAINING_RATIO ? 'low' : 'ok',
+    level: exhausted ? 'exhausted' : rawRemaining <= LOW_QUOTA_REMAINING_RATIO ? 'low' : 'ok',
     remainingRatio,
     ...(resetAt !== undefined ? { resetAt } : {}),
     ...(tierName ? { tierName } : {}),

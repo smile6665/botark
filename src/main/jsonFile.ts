@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -88,11 +88,22 @@ export class JsonStoreReadError extends Error {
   }
 }
 
-function moveAside(path: string): void {
+function readRegularFile(path: string): string {
+  if (!lstatSync(path).isFile()) throw new Error('Expected a regular file')
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK)
   try {
-    renameSync(path, `${path}.corrupt-${Date.now()}`)
-  } catch {
-    /* best effort */
+    if (!fstatSync(fd).isFile()) throw new Error('Expected a regular file')
+    return readFileSync(fd, 'utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function moveAside(path: string, strict: boolean): void {
+  try {
+    renameSync(path, `${path}.corrupt-${Date.now()}${strict ? '-' + randomUUID() : ''}`)
+  } catch (error) {
+    if (strict) throw new JsonStoreReadError(path, error)
   }
 }
 
@@ -100,12 +111,13 @@ function moveAside(path: string): void {
  * Read JSON. A file that does not parse or has the wrong shape is moved
  * aside (kept for recovery). A file that exists but cannot be read throws
  * JsonStoreReadError: returning the fallback there made the next
- * read-modify-write replace every entry.
+ * read-modify-write replace every entry. Strict mode also refuses symlinks
+ * and requires the recovery rename to succeed before returning a fallback.
  */
-export function readJsonFile<T>(path: string, fallback: T, isValid: (raw: unknown) => boolean): T {
+export function readJsonFile<T>(path: string, fallback: T, isValid: (raw: unknown) => boolean, { strict = false } = {}): T {
   let text: string
   try {
-    text = readFileSync(path, 'utf8')
+    text = strict ? readRegularFile(path) : readFileSync(path, 'utf8')
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return fallback
     throw new JsonStoreReadError(path, err)
@@ -114,10 +126,10 @@ export function readJsonFile<T>(path: string, fallback: T, isValid: (raw: unknow
   try {
     raw = JSON.parse(text) as unknown
   } catch {
-    moveAside(path)
+    moveAside(path, strict)
     return fallback
   }
   if (isValid(raw)) return raw as T
-  moveAside(path)
+  moveAside(path, strict)
   return fallback
 }

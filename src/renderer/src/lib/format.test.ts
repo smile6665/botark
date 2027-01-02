@@ -1,5 +1,34 @@
-import { describe, expect, it } from 'vitest'
-import { previewTextSnippet } from './format'
+import { describe, expect, it, vi } from 'vitest'
+import { formatMessageTime, formatMessageTimeFull, previewTextSnippet } from './format'
+
+describe('message timestamp formatters', () => {
+  it('reuses Intl.DateTimeFormat instances per locale and options', () => {
+    const ts = new Date(2026, 4, 3, 9, 7).getTime()
+    const later = ts + 3 * 86_400_000
+    const nextYear = ts + 366 * 86_400_000
+    // Warm every (locale, options) pair before counting constructions.
+    expect(formatMessageTimeFull(ts, 'en')).toBe(new Intl.DateTimeFormat('en', { dateStyle: 'full', timeStyle: 'short' }).format(ts))
+    expect(formatMessageTime(ts, 'en', later)).toContain(new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(ts))
+    expect(formatMessageTime(ts, 'en', nextYear)).toContain(new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(ts))
+
+    const construct = vi.spyOn(Intl, 'DateTimeFormat')
+    try {
+      for (let row = 0; row < 200; row++) {
+        formatMessageTimeFull(ts + row, 'en')
+        formatMessageTime(ts, 'en', later)
+        formatMessageTime(ts, 'en', nextYear)
+      }
+      expect(construct).not.toHaveBeenCalled()
+
+      // A new locale gets its own cached formatter, then reuses it too.
+      formatMessageTimeFull(ts, 'ja')
+      formatMessageTimeFull(ts, 'ja')
+      expect(construct).toHaveBeenCalledTimes(1)
+    } finally {
+      construct.mockRestore()
+    }
+  })
+})
 
 describe('previewTextSnippet', () => {
   it('collapses whitespace identically to a full replace for short and multiline text', () => {

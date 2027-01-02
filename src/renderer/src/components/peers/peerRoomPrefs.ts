@@ -10,7 +10,7 @@ export interface PeerRoomAppearance {
 interface PeerRoomPrefsState {
   /** Local-only pin state for remote PeerSync group rooms. */
   pinned: Record<string, boolean>
-  /** Last read inbound transcript timestamp per room. */
+  /** Last read inbound transcript timestamp per room id, or per `dm:<peerId>` for a person. */
   lastRead: Record<string, number>
   appearance: Record<string, PeerRoomAppearance | undefined>
   togglePinned: (roomId: string) => void

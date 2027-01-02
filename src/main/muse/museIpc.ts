@@ -1,4 +1,5 @@
 import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { assertAttachedWindowSender } from '../ipcSenderGuard'
 import {
   MUSE_CHANNELS,
   type MuseEnsureRequest,
@@ -8,6 +9,7 @@ import {
   type WebViewBounds
 } from '@shared/ipc'
 import { WebContentsViewManager } from '../webContentsViewManager'
+import type { MuseNativeClient } from '../muse-native'
 import { MuseSessionManager } from './museSessionManager'
 import {
   applyProxyToPartition,
@@ -39,17 +41,29 @@ import {
   setMihomoAccountHooks
 } from './mihomoManager'
 import type { MihomoConfigInput, MuseProxyView } from '@shared/ipc'
+import { probeAccountPlatformConnectivityDeduped } from '../platformConnectivityProbe'
 import { rebindGrokAccountWatch } from '../grok/grokWatchManager'
 import { rebindDotAccountNetwork } from '../dot/dotClient'
 import { cancelHarkWatch } from '../hark/harkClient'
+import { handleDispatchAccountPurged } from '../mcp/dispatchIpc'
 
 const managers = new Map<number, MuseSessionManager>()
+const windows = new Map<number, BrowserWindow>()
 
 export function disposeAllMuseManagers(): void {
   for (const mgr of managers.values()) {
     mgr.destroyAll()
   }
   managers.clear()
+  windows.clear()
+}
+
+/**
+ * Repo-standard main-frame guard (shared helper in `ipcSenderGuard.ts`):
+ * only the attached primary desktop window's main frame may invoke.
+ */
+function assertMainFrameSender(event: IpcMainInvokeEvent | undefined): void {
+  assertAttachedWindowSender(event, windows)
 }
 
 function rebindNonMuseAccountStreams(accountId: string): void {
@@ -69,8 +83,10 @@ export function attachMuseSessionManager(window: BrowserWindow, views: WebConten
   // TypeError: Object has been destroyed (seen on app quit).
   const senderId = window.webContents.id
   managers.set(senderId, manager)
+  windows.set(senderId, window)
   window.on('closed', () => {
     managers.delete(senderId)
+    windows.delete(senderId)
     manager.destroyAll()
   })
 
@@ -83,7 +99,25 @@ export function attachMuseSessionManager(window: BrowserWindow, views: WebConten
   return manager
 }
 
+/**
+ * Shared native Muse client for main-process-only delegation (Dispatch MCP, #376).
+ * Returns `undefined` when no desktop window owns a Muse session manager (fail closed).
+ */
+export function getSharedMuseNativeClient(accountId: string): MuseNativeClient | undefined {
+  for (const manager of managers.values()) return manager.nativeClient(accountId)
+  return undefined
+}
+
+/** True while the desktop Muse session manager has an interactive turn in flight on `sessionId`. */
+export function isSharedMuseSessionBusy(accountId: string, sessionId: string): boolean {
+  for (const manager of managers.values()) {
+    if (manager.hasActiveTurnOnSession(accountId, sessionId)) return true
+  }
+  return false
+}
+
 function managerFor(event: IpcMainInvokeEvent): MuseSessionManager {
+  assertMainFrameSender(event)
   const manager = managers.get(event.sender.id)
   if (!manager) throw new Error('Muse sessions are not available for this sender')
   return manager
@@ -155,6 +189,9 @@ export function registerMuseIpc(): void {
   ipcMain.handle(MUSE_CHANNELS.signOut, async (event, accountId: unknown) => {
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     await managerFor(event).signOut(accountId)
+    // Strip every Dispatch target for this account (fresh bot + continuable conversations) so
+    // re-signing into the same slot never silently re-arms previously allowlisted targets (#376).
+    await handleDispatchAccountPurged(accountId)
   })
 
   ipcMain.handle(MUSE_CHANNELS.openLogin, async (event, request: unknown) => {
@@ -178,11 +215,23 @@ export function registerMuseIpc(): void {
   ipcMain.handle(MUSE_CHANNELS.cancelLogin, async (event, accountId: unknown) => {
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     await managerFor(event).cancelLogin(accountId)
+    // `cancelLogin` wipes the account partition just like `signOut`; drop its Dispatch targets too.
+    await handleDispatchAccountPurged(accountId)
   })
 
   ipcMain.handle(MUSE_CHANNELS.getQuota, async (event, accountId: unknown) => {
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     return managerFor(event).getQuota(accountId)
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.getBackgroundOnline, async (event, accountId: unknown) => {
+    if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
+    return managerFor(event).getBackgroundOnline(accountId)
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.setBackgroundOnline, async (event, accountId: unknown, enabled: unknown) => {
+    if (typeof accountId !== 'string' || typeof enabled !== 'boolean') throw new TypeError('Invalid arguments')
+    return managerFor(event).setBackgroundOnline(accountId, enabled)
   })
 
   ipcMain.handle(MUSE_CHANNELS.refreshQuota, async (event, accountId: unknown) => {
@@ -310,7 +359,8 @@ export function registerMuseIpc(): void {
     return managerFor(event).syncIdentity(accountId)
   })
 
-  ipcMain.handle(MUSE_CHANNELS.getProxy, async (_event, accountId: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.getProxy, async (event, accountId: unknown) => {
+    assertMainFrameSender(event)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     return getProxyView(accountId)
   })
@@ -347,7 +397,8 @@ export function registerMuseIpc(): void {
     })
   })
 
-  ipcMain.handle(MUSE_CHANNELS.testProxy, async (_event, accountId: unknown, config?: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.testProxy, async (event, accountId: unknown, config?: unknown) => {
+    assertMainFrameSender(event)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     if (config !== undefined && (!config || typeof config !== 'object')) {
       throw new TypeError('Invalid proxy config')
@@ -355,29 +406,45 @@ export function registerMuseIpc(): void {
     return testAccountProxy(accountId, config as MuseProxyConfig | undefined)
   })
 
-  ipcMain.handle(MUSE_CHANNELS.listProxyPool, async () => {
+  ipcMain.handle(MUSE_CHANNELS.testPlatformConnectivity, async (event, accountId: unknown, platformId: unknown) => {
+    assertMainFrameSender(event)
+    if (typeof accountId !== 'string' || !accountId.trim() || accountId.length > 256) {
+      throw new TypeError('Invalid accountId')
+    }
+    if (typeof platformId !== 'string' || !platformId.trim() || platformId.length > 64) {
+      throw new TypeError('Invalid platformId')
+    }
+    return probeAccountPlatformConnectivityDeduped(accountId, platformId)
+  })
+
+  ipcMain.handle(MUSE_CHANNELS.listProxyPool, async (event) => {
+    assertMainFrameSender(event)
     return listProxyPool()
   })
 
-  ipcMain.handle(MUSE_CHANNELS.testProxyPool, async (_event, ids?: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.testProxyPool, async (event, ids?: unknown) => {
+    assertMainFrameSender(event)
     if (ids !== undefined && !Array.isArray(ids)) throw new TypeError('Invalid pool item ids')
     const filtered = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : undefined
     return testProxyPoolItems(filtered)
   })
 
-  ipcMain.handle(MUSE_CHANNELS.importProxyPool, async (_event, rawText: unknown, defaultMode: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.importProxyPool, async (event, rawText: unknown, defaultMode: unknown) => {
+    assertMainFrameSender(event)
     if (typeof rawText !== 'string') throw new TypeError('Invalid proxy pool text')
     const mode: Exclude<MuseProxyMode, 'direct'> =
       defaultMode === 'http' || defaultMode === 'https' || defaultMode === 'socks5h' ? defaultMode : 'socks5'
     return importProxyPool(rawText, mode)
   })
 
-  ipcMain.handle(MUSE_CHANNELS.removeProxyPoolItem, async (_event, id: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.removeProxyPoolItem, async (event, id: unknown) => {
+    assertMainFrameSender(event)
     if (typeof id !== 'string') throw new TypeError('Invalid pool item id')
     return removeProxyPoolItem(id)
   })
 
-  ipcMain.handle(MUSE_CHANNELS.clearProxyPool, async () => {
+  ipcMain.handle(MUSE_CHANNELS.clearProxyPool, async (event) => {
+    assertMainFrameSender(event)
     return clearProxyPool()
   })
 
@@ -486,7 +553,8 @@ export function registerMuseIpc(): void {
     })
   })
 
-  ipcMain.handle(MUSE_CHANNELS.openExternal, async (_event, url: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.openExternal, async (event, url: unknown) => {
+    assertMainFrameSender(event)
     if (typeof url !== 'string' || !/^https:\/\/(muse\.ai|www\.muse\.ai)(\/|$)/i.test(url)) {
       throw new TypeError('Only https://muse.ai URLs can be opened')
     }
@@ -494,7 +562,8 @@ export function registerMuseIpc(): void {
     return { ok: true as const }
   })
 
-  ipcMain.handle(MUSE_CHANNELS.openHttps, async (_event, url: unknown) => {
+  ipcMain.handle(MUSE_CHANNELS.openHttps, async (event, url: unknown) => {
+    assertMainFrameSender(event)
     if (typeof url !== 'string' || !/^https:\/\//i.test(url)) {
       throw new TypeError('Only https URLs can be opened')
     }

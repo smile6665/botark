@@ -542,7 +542,7 @@ describe('Area 1: Account Login Trust, Online Sync & Multi-Account Isolation', (
   })
 
   it('E2E-T2-A1-07: Dot Web Login Slow /dots Load vs Session Capture Race (#269)', async () => {
-    registerDotIpc()
+    registerDotIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const accountId = 'acc_dot_slow_load_269'
     const botId = 'bot_dot_269'
     const dotAdapter = new DotAdapter()

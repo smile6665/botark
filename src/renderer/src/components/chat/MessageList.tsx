@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ChevronUp } from 'lucide-react'
+import { ChevronUp } from 'lucide-react'
 import type { DsBotSecretRequestView } from '@shared/ipc'
 import { DsBotSecretRequestCard } from '@/components/dsbot/DsBotSecretCard'
 import { planDsBotSecretPlacements } from '@/components/dsbot/dsBotSecretPlacement'
@@ -11,6 +11,7 @@ import { useDsBotSecretsStore } from '@/store/dsBotSecretsStore'
 import { prefersReducedMotion } from '@/store/prefsStore'
 import { useBotStore } from '@/store/botStore'
 import type { Bot, BotAccount, ChatMessage } from '@/types'
+import { JumpToLatest } from './JumpToLatest'
 import { MessageBubble } from './MessageBubble'
 import { TypingIndicator } from './TypingIndicator'
 import { plural, useT } from '@/lib/i18n'
@@ -184,7 +185,6 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
   const runMetaById = useRef(new Map<string, RunMeta>())
   const dayStartCache = useRef(new Map<number, number>())
   const previous = useRef({ lastMessage, count: messages.length })
-  const unseenLabel = plural(t, unseen, 'New message', '{n} new messages')
 
   const updateScrollState = useCallback((view: HTMLDivElement) => {
     const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < STICKY_THRESHOLD_PX
@@ -368,20 +368,7 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
         </ol>
       </div>
       {away && (
-        <button
-          type="button"
-          onClick={jumpToLatest}
-          aria-label={unseen > 0 ? unseenLabel : t('Jump to latest')}
-          className={cn(
-            'press absolute bottom-3 left-1/2 flex h-8 -translate-x-1/2 animate-pop-lift items-center gap-1.5 rounded-full shadow-float',
-            unseen > 0
-              ? 'bg-accent-600 px-3 text-[13px] text-white hover:bg-accent-700'
-              : 'w-8 justify-center border-[0.5px] border-line-strong bg-main text-ink-secondary hover:text-ink'
-          )}
-        >
-          <ArrowDown className="size-4" aria-hidden />
-          {unseen > 0 && <span className="tabular-nums">{unseenLabel}</span>}
-        </button>
+        <JumpToLatest unseen={unseen} onClick={jumpToLatest} />
       )}
     </div>
   )

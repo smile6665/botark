@@ -19,6 +19,7 @@ const UNSUPPORTED_REASONS: Record<Exclude<PlatformId, IsolatedPlatformId>, strin
   dot: 'Dot and native Codex sessions keep tools and persistent rooms or threads.',
   'ds-bot': 'DS Bot is a multi-protocol agent with tools, approvals, and a live feed.',
   'gemini-web': 'Gemini Web reuses Google account threads and web tools. It has no history-free isolated call.',
+  fo: 'Fo runs stateful Wajo MCP conversations that can place calls, send email, and make purchases.',
   grok: 'Grok Bot is a remote agent harness with tools, approvals, and a background transcript watch.',
   hark: 'Hark reuses a project conversation and returns tool calls.',
   hermes: 'Hermes is a gateway agent with sessions, tools, and command approvals.',

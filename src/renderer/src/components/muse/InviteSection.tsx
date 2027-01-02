@@ -1,9 +1,11 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { Check, Copy, Link2 } from "lucide-react"
 import type { MuseInviteSnapshot } from "@shared/ipc"
 import { EmptyLine, Section } from "@/components/info/Section"
 import { Button } from "@/components/ui/Button"
 import { TextInput } from "@/components/ui/Field"
+import { IconButton } from "@/components/ui/IconButton"
 import { RefreshButton } from "@/components/muse/RefreshButton"
 import { getBridge } from "@/lib/bridge"
 import { t } from "@/lib/i18n"
@@ -139,13 +141,21 @@ function AccountInviteSection({ accountId }: { accountId: string }) {
                 <p className="mt-0.5 text-[11px] text-ink-secondary">{desktopCopy("剩余次数 ", "Remaining ")}{remaining}</p>
               )}
             </div>
-            <div className="flex shrink-0 flex-col gap-1.5">
-              <Button size="sm" disabled={!snap.code} onClick={() => void copy("code")}>
-                {copied === "code" ? desktopCopy("已复制", "Copied") : desktopCopy("复制码", "Copy Code")}
-              </Button>
-              <Button size="sm" disabled={!snap.code && !snap.inviteLink} onClick={() => void copy("share")}>
-                {copied === "share" ? desktopCopy("已复制", "Copied") : desktopCopy("复制分享", "Copy share link")}
-              </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <IconButton
+                label={copied === "code" ? t('Copied') : t('Copy Code')}
+                disabled={!snap.code}
+                onClick={() => void copy("code")}
+              >
+                {copied === "code" ? <Check className="text-status-online" /> : <Copy />}
+              </IconButton>
+              <IconButton
+                label={copied === "share" ? t('Copied') : t('Copy share link')}
+                disabled={!snap.code && !snap.inviteLink}
+                onClick={() => void copy("share")}
+              >
+                {copied === "share" ? <Check className="text-status-online" /> : <Link2 />}
+              </IconButton>
             </div>
           </div>
           <div>

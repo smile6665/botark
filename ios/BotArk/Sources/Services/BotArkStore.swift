@@ -575,7 +575,12 @@ public final class BotArkStore {
     public func addStandaloneHermes(name: String, baseUrl: String, apiKey: String?, model: String?) async throws {
         let normalizedUrl = DirectHermesClient.normalizeBaseUrl(baseUrl)
         let (_, defaultModel) = try await directHermes.probe(baseUrl: normalizedUrl, apiKey: apiKey)
-        let finalModel = (model?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? model!.trimmingCharacters(in: .whitespacesAndNewlines) : defaultModel
+        let finalModel: String
+        if let trimmedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedModel.isEmpty {
+            finalModel = trimmedModel
+        } else {
+            finalModel = defaultModel
+        }
 
         let accountId = "acc_ios_hermes_\(UUID().uuidString.prefix(8).lowercased())"
         let botId = "bot_ios_hermes_\(UUID().uuidString.prefix(8).lowercased())"
@@ -626,9 +631,12 @@ public final class BotArkStore {
     public func addStandaloneWebBot(platformId: PlatformId, name: String, customUrl: String? = nil) -> SyncedBot {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName = trimmedName.isEmpty ? platformId.displayName : trimmedName
-        let rawUrl = (customUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? customUrl!.trimmingCharacters(in: .whitespacesAndNewlines)
-            : platformId.defaultHomeUrl
+        let rawUrl: String
+        if let trimmedUrl = customUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedUrl.isEmpty {
+            rawUrl = trimmedUrl
+        } else {
+            rawUrl = platformId.defaultHomeUrl
+        }
         let finalUrl = rawUrl.hasPrefix("http://") || rawUrl.hasPrefix("https://")
             ? rawUrl
             : "https://\(rawUrl)"
@@ -840,7 +848,7 @@ public final class BotArkStore {
         desktopCapabilities.contains(DesktopBridgeClient.roomCreateCapability)
     }
 
-    /// Synced desktop bots eligible for new collaboration rooms: excludes Orca
+    /// Synced desktop bots eligible for new collaboration rooms: excludes Today
     /// (1-1 only on desktop), phone-local standalone bots, and offline bots.
     public var eligibleRoomBots: [SyncedBot] {
         snapshot.bots.filter { bot in

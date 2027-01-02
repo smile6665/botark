@@ -1,16 +1,24 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { runIsolatedDispatch } from './bot-runner'
 
 describe('isolated dispatch timeout', () => {
   it('aborts a hanging model call and returns a clear timeout', async () => {
-    const started = Date.now()
-    await expect(runIsolatedDispatch({
-      roomId: 'room-a',
-      messages: [{ roomId: 'room-a', from: 'p', body: 'hello' }],
-      timeoutMs: 30,
-      model: { complete: () => new Promise(() => undefined) }
-    })).rejects.toThrow(/timed out/)
-    expect(Date.now() - started).toBeLessThan(1000)
+    vi.useFakeTimers()
+    try {
+      const complete = vi.fn(() => new Promise<string>(() => undefined))
+      const run = runIsolatedDispatch({
+        roomId: 'room-a',
+        messages: [{ roomId: 'room-a', from: 'p', body: 'hello' }],
+        timeoutMs: 30,
+        model: { complete }
+      })
+      const rejected = expect(run).rejects.toThrow(/timed out/)
+      await vi.advanceTimersByTimeAsync(30)
+      await rejected
+      expect(complete).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('aborts the signal handed to the provider when the dispatch times out', async () => {

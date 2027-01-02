@@ -24,6 +24,7 @@ import type { Bot, BotAccount, ChatMessage } from '@/types'
 import { deriveRoomTasks } from '@/workspace/roomTasks'
 import {
   createMobileSnapshotBuilder,
+  isDesktopOnlyMobilePlatform,
   mapRoomReferencesForMobile,
   resolveMediaForMobile
 } from './mobileSnapshotBuilder'
@@ -36,6 +37,7 @@ function buildReferenceSnapshot(approvals: Record<string, HermesApprovalView[]>)
   const s = useBotStore.getState()
   const accounts: Record<string, MobileSyncedAccount> = {}
   for (const [id, acc] of Object.entries(s.accounts)) {
+    if (isDesktopOnlyMobilePlatform(acc.platformId)) continue
     accounts[id] = {
       id: acc.id,
       platformId: acc.platformId,
@@ -45,7 +47,8 @@ function buildReferenceSnapshot(approvals: Record<string, HermesApprovalView[]>)
       statusDetail: acc.statusDetail
     }
   }
-  const bots = s.bots.map((b) => {
+  const desktopOnlyBots = new Set(s.bots.filter((b) => isDesktopOnlyMobilePlatform(b.platformId)).map((b) => b.id))
+  const bots = s.bots.filter((b) => !isDesktopOnlyMobilePlatform(b.platformId)).map((b) => {
     const botMsgs = s.messages[b.id] ?? []
     const lastMsgAt = botMsgs.length ? botMsgs[botMsgs.length - 1]!.createdAt : b.createdAt
     return {
@@ -65,6 +68,7 @@ function buildReferenceSnapshot(approvals: Record<string, HermesApprovalView[]>)
   })
   const messages: MobileWorkspaceSnapshot['messages'] = {}
   for (const [botId, list] of Object.entries(s.messages)) {
+    if (desktopOnlyBots.has(botId)) continue
     messages[botId] = list.slice(-60).map((m) => ({
       id: m.id,
       botId: m.botId,
@@ -175,7 +179,7 @@ function buildReferenceSnapshot(approvals: Record<string, HermesApprovalView[]>)
     version: 1,
     updatedAtMs: Date.now(),
     hostName: 'BotArk Desktop',
-    selectedBotId: s.selectedBotId,
+    selectedBotId: s.selectedBotId && desktopOnlyBots.has(s.selectedBotId) ? null : s.selectedBotId,
     groups: s.groups.map((g) => ({ id: g.id, name: g.name, collapsed: Boolean(s.collapsedGroups[g.id]) })),
     bots,
     accounts,
@@ -434,6 +438,43 @@ describe('createMobileSnapshotBuilder', () => {
     expect(orcaOnly.rooms?.[0]?.members.find((m) => m.botId === 'bot_gem')?.platformId).toBeUndefined()
     expect(orcaOnly.rooms?.[0]?.members.find((m) => m.botId === 'bot_qwen')?.platformId).toBeUndefined()
     expect(orcaOnly.rooms?.[0]?.members.find((m) => m.botId === 'bot_orca')?.platformId).toBe('orca')
+  })
+
+  it('keeps Fo bots, accounts, and messages out of mobile snapshots (closed-enum gating)', () => {
+    useBotStore.setState((s) => ({
+      accounts: {
+        ...s.accounts,
+        acc_fo: { id: 'acc_fo', platformId: 'fo', displayName: 'Fo', handle: 'Fo · Wajo', status: 'online' }
+      },
+      bots: [
+        ...s.bots,
+        {
+          id: 'bot_fo', name: 'Fo', emoji: '', description: '', platformId: 'fo' as const, groupId: 'grp',
+          accountIds: ['acc_fo'], activeAccountId: 'acc_fo', memory: [], notes: '', createdAt: 1, unread: 0
+        }
+      ],
+      messages: {
+        ...s.messages,
+        bot_fo: [{ id: 'fm1', botId: 'bot_fo', accountId: 'acc_fo', role: 'bot', text: 'From Fo', createdAt: 700 }]
+      },
+      selectedBotId: 'bot_fo'
+    }))
+
+    const snapshot = createMobileSnapshotBuilder()(undefined, {
+      acc_fo: [{ id: 'ap_fo', status: 'pending', title: 'Should not sync' }]
+    })
+    expect(snapshot).toEqual(buildReferenceSnapshot({
+      acc_fo: [{ id: 'ap_fo', status: 'pending', title: 'Should not sync' }]
+    }))
+    expect(snapshot.bots.some((b) => b.id === 'bot_fo')).toBe(false)
+    expect(snapshot.accounts['acc_fo']).toBeUndefined()
+    expect(snapshot.messages['bot_fo']).toBeUndefined()
+    expect(snapshot.approvals?.['acc_fo']).toBeUndefined()
+    expect(snapshot.selectedBotId).toBeNull()
+    // Even a fully-capable client never receives the `fo` platform id.
+    const fullCaps = mobilePlatformsForCapabilities({ supportsOrcaPlatform: true, supportsExtendedPlatforms: true })
+    expect(fullCaps.has('fo' as MobilePlatformId)).toBe(false)
+    expect(JSON.stringify(snapshot)).not.toContain('"platformId":"fo"')
   })
 
   it('syncs bounded per-room memory across snapshot patches, legacy strips, and transcript resets', () => {

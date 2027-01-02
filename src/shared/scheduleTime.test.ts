@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   computeNextRunAt,
   isValidTimeZone,
@@ -150,15 +150,31 @@ describe('computeNextRunAt: daily, weekdays, weekly & cron in IANA zones', () =>
     expect(computeNextRunAt({ kind: 'cron', expression: '0 0 31 2 *' }, 'UTC', ref)).toBeNull()
   })
 
-  it('finds Feb 29 across 8-year century non-leap gaps quickly', () => {
-    const start = performance.now()
-    expect(computeNextRunAt({ kind: 'cron', expression: '0 0 29 2 *' }, 'UTC', Date.parse('2096-02-29T00:00:00Z'))).toBe(
-      '2104-02-29T00:00:00.000Z'
-    )
-    expect(computeNextRunAt({ kind: 'cron', expression: '0 0 29 2 *' }, 'UTC', Date.parse('2097-01-01T00:00:00Z'))).toBe(
-      '2104-02-29T00:00:00.000Z'
-    )
-    expect(performance.now() - start).toBeLessThan(250)
+  it('finds Feb 29 across 8-year century non-leap gaps in O(months), not O(days)', () => {
+    // `nextCronMs` constructs `new Date(dayCursor)` once per cursor step: month
+    // fast-skips need ~96 steps per 8-year gap, a day-by-day scan needs ~2,922.
+    const RealDate = globalThis.Date
+    let cursorSteps = 0
+    const CountingDate = new Proxy(RealDate, {
+      construct(target, args: unknown[]) {
+        if (args.length === 1 && typeof args[0] === 'number') cursorSteps += 1
+        return Reflect.construct(target, args)
+      }
+    })
+    vi.stubGlobal('Date', CountingDate)
+    try {
+      expect(computeNextRunAt({ kind: 'cron', expression: '0 0 29 2 *' }, 'UTC', Date.parse('2096-02-29T00:00:00Z'))).toBe(
+        '2104-02-29T00:00:00.000Z'
+      )
+      expect(computeNextRunAt({ kind: 'cron', expression: '0 0 29 2 *' }, 'UTC', Date.parse('2097-01-01T00:00:00Z'))).toBe(
+        '2104-02-29T00:00:00.000Z'
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    // Two 8-year searches: ~95 skipped months + 8 matching Februaries stepped by day
+    // (~314 steps each), far below the ~5,844 steps a day-by-day scan of all months takes.
+    expect(cursorSteps).toBeLessThan(1_000)
   })
 
   it('rejects sloppy ISO strings and rollover calendar dates for once schedules', () => {

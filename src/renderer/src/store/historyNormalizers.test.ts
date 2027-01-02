@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
 import { orcaHash, orcaHistoryHash } from '@shared/orcaHistory'
+import { MessageBubble } from '@/components/chat/MessageBubble'
 import type { ChatMessage } from '@/types'
-import { mergeHydratedMessages, orcaHistory, reconcileOrcaHistory, visibleGeminiWebMessages } from './historyNormalizers'
+import { geminiWebHistory, mergeHydratedMessages, orcaHistory, reconcileOrcaHistory, visibleGeminiWebMessages } from './historyNormalizers'
 
 function referenceMatchesHydratedOrcaMessage(prev: ChatMessage, item: ChatMessage, sessionId?: string): boolean {
   if (prev.role !== item.role || prev.text !== item.text) return false
@@ -349,5 +352,75 @@ describe('Gemini Web refresh and live reply identity', () => {
     const fallbackRemote = msg('remote_q1', '测试一下', 36000, 'user')
     expect(mergeHydratedMessages([queuedPrompt], [fallbackRemote]).map((m) => m.id))
       .toEqual(['remote_q1'])
+  })
+})
+
+describe('geminiWebHistory FollowUp widgets (#342)', () => {
+  it('preserves draft-insert follow-up widgets and still parses leftover FollowUp tags', () => {
+    const fromProtocol = geminiWebHistory(
+      {
+        messages: [
+          {
+            id: 'rc_fu_1',
+            role: 'assistant',
+            text: 'OK',
+            createdAt: 1_700_000_000_000,
+            richWidgets: [
+              {
+                kind: 'gemini_web_follow_ups',
+                widgetId: 'geminiweb_followup_rc_fu_1',
+                items: [{ label: '需要继续吗？', query: '请继续。' }]
+              }
+            ]
+          }
+        ]
+      },
+      'bot_gw',
+      'acc_gw'
+    )
+    const fromRawTags = geminiWebHistory(
+      {
+        messages: [
+          {
+            id: 'rc_fu_2',
+            role: 'assistant',
+            text: 'OK\n<FollowUp label="需要继续吗？" query="请继续。"/>',
+            createdAt: 1_700_000_000_000
+          }
+        ]
+      },
+      'bot_gw',
+      'acc_gw'
+    )
+    expect(fromProtocol).toHaveLength(1)
+    expect(fromProtocol![0]!.richWidgets).toEqual([
+      {
+        kind: 'gemini_web_follow_ups',
+        widgetId: 'geminiweb_followup_rc_fu_1',
+        items: [{ label: '需要继续吗？', query: '请继续。' }]
+      }
+    ])
+    expect(fromRawTags![0]!.text).toBe('OK')
+    expect(fromRawTags![0]!.richWidgets).toEqual([
+      {
+        kind: 'gemini_web_follow_ups',
+        widgetId: 'rc_fu_2_followups',
+        items: [{ label: '需要继续吗？', query: '请继续。' }]
+      }
+    ])
+
+    const html = renderToStaticMarkup(
+      createElement(MessageBubble, {
+        message: fromProtocol![0]!,
+        isFirstInRun: true,
+        isLastInRun: true,
+        onRetry: vi.fn()
+      })
+    )
+    expect(html).toContain('OK')
+    expect(html).toContain('需要继续吗？')
+    expect(html).not.toContain('Send')
+    expect(html).not.toContain('&lt;FollowUp')
+    expect(html).not.toContain('<FollowUp')
   })
 })

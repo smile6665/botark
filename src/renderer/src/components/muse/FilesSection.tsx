@@ -10,6 +10,7 @@ import { cn } from '@/lib/cn'
 import { cleanSidebarError, isOnlineAccountStatus } from '@/lib/sidebarCompat'
 import { useBotStore } from '@/store/botStore'
 import { t } from '@/lib/i18n'
+import { IconButton } from '@/components/ui/IconButton'
 import type { MuseWorkspaceFile } from '../../../../main/muse-native/fs'
 
 type Filter = 'all' | 'pinned' | 'artifact' | 'library'
@@ -206,14 +207,14 @@ function InlineFilePreview({ accountId, file }: { accountId: string; file: MuseF
             }
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent-600 hover:bg-surface"
           >{desktopCopy("画布打开", "Canvas is open")}</button>}
-          <button
-            type="button"
+          <IconButton
+            label={downloading ? t('Downloading…') : t('Download')}
             disabled={downloading || (!path && !artifactId && !file.name)}
             onClick={() => void downloadFile()}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent-600 hover:bg-surface"
+            className="text-accent-600"
           >
-            <Download className="size-3" /> {downloading ? t('Downloading…') : t('Download')}
-          </button>
+            <Download />
+          </IconButton>
         </div>
       </div>
       {downloadError && <p className="text-status-error" role="alert">{desktopNotice(downloadError)}</p>}

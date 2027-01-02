@@ -10,9 +10,9 @@
  * 3. Shared macOS `Developer ID Application` code-signature detector for `updater.ts`.
  */
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, ipcMain, safeStorage } from 'electron'
+import { app, ipcMain, safeStorage, type BrowserWindow } from 'electron'
 import { PROMPT_TEMPLATES_FILE } from '@shared/promptTemplates'
 import { createMutex } from '@shared/proxyPool'
 import {
@@ -24,6 +24,7 @@ import {
   type VaultStatusRequest
 } from '@shared/ipc'
 import { readJsonFile, writeJsonAtomicAsync } from './jsonFile'
+import { assertPrimaryWindowSender } from './ipcSenderGuard'
 import { getProxyView, ProxyConfigUnreadableError } from './muse/accountProxy'
 import { nativeDisplayCopy } from './nativeDisplayCopy'
 import {
@@ -65,11 +66,12 @@ const AUDITED_STORES: ReadonlyArray<{ id: string; label: string; fileName: strin
   { id: 'credential-policies', label: '密码库访问范围策略', fileName: 'botark-credential-policies.json' },
   { id: 'credential-audit', label: '密码库使用审计日志', fileName: 'botark-credential-audit.json' },
   { id: 'mini-apps', label: '智能体小程序注册库', fileName: 'botark-mini-apps.json' },
+  { id: 'projects', label: '项目', fileName: 'projects.json' },
   { id: 'prompt-templates', label: '提示词模板库', fileName: PROMPT_TEMPLATES_FILE }
 ]
 
 const PLATFORM_SECURITY_SPECS: Record<
-  'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'qwen' | 'doubao' | 'orca' | 'today',
+  'meta-muse' | 'grok' | 'hark' | 'dot' | 'hermes' | 'antigravity' | 'cue' | 'ds-bot' | 'gemini' | 'gemini-web' | 'qwen' | 'doubao' | 'orca' | 'today' | 'fo',
   { transportProtocol: string; credentialIsolation: string }
 > = {
   'meta-muse': {
@@ -127,6 +129,10 @@ const PLATFORM_SECURITY_SPECS: Record<
   today: {
     transportProtocol: 'Today REST /v1/messages（Bearer 令牌 · 主进程代理转发）',
     credentialIsolation: 'Today 桌面应用签发的 OAuth 凭据经系统钥匙串保险箱加密保存（仅主进程持有）'
+  },
+  fo: {
+    transportProtocol: 'Fo MCP streamable HTTP (mcp.api.wajo.ai/fo · X-API-Key · main-process proxy)',
+    credentialIsolation: 'Wajo API key encrypted in the system-keychain vault (main process only)'
   }
 }
 
@@ -323,15 +329,16 @@ export function inspectMacCodeSignature(): Promise<MacSignatureInfo> {
   return signaturePromise
 }
 
-function countEntriesInStore(filePath: string): number {
+function countEntriesInStore(filePath: string, strict: boolean): number {
   try {
-    const parsed = readJsonFile<unknown>(filePath, null, (r) => r !== null && typeof r === 'object')
+    const parsed = readJsonFile<unknown>(filePath, null, (r) => r !== null && typeof r === 'object', { strict })
     if (!parsed) return 0
     if (Array.isArray(parsed)) return parsed.length
     const obj = parsed as Record<string, unknown>
     if (obj['accounts'] && typeof obj['accounts'] === 'object' && !Array.isArray(obj['accounts'])) {
       return Object.keys(obj['accounts'] as Record<string, unknown>).length
     }
+    if (Array.isArray(obj['projects'])) return obj['projects'].length
     if (Array.isArray(obj['templates'])) return obj['templates'].length
     return Object.keys(obj).length
   } catch {
@@ -353,7 +360,8 @@ function auditStoreFile(spec: { id: string; label: string; fileName: string }): 
     }
   }
   try {
-    const st = statSync(fullPath)
+    const st = lstatSync(fullPath)
+    if (!st.isFile()) throw new Error('Expected a regular file')
     const perm = st.mode & 0o777
     const ownerOnly = process.platform === 'win32' ? true : (perm & 0o077) === 0
     return {
@@ -363,7 +371,7 @@ function auditStoreFile(spec: { id: string; label: string; fileName: string }): 
       exists: true,
       modeOctal: `0${perm.toString(8)}`,
       ownerOnly,
-      entryCount: countEntriesInStore(fullPath)
+      entryCount: countEntriesInStore(fullPath, spec.id === 'projects')
     }
   } catch {
     return {
@@ -390,7 +398,8 @@ export function hardenVaultFilePermissions(): number {
     const fullPath = join(userDataDir(), name)
     if (!existsSync(fullPath)) continue
     try {
-      const st = statSync(fullPath)
+      const st = lstatSync(fullPath)
+      if (!st.isFile()) continue
       if ((st.mode & 0o077) !== 0) {
         chmodSync(fullPath, 0o600)
         repaired += 1
@@ -467,40 +476,46 @@ export async function getSecurityVaultStatus(
 
 let registered = false
 
-export function registerVaultIpc(): void {
+export function registerVaultIpc(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
 
-  ipcMain.handle(VAULT_CHANNELS.status, async (_event, request: unknown) => {
+  ipcMain.handle(VAULT_CHANNELS.status, async (event, request: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     const req =
       request && typeof request === 'object' ? (request as VaultStatusRequest) : {}
     return getSecurityVaultStatus(req)
   })
 
-  ipcMain.handle(VAULT_CHANNELS.getSecret, async (_event, key: unknown) => {
+  ipcMain.handle(VAULT_CHANNELS.getSecret, async (event, key: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof key !== 'string') throw new TypeError('Vault key required')
     return getVaultSecret(validatePublicKey(key))
   })
 
-  ipcMain.handle(VAULT_CHANNELS.setSecret, async (_event, key: unknown, value: unknown) => {
+  ipcMain.handle(VAULT_CHANNELS.setSecret, async (event, key: unknown, value: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof key !== 'string' || typeof value !== 'string') {
       throw new TypeError('Vault key and string value required')
     }
     return setVaultSecret(validatePublicKey(key), value)
   })
 
-  ipcMain.handle(VAULT_CHANNELS.deleteSecret, async (_event, key: unknown) => {
+  ipcMain.handle(VAULT_CHANNELS.deleteSecret, async (event, key: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof key !== 'string') throw new TypeError('Vault key required')
     await deleteVaultSecret(validatePublicKey(key))
     return { ok: true as const }
   })
 
-  ipcMain.handle(VAULT_CHANNELS.clearAll, async () => {
+  ipcMain.handle(VAULT_CHANNELS.clearAll, async (event) => {
+    assertPrimaryWindowSender(event, getWindow)
     await clearPublicVaultSecrets()
     return { ok: true as const }
   })
 
-  ipcMain.handle(VAULT_CHANNELS.hardenPermissions, async () => {
+  ipcMain.handle(VAULT_CHANNELS.hardenPermissions, async (event) => {
+    assertPrimaryWindowSender(event, getWindow)
     const repaired = hardenVaultFilePermissions()
     const status = await getSecurityVaultStatus()
     return { repaired, status }

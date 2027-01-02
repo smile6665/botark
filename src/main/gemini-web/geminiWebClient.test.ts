@@ -418,6 +418,36 @@ describe('Gemini Web StreamGenerate turns', () => {
     expect(inner[2].slice(0, 3)).toEqual(['c_new1234567890', 'r_1', 'rc_1'])
   })
 
+  it('emits FollowUp draft widgets as soon as the tag closes, even when visible text stays the same', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(streamResponse([
+      ")]}'\n\n" + wrb('hNvQHb', [[[['c_fu12345678901', 'r_fu', 'rc_fu']], ['OK']]]),
+      wrb('hNvQHb', [[[['c_fu12345678901', 'r_fu', 'rc_fu']], ['OK\n<FollowUp label="继续" query="请继续"/>']]])
+    ]))
+
+    const events: GeminiWebTurnEvent[] = []
+    await sendAndStreamGeminiWebMessage({
+      accountId: 'acct',
+      conversationId: 'bot-1',
+      clientMessageId: 'msg-fu',
+      text: 'Hi',
+      onEvent: (e) => events.push(e)
+    })
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'stream' && e.done)).toBe(true))
+
+    const liveWidget = events.find((e) =>
+      e.type === 'stream' && !e.done && e.richWidgets?.some((widget) => widget.kind === 'gemini_web_follow_ups')
+    )
+    expect(liveWidget).toMatchObject({
+      done: false,
+      text: 'OK',
+      richWidgets: [{
+        kind: 'gemini_web_follow_ups',
+        items: [{ label: '继续', query: '请继续' }]
+      }]
+    })
+  })
+
   it('rejects pre-acceptance HTTP errors without emitting accepted', async () => {
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
     fetchRpc.mockResolvedValueOnce(new Response('Rate limited', { status: 429 }))

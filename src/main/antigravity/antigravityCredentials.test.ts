@@ -249,10 +249,14 @@ const nonGoogleCookie: Cookie = {
 
 describe('Antigravity credential import IPC', () => {
   let handler: (event: unknown, request: unknown) => Promise<AntigravityAuthStatus>
-  const invoke = (rawInput: unknown, accountId = 'import') => handler({}, { accountId, rawInput })
+  const mainFrame = { id: 'main' }
+  const webContents = { id: 1, mainFrame, isDestroyed: () => false }
+  const primaryWindow = { isDestroyed: () => false, webContents }
+  const mainFrameEvent = { sender: webContents, senderFrame: mainFrame }
+  const invoke = (rawInput: unknown, accountId = 'import') => handler(mainFrameEvent, { accountId, rawInput })
 
   beforeAll(() => {
-    registerAntigravityIpc()
+    registerAntigravityIpc(() => primaryWindow as never)
     handler = handle.mock.calls.find(([channel]) => channel === ANTIGRAVITY_CHANNELS.importCredentials)?.[1]
   })
 

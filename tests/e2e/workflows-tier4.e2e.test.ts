@@ -64,8 +64,8 @@ describe('Tier 4: Real-World End-to-End Application Workflows', () => {
 
   it('E2E-T4-01: Complete Dual-Cue Onboarding, Clean Auth & Two-Room Collaboration', async (ctx) => {
     const cue = await probeCueContracts(ctx)
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string
@@ -347,8 +347,8 @@ describe('Tier 4: Real-World End-to-End Application Workflows', () => {
   it('E2E-T4-06: Adversarial Auth/Proxy Recovery During Multi-Account Operation', async (ctx) => {
     const cue = await probeCueContracts(ctx)
     cueServer = await createMockCueServer()
-    const registerCueIpc = cue.ipcMod.registerCueIpc as () => void
-    registerCueIpc()
+    const registerCueIpc = cue.ipcMod.registerCueIpc as (getWindow: () => Electron.BrowserWindow | null) => void
+    registerCueIpc(() => electronHarness.ensurePrimaryWindow() as unknown as Electron.BrowserWindow)
     const CUE_CHANNELS = ((await import('@shared/ipc')) as Record<string, unknown>).CUE_CHANNELS as Record<
       string,
       string

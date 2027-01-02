@@ -148,6 +148,10 @@ export class RoomHub {
     return { rooms, transcripts }
   }
 
+  has(roomId: string): boolean {
+    return this.store.get(roomId) !== null
+  }
+
   /** Single-room view without sorting or copying other rooms' transcripts. */
   roomView(roomId: string): PeerRoomView | null {
     const room = this.store.get(roomId)

@@ -11,8 +11,12 @@
  * unit-testable with recorded-shape fixtures.
  */
 
-import type { GeminiSearchWidget } from '@shared/gemini'
-import type { MuseMediaPartView, MuseToolCallView } from '@shared/ipc'
+import type { GeminiWebRichWidgetView, MuseMediaPartView, MuseToolCallView } from '@shared/ipc'
+import {
+  splitGeminiWebFollowUps,
+  withGeminiWebFollowUpsWidget,
+  type GeminiWebFollowUpsWidget
+} from '@shared/geminiWebMarkup'
 import {
   buildSapisidAuthHeader,
   googleAuthUserFromUrl,
@@ -305,7 +309,7 @@ export interface GeminiWebTranscriptMessage {
   thought?: string
   tools?: MuseToolCallView[]
   media?: MuseMediaPartView[]
-  richWidgets?: GeminiSearchWidget[]
+  richWidgets?: GeminiWebRichWidgetView[]
 }
 
 export interface GeminiWebConversationTranscript {
@@ -328,8 +332,13 @@ export interface GeminiWebTurnSnapshot {
   thought?: string
   tools: MuseToolCallView[]
   media: MuseMediaPartView[]
-  richWidgets: GeminiSearchWidget[]
+  richWidgets: GeminiWebRichWidgetView[]
   reportedModel?: string
+}
+
+export interface GeminiWebFollowUp {
+  label: string
+  query: string
 }
 
 export type GeminiWebTurnEvent = import('@shared/ipc').GeminiWebMainEvent & {
@@ -1557,6 +1566,496 @@ function stableShortHash(input: string): string {
  */
 const ANON_PRIMARY_CANDIDATE_KEY = 'anon'
 
+const MAX_FOLLOW_UPS = 12
+const MAX_FOLLOW_UP_TAG_CHARS = 4_096
+const MAX_FOLLOW_UP_LABEL_CHARS = 240
+const MAX_FOLLOW_UP_QUERY_CHARS = 1_000
+// Matches C0 controls (excluding \t/\n/\r which are collapsed by whitespace normalization),
+// DEL, and Unicode bidi override / isolate controls.
+// eslint-disable-next-line no-control-regex
+const FOLLOW_UP_CONTROL_AND_BIDI_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+const FOLLOW_UP_LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+function decodeFollowUpEntities(raw: string): string {
+  return raw
+    .replace(/&quot;|&#34;/gi, '"')
+    .replace(/&apos;|&#39;/gi, "'")
+    .replace(/&lt;|&#60;/gi, '<')
+    .replace(/&gt;|&#62;/gi, '>')
+    .replace(/&amp;|&#38;/gi, '&')
+}
+
+function truncateFollowUpSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  let end = maxChars
+  const code = text.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end--
+  return text.slice(0, end).trimEnd()
+}
+
+function sanitizeFollowUpText(raw: string, maxChars: number): string {
+  const cleaned = decodeFollowUpEntities(raw)
+    .replace(FOLLOW_UP_LONE_SURROGATE_RE, '')
+    .replace(FOLLOW_UP_CONTROL_AND_BIDI_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return truncateFollowUpSafe(cleaned, maxChars)
+}
+
+function parseFollowUpAttrs(rawAttrs: string): { label?: string; query?: string } {
+  const attrs: { label?: string; query?: string } = {}
+  let i = 0
+  while (i < rawAttrs.length) {
+    while (i < rawAttrs.length && /\s/.test(rawAttrs[i]!)) i++
+    const nameStart = i
+    while (i < rawAttrs.length && /[A-Za-z0-9_:-]/.test(rawAttrs[i]!)) i++
+    if (i === nameStart) {
+      i++
+      continue
+    }
+    const name = rawAttrs.slice(nameStart, i).toLowerCase()
+    while (i < rawAttrs.length && /\s/.test(rawAttrs[i]!)) i++
+    if (rawAttrs[i] !== '=') continue
+    i++
+    while (i < rawAttrs.length && /\s/.test(rawAttrs[i]!)) i++
+    let value = ''
+    const quote = rawAttrs[i]
+    if (quote === '"' || quote === "'") {
+      i++
+      const valStart = i
+      while (i < rawAttrs.length && rawAttrs[i] !== quote) i++
+      value = rawAttrs.slice(valStart, i)
+      if (i < rawAttrs.length && rawAttrs[i] === quote) i++
+    } else {
+      const valStart = i
+      while (i < rawAttrs.length && !/[\s/>]/.test(rawAttrs[i]!)) i++
+      value = rawAttrs.slice(valStart, i)
+    }
+    if (name === 'label') {
+      const cleaned = sanitizeFollowUpText(value, MAX_FOLLOW_UP_LABEL_CHARS)
+      if (cleaned) attrs.label = cleaned
+    } else if (name === 'query') {
+      const cleaned = sanitizeFollowUpText(value, MAX_FOLLOW_UP_QUERY_CHARS)
+      if (cleaned) attrs.query = cleaned
+    }
+  }
+  return attrs
+}
+
+function isFollowUpTagStart(text: string, index: number): boolean {
+  if (text[index] !== '<') return false
+  if (text.slice(index + 1, index + 9).toLowerCase() !== 'followup') return false
+  const next = text[index + 9]
+  return next === undefined || /[\s/>]/.test(next)
+}
+
+function isFenceAtLineStart(text: string, lineStart: number): boolean {
+  let indent = lineStart
+  while (indent < text.length && indent - lineStart < 3 && text[indent] === ' ') indent++
+  const ch = text[indent]
+  if (ch !== '`' && ch !== '~') return false
+  let count = 0
+  while (indent + count < text.length && text[indent + count] === ch) count++
+  return count >= 3
+}
+
+function findTagClose(text: string, start: number): { closeIdx: number; scannedEnd: number } {
+  let quote = ''
+  const limit = Math.min(text.length, start + MAX_FOLLOW_UP_TAG_CHARS)
+  for (let i = start; i < limit; i++) {
+    const ch = text[i]!
+    if (ch === '\n') {
+      const nextLine = i + 1
+      if (nextLine < text.length && (text[nextLine] === '\n' || text[nextLine] === '\r' || isFenceAtLineStart(text, nextLine))) {
+        return { closeIdx: -1, scannedEnd: i }
+      }
+    }
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '>') return { closeIdx: i, scannedEnd: i + 1 }
+    else if (ch === '<') return { closeIdx: -1, scannedEnd: i }
+  }
+  return { closeIdx: -1, scannedEnd: limit }
+}
+
+/**
+ * Matches a paired `</FollowUp>` closing tag only on the same line and without
+ * nested `<` tags or backticks so stray `<FollowUp>` mentions in prose can never
+ * swallow paragraphs or code fences.
+ */
+function findClosingFollowUpTag(text: string, from: number): { start: number; end: number } | null {
+  const limit = Math.min(text.length, from + MAX_FOLLOW_UP_TAG_CHARS)
+  for (let i = from; i < limit; i++) {
+    const ch = text[i]!
+    if (ch === '\n' || ch === '\r' || ch === '`') return null
+    if (ch === '<') {
+      if (text.slice(i + 1, i + 10).toLowerCase() !== '/followup') return null
+      let j = i + 10
+      while (j < limit && (text[j] === ' ' || text[j] === '\t')) j++
+      if (j < limit && text[j] === '>') return { start: i, end: j + 1 }
+      return null
+    }
+  }
+  return null
+}
+
+/** True when `text.slice(from)` could still complete into a valid single-line `</FollowUp>` chunk while streaming. */
+function couldBeIncompletePairedFollowUp(text: string, from: number): boolean {
+  if (text.length - from > MAX_FOLLOW_UP_TAG_CHARS) return false
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '\n' || ch === '\r' || ch === '`') return false
+    if (ch === '<') {
+      const tail = text.slice(i + 1).toLowerCase()
+      return '/followup'.startsWith(tail) || /^\/followup[ \t]*$/.test(tail)
+    }
+  }
+  return true
+}
+
+/**
+ * Removes trailing blank lines and line endings directly preceding a stripped
+ * standalone tag at the end of a message, while preserving trailing spaces on
+ * the last non-blank content line (e.g. Markdown hard breaks or fenced code).
+ */
+function stripTrailingBlankLines(text: string): string {
+  let end = text.length
+  while (end > 0) {
+    let nlStart = end
+    if (text[nlStart - 1] === '\n') {
+      nlStart--
+      if (nlStart > 0 && text[nlStart - 1] === '\r') nlStart--
+    } else {
+      break
+    }
+    end = nlStart
+    let lineStart = end
+    while (lineStart > 0 && text[lineStart - 1] !== '\n') lineStart--
+    let onlySpaces = true
+    for (let k = lineStart; k < end; k++) {
+      if (text[k] !== ' ' && text[k] !== '\t') {
+        onlySpaces = false
+        break
+      }
+    }
+    if (onlySpaces) end = lineStart
+    else break
+  }
+  return text.slice(0, end)
+}
+
+function skipLeadingBlankLines(text: string, from: number): number {
+  let cursor = from
+  while (cursor < text.length) {
+    let p = cursor
+    while (p < text.length && (text[p] === ' ' || text[p] === '\t')) p++
+    if (p < text.length && text[p] === '\r' && text[p + 1] === '\n') {
+      cursor = p + 2
+      continue
+    }
+    if (p < text.length && text[p] === '\n') {
+      cursor = p + 1
+      continue
+    }
+    break
+  }
+  return cursor
+}
+
+function isOnlyWhitespaceFrom(text: string, from: number): boolean {
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') return false
+  }
+  return true
+}
+
+function endsWithBlankLine(text: string): boolean {
+  if (!text.endsWith('\n')) return false
+  let p = text.length - 1
+  if (p > 0 && text[p - 1] === '\r') p--
+  let lineStart = p
+  while (lineStart > 0 && text[lineStart - 1] !== '\n') lineStart--
+  for (let k = lineStart; k < p; k++) {
+    if (text[k] !== ' ' && text[k] !== '\t') return false
+  }
+  return lineStart > 0
+}
+
+/**
+ * Strips Gemini Web's inline `<FollowUp label="..." query="..."/>` prompt-suggestion
+ * tags from assistant prose and returns them as structured follow-up items while
+ * preserving literal tags, whitespace, and hard breaks inside Markdown fenced or
+ * inline code blocks and surrounding prose.
+ */
+export function extractGeminiWebFollowUps(
+  rawText: string,
+  opts?: { streaming?: boolean }
+): { text: string; followUps: GeminiWebFollowUp[] } {
+  if (!rawText || !/<followup(?=$|[\s/>])/i.test(rawText)) {
+    return { text: rawText, followUps: [] }
+  }
+
+  const streaming = opts?.streaming === true
+  const followUps: GeminiWebFollowUp[] = []
+  const seen = new Set<string>()
+  let out = ''
+  let strippedAny = false
+  let i = 0
+  let atLineStart = true
+  let nextGt = rawText.indexOf('>')
+
+  const recordFollowUp = (label?: string, query?: string) => {
+    // Inputs are already entity-decoded and sanitized by parseFollowUpAttrs / innerText;
+    // only apply fallback length capping here so entities like &amp;lt; are never double-decoded.
+    const finalLabel = truncateFollowUpSafe((label || query || '').trim(), MAX_FOLLOW_UP_LABEL_CHARS)
+    const finalQuery = truncateFollowUpSafe((query || label || '').trim(), MAX_FOLLOW_UP_QUERY_CHARS)
+    if (!finalLabel && !finalQuery) return
+    const key = `${finalLabel}\0${finalQuery}`
+    if (seen.has(key) || followUps.length >= MAX_FOLLOW_UPS) return
+    seen.add(key)
+    followUps.push({ label: finalLabel, query: finalQuery })
+  }
+
+  // Cleans only whitespace immediately adjacent to a stripped tag at `[i, tagEnd)`,
+  // leaving fenced code blocks and prose hard breaks elsewhere untouched.
+  const stripTagRange = (tagEnd: number): boolean => {
+    strippedAny = true
+    const lastNl = out.lastIndexOf('\n')
+    const linePrefixStart = lastNl < 0 ? 0 : lastNl + 1
+    let prefixBlank = true
+    for (let k = linePrefixStart; k < out.length; k++) {
+      if (out[k] !== ' ' && out[k] !== '\t') {
+        prefixBlank = false
+        break
+      }
+    }
+
+    let afterSpaces = tagEnd
+    while (afterSpaces < rawText.length && (rawText[afterSpaces] === ' ' || rawText[afterSpaces] === '\t')) {
+      afterSpaces++
+    }
+    const afterIsNewline =
+      afterSpaces < rawText.length &&
+      (rawText[afterSpaces] === '\n' || (rawText[afterSpaces] === '\r' && rawText[afterSpaces + 1] === '\n'))
+    const afterNewlineEnd = !afterIsNewline
+      ? afterSpaces
+      : rawText[afterSpaces] === '\r' ? afterSpaces + 2 : afterSpaces + 1
+    const afterIsEof = afterSpaces === rawText.length
+    const trailingOnlyWs = isOnlyWhitespaceFrom(rawText, tagEnd)
+
+    if (prefixBlank && (afterIsNewline || afterIsEof)) {
+      out = out.slice(0, linePrefixStart)
+      if (trailingOnlyWs) {
+        out = stripTrailingBlankLines(out)
+        i = rawText.length
+        atLineStart = false
+        return true
+      }
+      let next = afterNewlineEnd
+      if (out.length === 0 || endsWithBlankLine(out)) {
+        next = skipLeadingBlankLines(rawText, next)
+      }
+      i = next
+      atLineStart = true
+      return false
+    }
+
+    if (prefixBlank) {
+      out = out.slice(0, linePrefixStart)
+      i = afterSpaces
+      atLineStart = false
+      return false
+    }
+
+    if (afterIsNewline || afterIsEof) {
+      let trimEnd = out.length
+      while (trimEnd > linePrefixStart && (out[trimEnd - 1] === ' ' || out[trimEnd - 1] === '\t')) {
+        trimEnd--
+      }
+      out = out.slice(0, trimEnd)
+      i = afterSpaces
+      atLineStart = false
+      return false
+    }
+
+    const prevSpace = out.length > linePrefixStart && (out[out.length - 1] === ' ' || out[out.length - 1] === '\t')
+    i = prevSpace ? afterSpaces : tagEnd
+    atLineStart = false
+    return false
+  }
+
+  while (i < rawText.length) {
+    // Preserve Markdown fenced code blocks (``` or ~~~).
+    if (atLineStart) {
+      let indent = i
+      while (indent < rawText.length && indent - i < 3 && rawText[indent] === ' ') indent++
+      const fenceCh = rawText[indent]
+      if (fenceCh === '`' || fenceCh === '~') {
+        let count = 0
+        while (indent + count < rawText.length && rawText[indent + count] === fenceCh) count++
+        if (count >= 3) {
+          const lineEnd = rawText.indexOf('\n', indent + count)
+          if (lineEnd < 0) {
+            out += rawText.slice(i)
+            break
+          }
+          let cursor = lineEnd + 1
+          let closed = false
+          while (cursor < rawText.length) {
+            const nextNl = rawText.indexOf('\n', cursor)
+            const endOfLine = nextNl < 0 ? rawText.length : nextNl
+            const line = rawText.slice(cursor, endOfLine).replace(/\r$/, '')
+            const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
+            cursor = nextNl < 0 ? rawText.length : nextNl + 1
+            if (closeMatch && closeMatch[1]![0] === fenceCh && closeMatch[1]!.length >= count) {
+              closed = true
+              break
+            }
+          }
+          out += rawText.slice(i, cursor)
+          i = cursor
+          atLineStart = true
+          if (!closed) break
+          continue
+        }
+      }
+    }
+
+    // Preserve inline code spans (`...`).
+    if (rawText[i] === '`') {
+      let ticks = 0
+      while (i + ticks < rawText.length && rawText[i + ticks] === '`') ticks++
+      const delim = '`'.repeat(ticks)
+      let closeIdx = rawText.indexOf(delim, i + ticks)
+      while (closeIdx >= 0) {
+        const after = closeIdx + ticks
+        if (rawText[after] !== '`') break
+        while (closeIdx < rawText.length && rawText[closeIdx] === '`') closeIdx++
+        closeIdx = rawText.indexOf(delim, closeIdx)
+      }
+      if (closeIdx >= 0) {
+        const segment = rawText.slice(i, closeIdx + ticks)
+        out += segment
+        i = closeIdx + ticks
+        atLineStart = segment.endsWith('\n')
+        continue
+      }
+      out += delim
+      i += ticks
+      atLineStart = false
+      continue
+    }
+
+    if (isFollowUpTagStart(rawText, i)) {
+      if (nextGt >= 0 && nextGt < i + 9) {
+        nextGt = rawText.indexOf('>', i + 9)
+      }
+      if (!streaming && nextGt < 0) {
+        // No closing '>' exists anywhere in the remainder of the text.
+        out += rawText.slice(i)
+        break
+      }
+      if (!streaming && nextGt >= i + 9 + MAX_FOLLOW_UP_TAG_CHARS) {
+        // Next '>' lies outside the max tag window; advance past `<FollowUp` in O(1)
+        // without skipping over any intervening code fences or backticks.
+        const end = Math.min(rawText.length, i + 9)
+        out += rawText.slice(i, end)
+        atLineStart = false
+        i = end
+        continue
+      }
+      const { closeIdx, scannedEnd } = findTagClose(rawText, i + 9)
+      if (closeIdx < 0) {
+        if (streaming && scannedEnd === rawText.length && rawText.length - i <= MAX_FOLLOW_UP_TAG_CHARS) {
+          // Hide an incomplete trailing `<FollowUp ...` chunk while streaming.
+          stripTagRange(rawText.length)
+          break
+        }
+        // Advance past the scanned window instead of 1 char to avoid repeated 4 KiB rescans,
+        // but never jump across a newline or backtick that may open a code fence/span.
+        let end = Math.max(i + 9, scannedEnd)
+        for (let k = i + 9; k < end; k++) {
+          const ch = rawText[k]!
+          if (ch === '\n' || ch === '`') {
+            end = k
+            break
+          }
+        }
+        end = Math.max(i + 1, Math.min(end, rawText.length))
+        out += rawText.slice(i, end)
+        atLineStart = rawText[end - 1] === '\n'
+        i = end
+        continue
+      }
+      const beforeClose = rawText.slice(i + 9, closeIdx)
+      const selfClosing = /\/\s*$/.test(beforeClose)
+      const rawAttrs = selfClosing ? beforeClose.replace(/\/\s*$/, '') : beforeClose
+      const attrs = parseFollowUpAttrs(rawAttrs)
+      if (selfClosing) {
+        recordFollowUp(attrs.label, attrs.query)
+        if (stripTagRange(closeIdx + 1)) break
+        continue
+      }
+      const closing = findClosingFollowUpTag(rawText, closeIdx + 1)
+      if (closing) {
+        const innerText = sanitizeFollowUpText(rawText.slice(closeIdx + 1, closing.start), MAX_FOLLOW_UP_QUERY_CHARS)
+        recordFollowUp(attrs.label || innerText, attrs.query || innerText)
+        if (stripTagRange(closing.end)) break
+        continue
+      }
+      if (streaming && couldBeIncompletePairedFollowUp(rawText, closeIdx + 1)) {
+        stripTagRange(rawText.length)
+        break
+      }
+      // Malformed unclosed `<FollowUp ...>` once done: strip only the opening tag if it had valid attrs.
+      if (attrs.label || attrs.query) {
+        recordFollowUp(attrs.label, attrs.query)
+        if (stripTagRange(closeIdx + 1)) break
+        continue
+      }
+    }
+
+    const ch = rawText[i++]!
+    out += ch
+    atLineStart = ch === '\n'
+  }
+
+  if (!strippedAny) return { text: rawText, followUps: [] }
+  return { text: out, followUps }
+}
+
+export function buildGeminiWebFollowUpWidget(
+  id: string,
+  followUps: readonly GeminiWebFollowUp[]
+): GeminiWebFollowUpsWidget | undefined {
+  if (followUps.length === 0) return undefined
+  return {
+    kind: 'gemini_web_follow_ups',
+    widgetId: `geminiweb_followup_${id}`,
+    items: followUps.map((item) => ({
+      label: item.label || item.query,
+      query: item.query || item.label
+    }))
+  }
+}
+
+function geminiWebFollowUpView(
+  text: string,
+  widgetId: string,
+  streaming: boolean
+): { text: string; richWidgets: GeminiWebFollowUpsWidget[] } {
+  const parsed = splitGeminiWebFollowUps(text, streaming ? 'streaming' : 'final')
+  const widgets = withGeminiWebFollowUpsWidget(widgetId, undefined, parsed.followUps)
+  return {
+    text: parsed.text,
+    richWidgets: (widgets ?? []).filter((widget): widget is GeminiWebFollowUpsWidget => widget.kind === 'gemini_web_follow_ups')
+  }
+}
+
 export class GeminiWebStreamAccumulator {
   private expectedConversationId: string
   private readonly candidates = new Map<string, CandidateAccum>()
@@ -1660,15 +2159,20 @@ export class GeminiWebStreamAccumulator {
     const responseId = primary?.responseId || this.fallbackResponseId
     const raw = primary?.latestRaw ?? []
     const tools = primary ? collectToolsFromCandidate(raw, conversationId, candidateId || 'pending', done) : []
+    const followUps = geminiWebFollowUpView(
+      primary?.text ?? '',
+      `geminiweb_followup_${candidateId || 'pending'}`,
+      !done
+    )
     return {
       conversationId,
       responseId,
       candidateId,
-      text: primary?.text ?? '',
+      text: followUps.text,
       thought: primary?.thought,
       tools,
       media: primary ? [...primary.media.values()] : [],
-      richWidgets: [],
+      richWidgets: followUps.richWidgets,
       ...(this.reportedModel ? { reportedModel: this.reportedModel } : {})
     }
   }
@@ -1870,10 +2374,12 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       ? pendingAssistant.responseId
       : (isRealGeminiWebResponseId(currentUserId) ? currentUserId : '')
     const candId = safeCandId || `turn_${turnSeq}`
-    const text = pendingAssistant.text.trim()
+    const followUps = geminiWebFollowUpView(pendingAssistant.text, `geminiweb_followup_${candId}`, false)
+    const text = followUps.text.trim()
+    const richWidgets: GeminiWebRichWidgetView[] = followUps.richWidgets
     const createdAt = pendingAssistant.createdAt || (currentUserCreatedAt ? currentUserCreatedAt + 1000 : Date.now())
     const tools = collectToolsFromCandidate(pendingAssistant.latestRaw, targetCid, candId, true)
-    if (text || tools.length > 0 || pendingAssistant.media.size > 0) {
+    if (text || tools.length > 0 || pendingAssistant.media.size > 0 || richWidgets.length > 0) {
       messages.push({
         id: safeCandId || allocateStableMessageId('a', createdAt, text),
         role: 'assistant',
@@ -1881,7 +2387,8 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
         createdAt,
         thought: pendingAssistant.thought,
         tools: tools.length > 0 ? tools : undefined,
-        media: pendingAssistant.media.size > 0 ? [...pendingAssistant.media.values()] : undefined
+        media: pendingAssistant.media.size > 0 ? [...pendingAssistant.media.values()] : undefined,
+        richWidgets: richWidgets.length > 0 ? richWidgets : undefined
       })
     }
     lastTurn = {
@@ -1946,12 +2453,18 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
       }
       let assistantMsg: GeminiWebTranscriptMessage | undefined
       if (candidate && candRaw) {
-        const text = candidate.text.trim()
+        const followUps = geminiWebFollowUpView(
+          candidate.text,
+          `geminiweb_followup_${realCandId || `rpc_${rpcTurns.length}`}`,
+          false
+        )
+        const text = followUps.text.trim()
+        const richWidgets: GeminiWebRichWidgetView[] = followUps.richWidgets
         const tools = collectToolsFromCandidate(candidate.raw, targetCid, realCandId || `turn_${rpcTurns.length}`, true)
         const media = new Map<string, MuseMediaPartView>()
         collectMediaFromTree(candidate.raw, media)
         const assistantTs = candidate.createdAt || ts || 0
-        if (text || tools.length > 0 || media.size > 0) {
+        if (text || tools.length > 0 || media.size > 0 || richWidgets.length > 0) {
           const assistantMsgId = realCandId
             ? allocateUniqueId(realCandId)
             : rid
@@ -1964,7 +2477,8 @@ export function parseGeminiWebConversation(raw: unknown, conversationId: string)
             createdAt: assistantTs || Date.now(),
             thought: collectThoughtFromCandidate(candidate.raw),
             tools: tools.length > 0 ? tools : undefined,
-            media: media.size > 0 ? [...media.values()] : undefined
+            media: media.size > 0 ? [...media.values()] : undefined,
+            richWidgets: richWidgets.length > 0 ? richWidgets : undefined
           }
         }
       }

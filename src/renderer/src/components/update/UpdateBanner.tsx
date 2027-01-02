@@ -121,6 +121,7 @@ export function UpdateBanner() {
             type="button"
             className="press-icon grid size-7 place-items-center rounded-full text-ink-muted hover:bg-hover hover:text-ink"
             aria-label={t('Dismiss')}
+            title={t('Dismiss')}
             onClick={() => setState({ kind: 'hidden' })}
           >
             <X className="size-3.5" />

@@ -324,6 +324,9 @@ describe('Muse multi-account isolation', () => {
     await sesA.cookies.set(hatch('token-a'))
     await sesB.cookies.set(hatch('token-b'))
 
+    // Connect-on-demand: keep both online so the gateways come up without a user action.
+    manager.setBackgroundOnline(accA, true)
+    manager.setBackgroundOnline(accB, true)
     const stA = await manager.ensure('bot_a', accA)
     const stB = await manager.ensure('bot_b', accB)
     expect(stA.signedIn).toBe(true)
@@ -700,6 +703,7 @@ describe('Muse multi-account isolation', () => {
     const acc = 'acc_ua_windows'
     const ses = h.getSession(partitionForAccount(acc))
     await ses.cookies.set(hatch('ua-cookie'))
+    manager.setBackgroundOnline(acc, true)
     await manager.ensure('bot_ua', acc)
 
     expect(ses.setUserAgent).toHaveBeenCalledOnce()

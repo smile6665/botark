@@ -16,6 +16,7 @@ import {
   getDesktopRunElapsedMs,
   isDesktopRunStuck,
   jumpToDesktopLiveRun,
+  resolveDesktopRunAccountId,
   resolveDesktopRunTarget,
   sortDesktopLiveRuns
 } from './desktopLiveRunsModel'
@@ -150,6 +151,54 @@ describe('desktopLiveRunsModel — target resolution and jump', () => {
     expect(resolveDesktopRunTarget(run({ kind: 'room', roomId: 'r1' }), lookup)).toMatchObject({ kind: 'room', exists: true, targetId: 'r1' })
     expect(resolveDesktopRunTarget(run({ kind: 'room', roomId: 'gone' }), lookup)).toMatchObject({ kind: 'room', exists: false })
     expect(resolveDesktopRunTarget(run({ kind: 'room', roomId: undefined }), lookup)).toMatchObject({ kind: 'room', exists: false })
+  })
+
+  it('resolves the renderer account powering a bot or room run for quota headroom', () => {
+    const lookup = { bots: [bot('b1')], rooms: [room('r1')] }
+    expect(resolveDesktopRunAccountId(run({ kind: 'bot', botId: 'b1' }), lookup)).toBe('acc-b1')
+    expect(resolveDesktopRunAccountId(run({ runId: 'room:r1', kind: 'room', roomId: 'r1', botId: 'b1' }), lookup)).toBe(
+      'acc-b1'
+    )
+    expect(resolveDesktopRunAccountId(run({ kind: 'bot', botId: 'gone' }), lookup)).toBeUndefined()
+    expect(resolveDesktopRunAccountId(run({ runId: 'room:gone', kind: 'room', roomId: 'gone' }), lookup)).toBeUndefined()
+  })
+
+  it('matches room fallback accounts by platform and omits cross-platform quota attribution', () => {
+    const mixedRoom: CollabRoom = {
+      ...room('r2'),
+      members: [
+        { botId: 'muse-bot', accountId: 'acc-muse', platform: 'meta-muse', name: 'Muse', cursor: 0 },
+        { botId: 'grok-bot', accountId: 'acc-grok', platform: 'grok', name: 'Grok', cursor: 0 }
+      ]
+    }
+    const lookup = { bots: [bot('b1')], rooms: [mixedRoom] }
+    expect(
+      resolveDesktopRunAccountId(
+        run({ runId: 'room:r2', kind: 'room', roomId: 'r2', botId: '', platformId: 'grok' }),
+        lookup
+      )
+    ).toBe('acc-grok')
+    expect(
+      resolveDesktopRunAccountId(
+        run({ runId: 'room:r2', kind: 'room', roomId: 'r2', botId: '', platformId: 'hermes' }),
+        lookup
+      )
+    ).toBeUndefined()
+    expect(
+      resolveDesktopRunAccountId(
+        run({ runId: 'room:r2', kind: 'room', roomId: 'r2', botId: 'muse-bot', platformId: 'meta-muse' }),
+        lookup
+      )
+    ).toBe('acc-muse')
+
+    // A room whose only member is on a different platform must not lend its account to the run.
+    const museOnly = { bots: [bot('b1')], rooms: [room('r3')] }
+    expect(
+      resolveDesktopRunAccountId(
+        run({ runId: 'room:r3', kind: 'room', roomId: 'r3', botId: '', platformId: 'grok' }),
+        museOnly
+      )
+    ).toBeUndefined()
   })
 
   it('jumps to a bot chat or collaboration room and closes the Live Runs panel', () => {

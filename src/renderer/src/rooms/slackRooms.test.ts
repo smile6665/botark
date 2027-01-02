@@ -147,10 +147,23 @@ it('keeps a declined tool request and the failure local while continuing the Sla
   expect(send.mock.calls.map(([msg]) => msg.accountId)).toEqual(['grok-account', 'grok-account'])
   expect(run).toHaveBeenCalledWith(parent.id, 'search', { query: secret }, expect.stringContaining('Slack C1'), {
     botId: 'grok',
-    accountId: 'grok-account'
+    accountId: 'grok-account',
+    external: true
   })
   expect(request.mock.calls.map(([req]) => req)).toEqual([
     { op: 'received', id: event.id },
     { op: 'post', roomId: parent.id, channel: 'C1', thread: '1.0', text: '[Grok] [FINAL]\nReviewed with existing evidence' }
   ])
+})
+
+it('marks a room with a persisted Slack binding as external even while disconnected', () => {
+  vi.stubGlobal('sessionStorage', { setItem: vi.fn(), removeItem: vi.fn() })
+  useRooms.setState({ rooms: [{ ...parent }], externalAudiences: {}, slackDestinations: {} })
+  applySlackConnection(bridge, {
+    connected: false,
+    saved: true,
+    bindings: [{ roomId: parent.id, channel: 'C9' }]
+  })
+  expect(useRooms.getState().externalAudiences[parent.id]).toBe('Slack C9')
+  expect(useRooms.getState().slackDestinations[parent.id]).toBeUndefined()
 })

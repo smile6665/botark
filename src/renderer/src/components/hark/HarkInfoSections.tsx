@@ -2,11 +2,12 @@ import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { HarkProjects } from './HarkProjects'
 import { HarkScreenshot } from './HarkScreenshot'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Download, FileText, Globe, KeyRound, Monitor, ShieldAlert, Terminal } from 'lucide-react'
+import { Download, Eye, FileText, Globe, KeyRound, Monitor, ShieldAlert, Terminal } from 'lucide-react'
 import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { ConnectorIcon } from '@/components/ui/ConnectorIcon'
 import { TextInput } from '@/components/ui/Field'
+import { IconButton } from '@/components/ui/IconButton'
 import { RefreshButton } from '@/components/muse/RefreshButton'
 import { getBridge } from '@/lib/bridge'
 import { harkRpc } from '@adapters/hark/harkRequests'
@@ -1269,9 +1270,16 @@ function HarkLibraryInspector({ accountId, sessionId, connected }: { accountId: 
                 </button>
                 {(a.downloadUrl || a.s3Key) && (
                   <div className="flex shrink-0 items-center gap-1">
-                    <Button size="sm" variant="ghost" onClick={() => previewArtifact(a)}>{desktopCopy("预览", "Preview")}</Button>
-                    <Button size="sm" variant="secondary" onClick={() => void openOrDownload(a)}>
-                      <Download className="size-3.5" />{desktopCopy(" 下载", " Download")}</Button>
+                    <IconButton label={t('Preview')} onClick={() => previewArtifact(a)}>
+                      <Eye />
+                    </IconButton>
+                    <IconButton
+                      tone="primary"
+                      label={t('Download')}
+                      onClick={() => void openOrDownload(a)}
+                    >
+                      <Download />
+                    </IconButton>
                   </div>
                 )}
               </li>

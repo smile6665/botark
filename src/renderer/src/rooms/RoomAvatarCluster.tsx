@@ -1,4 +1,4 @@
-import { BotAvatar } from '@/components/ui/Avatar'
+import { AgentAvatar } from '@/avatars/AgentAvatar'
 import { GrokBotMark } from '@/components/ui/GrokBotMark'
 import { cn } from '@/lib/cn'
 import { useBotStore } from '@/store/botStore'
@@ -17,17 +17,24 @@ export interface RoomAvatarClusterProps {
   avatar?: string
   avatarShape?: string
   avatarColor?: string
+  /**
+   * Opt in to letting the speaking member request a WebGL focal slot. Defaults
+   * to false so dense lists (sidebar rows, Live Runs room rows, inspector hero,
+   * header capsule) stay on the engine SVG renderer and leave the room WebGL
+   * slot to RoomView's speaker stage.
+   */
+  allowWebgl?: boolean
 }
 
-/** BotAvatar size used inside a member cluster for each cluster size. */
-const AVATAR_SIZE = {
-  xs: 'xs',
-  sm: 'xs',
-  md: 'sm',
-  lg: 'md',
-  row: 'xs',
-  tile: 'md'
-} as const
+/** Pixel size of each member avatar inside a cluster for each cluster size. */
+const AVATAR_PX: Record<RoomAvatarClusterSize, number> = {
+  xs: 24,
+  sm: 24,
+  md: 28,
+  lg: 36,
+  row: 24,
+  tile: 36
+}
 
 const OVERLAP = {
   xs: '-space-x-2',
@@ -60,8 +67,8 @@ const MARK_SIZE: Record<RoomAvatarClusterSize, number> = {
 }
 
 /**
- * Overlapping living 3D `BotAvatar` cluster representing a multi-agent room,
- * or a single custom character/photo when the room has its own appearance.
+ * Overlapping `AgentAvatar` cluster representing a multi-agent room, or a single
+ * custom character/photo when the room has its own appearance.
  */
 export function RoomAvatarCluster({
   members,
@@ -72,7 +79,8 @@ export function RoomAvatarCluster({
   seed,
   avatar,
   avatarShape,
-  avatarColor
+  avatarColor,
+  allowWebgl = false
 }: RoomAvatarClusterProps) {
   const bots = useBotStore((s) => s.bots)
   const list = Array.isArray(members) ? members : []
@@ -125,16 +133,17 @@ export function RoomAvatarCluster({
               isSpeaking && 'z-10'
             )}
           >
-            <BotAvatar
-              emoji={bot?.emoji ?? '🤖'}
-              seed={bot?.id ?? m.botId}
+            <AgentAvatar
+              botId={m.botId}
+              name={m.name}
               avatar={bot?.avatar}
-              avatarShape={bot?.avatarShape}
-              avatarColor={bot?.avatarColor}
               platformId={m.platform}
-              isWorking={isSpeaking}
-              followPointer={size === 'lg'}
-              size={AVATAR_SIZE[size]}
+              state={isSpeaking ? 'speak' : 'idle'}
+              focal={allowWebgl && isSpeaking}
+              focalPriority="room-cluster"
+              animate={isSpeaking}
+              size={AVATAR_PX[size]}
+              ringClassName={ringClassName}
             />
           </span>
         )

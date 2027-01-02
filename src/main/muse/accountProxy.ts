@@ -302,8 +302,11 @@ export async function loadProxyConfig(accountId: string): Promise<MuseProxyConfi
       decryptedConfigCache.delete(decryptedConfigCache.keys().next().value!)
     }
     return { ...config }
-  } catch (err) {
-    throw new ProxyConfigUnreadableError(err instanceof Error ? err.message : undefined)
+  } catch {
+    // Never attach the underlying parser/decrypt message: on Node 24 `JSON.parse` errors echo a
+    // snippet of the decrypted proxy plaintext (which may carry credentials), and this error
+    // propagates to local UI and to external Dispatch MCP callers.
+    throw new ProxyConfigUnreadableError()
   }
 }
 

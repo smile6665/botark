@@ -1,8 +1,10 @@
 import { desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useEffect, useState } from 'react'
+import { Pencil, Trash2 } from 'lucide-react'
 import type { GeminiConfig, GeminiDraft, GeminiSession } from '@shared/gemini'
 import { Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { getBridge } from '@/lib/bridge'
 import { useT } from '@/lib/i18n'
@@ -86,14 +88,16 @@ export function GeminiInfoSections({ bot }: { bot: Bot }) {
           <button className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left hover:bg-hover aria-current:font-semibold"
             aria-current={session.id === bot.activeSessionId} disabled={busy || typing} title={session.title}
             onClick={() => void run(() => useBotStore.getState().switchGeminiSession(bot.id, session.id))}>{session.title}</button>
-          <Button size="sm" disabled={busy} onClick={() => setEditingTitle({ id: session.id, title: session.title })}>
-            {t('Rename')}
-          </Button>
+          <IconButton label={t('Rename')} disabled={busy} onClick={() => setEditingTitle({ id: session.id, title: session.title })}>
+            <Pencil />
+          </IconButton>
           </>}
-          <Button size="sm" variant="danger" disabled={busy || typing} onClick={() => {
+          <IconButton tone="danger" label={t('Delete')} disabled={busy || typing} onClick={() => {
             if (!api || !window.confirm(t('Delete this conversation?'))) return
             void run(() => useBotStore.getState().deleteGeminiSession(bot.id, session.id))
-          }}>{t('Delete')}</Button>
+          }}>
+            <Trash2 />
+          </IconButton>
         </li>)}
       </ul>
     </Section>

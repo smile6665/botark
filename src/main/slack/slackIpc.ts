@@ -7,6 +7,7 @@ import { SLACK_CHANNEL, SLACK_INBOUND, type SlackRequest, type SlackState } from
 import { deleteVaultSecret, getVaultSecret, setVaultSecret } from '../securityVault'
 import { readJsonFile, writeJsonAtomic } from '../jsonFile'
 import { canPostToSlackBinding, routeSlackMessage, splitSlackText, type SlackBindingSnapshot } from './routing'
+import { notifySlackRoomBound, setSlackRoomProbe } from './slackRoomProbe'
 
 const key = 'internal.slack.tokens'
 const exclusive = createMutex()
@@ -45,6 +46,34 @@ const received = new Map<string, number>()
 let deliveryExpiry: ReturnType<typeof setTimeout> | undefined
 const renderers = new WeakMap<BrowserWindow['webContents'], object>()
 const configPath = () => join(app.getPath('userData'), 'slack-rooms.json')
+
+function isValidPreferences(raw: unknown): boolean {
+  return Array.isArray((raw as Preferences | null)?.bindings)
+}
+
+/**
+ * Room ids with a persisted Slack binding. Reads `slack-rooms.json` directly
+ * before the first IPC call so a restart never makes a Slack room look local,
+ * without bumping `bindingGeneration` as a side effect.
+ */
+function slackBoundRoomIds(): Set<string> {
+  const source = prefs ?? readJsonFile<Preferences>(configPath(), { bindings: [] }, isValidPreferences)
+  const ids = new Set<string>()
+  for (const binding of source.bindings) {
+    if (binding && typeof binding.roomId === 'string' && binding.roomId) ids.add(binding.roomId)
+  }
+  return ids
+}
+
+function isSlackBoundRoomId(roomId: string): boolean {
+  if (!roomId) return false
+  for (const bound of slackBoundRoomIds()) {
+    if (roomId === bound || roomId.startsWith(`${bound}/slack/`)) return true
+  }
+  return false
+}
+
+setSlackRoomProbe(isSlackBoundRoomId)
 
 function save(next: Preferences) {
   writeJsonAtomic(configPath(), next)
@@ -315,7 +344,7 @@ export function registerSlackIpc(owner: () => BrowserWindow | null) {
     const win = owner()
     if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) throw new Error('Desktop window required')
     if (!prefs) {
-      prefs = readJsonFile<Preferences>(configPath(), { bindings: [] }, (raw) => Array.isArray((raw as Preferences)?.bindings))
+      prefs = readJsonFile<Preferences>(configPath(), { bindings: [] }, isValidPreferences)
       prefs = {
         ...prefs,
         bindings: prefs.bindings.map((binding) => ({ ...binding, bindingGeneration: ++bindingGeneration }))
@@ -377,6 +406,8 @@ export function registerSlackIpc(owner: () => BrowserWindow | null) {
           save({ ...prefs, bindings: [...others, {
             roomId: req.roomId, channel: req.channel, thread: req.thread, bindingGeneration: ++bindingGeneration
           }] })
+          // A room mirrored to Slack must never keep local workspace approvals or rules.
+          notifySlackRoomBound(req.roomId)
         })
         break
       case 'unbind':

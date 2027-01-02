@@ -2,9 +2,11 @@ import { DISPLAY_LOCALE_CHANNEL } from '@shared/displayLocale'
 import { DISPLAY_THEME_CHANNEL, isDisplayTheme, windowBackgroundColor, type DisplayTheme } from '@shared/displayTheme'
 import { readJsonFile, writeJsonAtomic } from './jsonFile'
 import { getNativeDisplayLocale, setNativeDisplayLocale } from './nativeDisplayCopy'
+import { isPrimaryWindowSender } from './ipcSenderGuard'
 import { registerSlackIpc, stopSlack } from './slack/slackIpc'
 import { registerWorkspaceIpc, stopWorkspaces } from './mcp/hub'
 import { registerWorkspacePortalIpc, stopWorkspacePortals } from './mcp/workspacePortal'
+import { registerProjectsIpc } from './projects/projectIpc'
 import { disposeCredentialBroker, registerCredentialVaultIpc } from './credentials/credentialIpc'
 import { maybeStartDispatchConnectorFromEnv, registerDispatchMcpIpc, setDispatchConnectorStateListener, stopDispatchConnector } from './mcp/dispatchIpc'
 import { join } from 'node:path'
@@ -38,7 +40,15 @@ import { cancelAllDsBotRuns } from './dsbot/dsBotClient'
 import { autoStartMobileSyncServer, registerMobileSyncIpc, stopMobileSyncServer } from './mobileSync/mobileSyncIpc'
 import { defaultMobileSyncEnabledPath, readMobileSyncPrefs } from './mobileSync/mobileSyncPrefs'
 import { registerPeerSyncIpc, stopPeerSync } from './peersync/ipc'
+import {
+  createPeerInviteDeepLinkRouter,
+  isPeerInviteSchemeUrl,
+  registerPeerInviteDeepLinkIpc,
+  registerPeerInviteProtocol
+} from './peersync/deepLink'
+import { PEER_SYNC_CHANNELS } from '@shared/peerSync'
 import { registerTodayIpc } from './today/todayIpc'
+import { registerFoIpc } from './fo/foIpc'
 import { registerTranscriptExportIpc } from './transcriptExportIpc'
 import { clearNotificationBadge, registerNotificationsIpc } from './notifications/notificationsIpc'
 import { notifyOutboxRendererUnavailable, registerOutboxIpc } from './outbox/outboxIpc'
@@ -61,6 +71,7 @@ import { closeAllLocalProxyBridges } from './localProxyBridge'
 import { hardenVaultFilePermissions, registerVaultIpc } from './securityVault'
 import { getAppWindowIcon } from './appIcon'
 import { resolveUserDataDir } from './portableDataDir'
+import { startTrafficReport } from './muse-native/traffic'
 
 try {
   app.commandLine?.appendSwitch?.('disable-blink-features', 'AutomationControlled')
@@ -83,11 +94,33 @@ const decisionInboxRequests = createSettingsRequestQueue(() => {
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
   mainWindow.webContents.send(TRAY_OPEN_DECISION_INBOX_CHANNEL)
 })
+const peerInviteLinks = createPeerInviteDeepLinkRouter({
+  canActivate: () => readyForDeepLinks && !quitting,
+  onActivate: () => {
+    revealMainWindow()
+  },
+  send: (invite) => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return false
+    try {
+      mainWindow.webContents.send(PEER_SYNC_CHANNELS.inviteLink, invite)
+      return true
+    } catch {
+      return false
+    }
+  },
+  // Never log the URL itself: a peer invite carries the pairing secret.
+  onIgnored: (reason) => {
+    console.info(`[peersync] ignored ${reason} botark:// link`)
+  }
+})
 
 /** Restore the Dock icon (if hidden), recreate the window if needed, and bring it to the front. */
 function revealMainWindow(): BrowserWindow {
   startHiddenInTray = false
-  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow()
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createMainWindow()
+    peerInviteLinks.markWindowReady()
+  }
   const win = mainWindow
   const show = (): void => {
     if (win.isDestroyed()) return
@@ -167,8 +200,7 @@ function syncMainWindowBackground(): void {
 
 function registerDisplayIpc(): void {
   ipcMain.on(DISPLAY_LOCALE_CHANNEL, (event, locale: unknown) => {
-    const contents = mainWindow?.webContents
-    if (!contents || !event.senderFrame || event.sender !== contents || event.senderFrame !== contents.mainFrame) return
+    if (!isPrimaryWindowSender(event, () => mainWindow)) return
     if (setNativeDisplayLocale(locale)) {
       if (isMac) updateSettingsMenu()
       trayManager?.refreshMenu()
@@ -187,8 +219,7 @@ function registerDisplayIpc(): void {
   nativeTheme.on('updated', syncMainWindowBackground)
   if (isMac) {
     ipcMain.on(SETTINGS_MENU_CHANNEL.ready, (event) => {
-      const contents = mainWindow?.webContents
-      if (contents && event.senderFrame && event.sender === contents && event.senderFrame === contents.mainFrame) {
+      if (isPrimaryWindowSender(event, () => mainWindow)) {
         settingsRequests.rendererReady()
       }
     })
@@ -213,11 +244,19 @@ function dispatchCueCallback(rawUrl: string): void {
   if (!quitting) revealMainWindow()
 }
 
-// macOS delivers `cuedev://oauth/desktop-callback?...` via `open-url` instead of `second-instance`.
+// macOS delivers `cuedev://oauth/desktop-callback?...` and `botark://peer-invite?...` via
+// `open-url` instead of `second-instance`. This can fire before `app.whenReady()`.
 app.on('open-url', (event, url) => {
-  if (!url.toLowerCase().startsWith('cuedev://')) return
-  event.preventDefault()
-  dispatchCueCallback(url)
+  if (typeof url !== 'string') return
+  if (url.toLowerCase().startsWith('cuedev://')) {
+    event.preventDefault()
+    dispatchCueCallback(url)
+    return
+  }
+  if (isPeerInviteSchemeUrl(url)) {
+    event.preventDefault()
+    peerInviteLinks.handleUrl(url)
+  }
 })
 
 const userDataResolution = resolveUserDataDir({
@@ -249,6 +288,8 @@ if (!gotLock) {
     if (quitting) return
     // A second launch always surfaces the existing window, even when hidden in the tray.
     const win = revealMainWindow()
+    // Windows/Linux deliver `botark://peer-invite?...` as an argv entry.
+    peerInviteLinks.handleArgv(argv)
     if (Array.isArray(argv) && argv.includes('--open-grok-login')) {
       void win.webContents
         .executeJavaScript("window.dispatchEvent(new CustomEvent('bothub:open-grok-login'))")
@@ -292,10 +333,12 @@ function createMainWindow(): BrowserWindow {
 
   settingsRequests.rendererUnavailable()
   decisionInboxRequests.rendererUnavailable()
+  peerInviteLinks.markWindowUnavailable()
   win.webContents.on('did-start-loading', () => {
     if (win.webContents.isLoadingMainFrame()) {
       settingsRequests.rendererUnavailable()
       decisionInboxRequests.rendererUnavailable()
+      peerInviteLinks.markRendererUnavailable()
       notifySchedulesRendererUnavailable()
       notifyOutboxRendererUnavailable()
     }
@@ -346,7 +389,10 @@ function createMainWindow(): BrowserWindow {
     }
   })
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null
+    if (mainWindow === win) {
+      mainWindow = null
+      peerInviteLinks.markWindowUnavailable()
+    }
   })
 
   // Never open new Electron windows from the renderer; hand http(s) links to the OS.
@@ -362,6 +408,7 @@ function createMainWindow(): BrowserWindow {
   // Self-heal if Chromium's renderer process crashes or runs out of memory.
   win.webContents.on('render-process-gone', (_event, details) => {
     settingsRequests.rendererUnavailable()
+    peerInviteLinks.markRendererUnavailable()
     console.error('[bothub] renderer gone:', details.reason, 'exitCode=', details.exitCode)
     if (!quitting && !win.isDestroyed() && details.reason !== 'clean-exit') {
       setTimeout(() => {
@@ -451,27 +498,35 @@ app.whenReady().then(async () => {
   await applyAllStoredProxies()
   registerWebViewIpc()
   registerMuseIpc()
+  startTrafficReport((line) => console.info(`[muse] ${line}`))
   registerUpdaterIpc(() => mainWindow)
-  registerGrokIpc()
-  registerHarkIpc()
-  registerDotIpc()
-  registerHermesIpc()
-  registerAntigravityIpc()
-  registerCueIpc()
+  registerGrokIpc(() => mainWindow)
+  registerHarkIpc(() => mainWindow)
+  registerDotIpc(() => mainWindow)
+  registerHermesIpc(() => mainWindow)
+  registerAntigravityIpc(() => mainWindow)
+  registerCueIpc(() => mainWindow)
   registerGeminiIpc(() => mainWindow)
   registerQwenIpc(() => mainWindow)
   registerDoubaoIpc(() => mainWindow)
-  registerGeminiWebIpc()
-  registerDsBotIpc()
+  registerGeminiWebIpc(() => mainWindow)
+  registerDsBotIpc(() => mainWindow)
   registerOrcaIpc(() => mainWindow)
   registerTodayIpc(() => mainWindow)
   registerTranscriptExportIpc(() => mainWindow)
-  registerMobileSyncIpc()
-  registerPeerSyncIpc()
+  registerFoIpc(() => mainWindow)
+  registerMobileSyncIpc(() => mainWindow)
+  registerPeerSyncIpc(() => mainWindow)
+  registerPeerInviteDeepLinkIpc({
+    getWindow: () => mainWindow,
+    onRendererReady: () => peerInviteLinks.markRendererReady()
+  })
+  void registerPeerInviteProtocol()
   void autoStartMobileSyncServer()
-  registerVaultIpc()
+  registerVaultIpc(() => mainWindow)
   registerWorkspaceIpc(() => mainWindow)
   registerWorkspacePortalIpc(() => mainWindow)
+  registerProjectsIpc(() => mainWindow)
   registerDispatchMcpIpc(() => mainWindow)
   registerCredentialVaultIpc(() => mainWindow)
   setDispatchConnectorStateListener((running) => {
@@ -531,6 +586,12 @@ app.whenReady().then(async () => {
     const nextUrl = pendingCueCallbacks.shift()
     if (nextUrl) dispatchCueCallback(nextUrl)
   }
+  // A `botark://peer-invite` link may already be queued from macOS `open-url`, or arrive on argv
+  // (Windows/Linux cold start, or `electron . 'botark://…'` in dev). Either way, surface the window.
+  const hadPendingPeerInvite = peerInviteLinks.hasPending()
+  peerInviteLinks.markWindowReady()
+  const openedPeerInviteFromArgv = peerInviteLinks.handleArgv(process.argv)
+  if (hadPendingPeerInvite && !openedPeerInviteFromArgv) revealMainWindow()
   startAutoUpdater()
 
   app.on('activate', () => {

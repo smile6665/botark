@@ -2,6 +2,7 @@ import { currentHarkBrowser } from '@shared/harkBrowserPreview'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { assertPrimaryWindowSender } from '../ipcSenderGuard'
 import type { HarkRequest } from '../../adapters/hark/harkRequests'
 import {
   HARK_CHANNELS,
@@ -177,10 +178,6 @@ function observeProject(event: IpcMainInvokeEvent, req: Extract<HarkRequest, { o
       broadcast({ type: 'login', accountId: req.accountId, signedIn: false })
     }
   })().catch(() => { if (!signal.aborted) stop() })
-}
-
-function ownerWindow(event: IpcMainInvokeEvent): BrowserWindow | undefined {
-  return BrowserWindow.fromWebContents(event.sender) ?? undefined
 }
 
 function broadcast(payload: unknown): void {
@@ -425,7 +422,7 @@ async function runHarkRpc(req: HarkRequest, signal?: AbortSignal): Promise<HarkR
 
 let registered = false
 
-export function registerHarkIpc(): void {
+export function registerHarkIpc(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
 
@@ -457,25 +454,29 @@ export function registerHarkIpc(): void {
   })
 
   ipcMain.handle(HARK_CHANNELS.openLogin, async (event, request: unknown) => {
+    const win = assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) throw new TypeError('Invalid hark openLogin')
     const req = request as HarkOpenLoginRequest
     if (typeof req.accountId !== 'string') throw new TypeError('Invalid accountId')
-    await openHarkLoginWindow(req.accountId, ownerWindow(event))
+    await openHarkLoginWindow(req.accountId, win)
     return statusFor(req.accountId)
   })
 
-  ipcMain.handle(HARK_CHANNELS.cancelLogin, async (_event, accountId: unknown) => {
+  ipcMain.handle(HARK_CHANNELS.cancelLogin, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     await cancelHarkLogin(accountId)
     return statusFor(accountId)
   })
 
-  ipcMain.handle(HARK_CHANNELS.authStatus, async (_event, accountId: unknown) => {
+  ipcMain.handle(HARK_CHANNELS.authStatus, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string') throw new TypeError('Invalid accountId')
     return statusFor(accountId)
   })
 
-  ipcMain.handle(HARK_CHANNELS.importCredentials, async (_event, request: unknown) => {
+  ipcMain.handle(HARK_CHANNELS.importCredentials, async (event, request: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid hark importCredentials request')
     }
@@ -494,7 +495,8 @@ export function registerHarkIpc(): void {
     })
   })
 
-  ipcMain.handle(HARK_CHANNELS.clearAuth, async (_event, accountId: unknown) => {
+  ipcMain.handle(HARK_CHANNELS.clearAuth, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string' || !accountId.trim()) throw new TypeError('Invalid accountId')
     const id = accountId.trim()
     for (const request of activeRequests.values()) if (request.accountId === id) request.controller.abort()
@@ -508,6 +510,7 @@ export function registerHarkIpc(): void {
   })
 
   ipcMain.handle(HARK_CHANNELS.rpc, async (event, request: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       return { ok: false as const, status: 0, message: 'Invalid hark rpc request' }
     }

@@ -34,6 +34,16 @@ const MAX_MEDIA_CACHE_ENTRIES = 512
 const MAX_MOBILE_IMAGE_BYTES = 6 * 1024 * 1024
 const MAX_MOBILE_VIDEO_BYTES = 8 * 1024 * 1024
 
+/**
+ * Companion clients decode platform IDs as closed enums. The five extended
+ * platforms (`qwen`, `doubao`, `today`, `gemini`, `gemini-web`) are emitted and
+ * stripped per client by the desktop server via `extended-platforms-v1`. Fo has
+ * no mobile capability yet, so it is omitted from snapshots entirely.
+ */
+export function isDesktopOnlyMobilePlatform(platformId: PlatformId): platformId is 'fo' {
+  return platformId === 'fo'
+}
+
 const resolvedMediaCache = new Map<string, MuseMediaPartView>()
 const pendingMediaResolves = new Set<string>()
 const failedMediaResolves = new Set<string>()
@@ -291,6 +301,7 @@ export function createMobileSnapshotBuilder(): (
 
   let botsRef: readonly Bot[] | undefined
   let messagesRef: Record<string, ChatMessage[]> | undefined
+  let desktopOnlyBots = new Set<string>()
   let botPlatformById = new Map<string, PlatformId>()
   let botsOut: MobileSyncedBot[] = []
   const botEntryCache = new WeakMap<Bot, { lastMsgAt: number; mapped: MobileSyncedBot }>()
@@ -383,6 +394,7 @@ export function createMobileSnapshotBuilder(): (
     if (accountsRef !== s.accounts) {
       const next: Record<string, MobileSyncedAccount> = {}
       for (const [id, acc] of Object.entries(s.accounts)) {
+        if (isDesktopOnlyMobilePlatform(acc.platformId)) continue
         next[id] = {
           id: acc.id,
           platformId: acc.platformId,
@@ -397,9 +409,11 @@ export function createMobileSnapshotBuilder(): (
     }
 
     if (botsRef !== s.bots) {
+      desktopOnlyBots = new Set<string>()
       botPlatformById = new Map<string, PlatformId>()
       for (const b of s.bots) {
-        botPlatformById.set(b.id, b.platformId)
+        if (isDesktopOnlyMobilePlatform(b.platformId)) desktopOnlyBots.add(b.id)
+        else botPlatformById.set(b.id, b.platformId)
       }
     }
 
@@ -407,6 +421,7 @@ export function createMobileSnapshotBuilder(): (
       let same = botsRef === s.bots && botsOut.length > 0
       const nextBots: MobileSyncedBot[] = []
       for (const b of s.bots) {
+        if (isDesktopOnlyMobilePlatform(b.platformId)) continue
         const botMsgs = s.messages[b.id] ?? []
         const lastMsgAt = botMsgs.length ? botMsgs[botMsgs.length - 1]!.createdAt : b.createdAt
         const cached = botEntryCache.get(b)
@@ -438,6 +453,7 @@ export function createMobileSnapshotBuilder(): (
       const nextMessages: Record<string, MobileSyncedMessage[]> = {}
       const activeBotIds = new Set<string>()
       for (const [botId, list] of Object.entries(s.messages)) {
+        if (desktopOnlyBots.has(botId)) continue
         activeBotIds.add(botId)
         const start = Math.max(0, list.length - MAX_MESSAGES_PER_BOT)
         const cachedTail = botTailCache.get(botId)
@@ -782,7 +798,7 @@ export function createMobileSnapshotBuilder(): (
       version: 1,
       updatedAtMs: Date.now(),
       hostName: 'BotArk Desktop',
-      selectedBotId: s.selectedBotId,
+      selectedBotId: s.selectedBotId && desktopOnlyBots.has(s.selectedBotId) ? null : s.selectedBotId,
       groups: groupsOut,
       bots: botsOut,
       accounts: accountsOut,

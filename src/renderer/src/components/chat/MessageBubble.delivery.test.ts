@@ -123,7 +123,7 @@ describe('MessageBubble delivery states (#223)', () => {
       isLastInRun: true,
       onRetry: vi.fn()
     }))
-    expect(html).toContain('已送达，但没有收到回复')
+    expect(html).toContain('Delivered, but no reply received')
     expect(html).toContain('Send again')
   })
 })

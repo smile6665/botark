@@ -62,6 +62,6 @@ describe('PeerSync isolated adapters', () => {
     ])
     expect(catalog.unsupported.map((item) => item.platformId).sort()).toEqual([...EXCLUDED].sort())
     expect(catalog.unsupported.every((item) => item.reason.length > 0)).toBe(true)
-    expect(catalog.unsupported).toHaveLength(11)
+    expect(catalog.unsupported).toHaveLength(12)
   })
 })

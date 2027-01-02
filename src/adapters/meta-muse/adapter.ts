@@ -162,21 +162,25 @@ export class MuseAdapter implements PlatformAdapter {
       case 'status': {
         const s = event.status
         const busy = this.activeSends.has(s.accountId) || this.activeOptionTurns.has(s.accountId)
+        // 'idle' = signed in, gateway closed until used (connect on demand): show it as online, not busy.
+        const idle = s.phase === 'idle'
         const status: ConnectionStatus = !s.signedIn
           ? 'offline'
           : s.pendingApprovals > 0
             ? 'attention'
-            : s.ready && !busy
+            : (s.ready || idle) && !busy
               ? 'online'
               : 'busy'
         this.setStatus(
           s.accountId,
-          s.phase && s.phase !== 'ready' && s.signedIn ? 'busy' : status,
-          s.phase && s.phase !== 'ready'
+          s.phase && s.phase !== 'ready' && !idle && s.signedIn ? 'busy' : status,
+          s.phase && s.phase !== 'ready' && !idle
             ? s.phaseDetail
             : s.duplicateAccountId
               ? '该登录与另一个 Muse Bot 指向同一个 Muse 账号，请改用不同的 Muse / Meta 账号登录'
-              : s.hook === 'none' ? 'Waiting for muse.ai gateway…' : undefined
+              : idle && s.phaseDetail
+                ? s.phaseDetail
+                : s.hook === 'none' ? 'Waiting for muse.ai gateway…' : undefined
         )
         break
       }

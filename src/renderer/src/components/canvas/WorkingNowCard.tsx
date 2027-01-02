@@ -2,7 +2,9 @@ import { memo } from 'react'
 import { ArrowRight, Square, Wrench } from 'lucide-react'
 import { BotAvatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
+import { t } from '@/lib/i18n'
 import { stopRoom } from '@/rooms/roomStore'
 import { RoomAvatarCluster } from '@/rooms/RoomAvatarCluster'
 import type { CollabRoom } from '@/rooms/model'
@@ -80,10 +82,9 @@ export const WorkingNowCard = memo(function WorkingNowCard({ item, bot, room, on
             </div>
           )}
           <div className="mt-2.5 flex items-center justify-end gap-1.5">
-            <Button size="sm" variant="ghost" onClick={handleStop}>
-              <Square className="size-3" aria-hidden />
-              {desktopCopy('停止', 'Stop')}
-            </Button>
+            <IconButton label={t('Stop')} onClick={handleStop}>
+              <Square />
+            </IconButton>
             <Button size="sm" variant="secondary" onClick={() => onOpen(item)}>
               {desktopCopy('打开', 'Open')}
               <ArrowRight className="size-3.5" aria-hidden />

@@ -3,6 +3,7 @@
  */
 
 import { BrowserWindow, ipcMain, session as electronSession } from 'electron'
+import { assertPrimaryWindowSender } from '../ipcSenderGuard'
 import {
   ANTIGRAVITY_CHANNELS,
   type AntigravityAuthStatus,
@@ -81,7 +82,7 @@ async function clearAccountPartition(accountId: string): Promise<void> {
   await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] })
 }
 
-export function registerAntigravityIpc(): void {
+export function registerAntigravityIpc(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
 
@@ -106,6 +107,7 @@ export function registerAntigravityIpc(): void {
   })
 
   ipcMain.handle(ANTIGRAVITY_CHANNELS.openLogin, async (event, request: unknown) => {
+    const parent = assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid antigravity openLogin request')
     }
@@ -113,12 +115,12 @@ export function registerAntigravityIpc(): void {
     if (typeof accountId !== 'string' || !accountId) {
       throw new TypeError('Invalid accountId')
     }
-    const parent = BrowserWindow.fromWebContents(event.sender) ?? undefined
     await openAntigravityLoginWindow(accountId, parent)
     return withAntigravityCredentials(accountId, () => getAuthStatus(accountId))
   })
 
-  ipcMain.handle(ANTIGRAVITY_CHANNELS.importCredentials, async (_event, request: unknown): Promise<AntigravityAuthStatus> => {
+  ipcMain.handle(ANTIGRAVITY_CHANNELS.importCredentials, async (event, request: unknown): Promise<AntigravityAuthStatus> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid antigravity importCredentials request')
     }
@@ -143,12 +145,14 @@ export function registerAntigravityIpc(): void {
     })
   })
 
-  ipcMain.handle(ANTIGRAVITY_CHANNELS.cancelLogin, async (_event, accountId: unknown) => {
+  ipcMain.handle(ANTIGRAVITY_CHANNELS.cancelLogin, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string' || !accountId) return
     await withAntigravityCredentials(accountId, () => clearAccountPartition(accountId))
   })
 
-  ipcMain.handle(ANTIGRAVITY_CHANNELS.clearAuth, async (_event, accountId: unknown) => {
+  ipcMain.handle(ANTIGRAVITY_CHANNELS.clearAuth, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string' || !accountId) return
     await withAntigravityCredentials(accountId, async () => {
       await clearAccountPartition(accountId)
@@ -156,20 +160,23 @@ export function registerAntigravityIpc(): void {
     })
   })
 
-  ipcMain.handle(ANTIGRAVITY_CHANNELS.authStatus, async (_event, accountId: unknown) => {
+  ipcMain.handle(ANTIGRAVITY_CHANNELS.authStatus, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string' || !accountId) {
       throw new TypeError('Invalid accountId')
     }
     return withAntigravityCredentials(accountId, () => getAuthStatus(accountId))
   })
 
-  ipcMain.handle(ANTIGRAVITY_CHANNELS.cancelRun, (_event, accountId: unknown) => {
+  ipcMain.handle(ANTIGRAVITY_CHANNELS.cancelRun, (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId === 'string' && accountId) {
       cancelAntigravityRun(accountId)
     }
   })
 
-  ipcMain.handle(ANTIGRAVITY_CHANNELS.sendMessage, async (_event, request: unknown) => {
+  ipcMain.handle(ANTIGRAVITY_CHANNELS.sendMessage, async (event, request: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid antigravity sendMessage request')
     }
@@ -194,7 +201,8 @@ export function registerAntigravityIpc(): void {
     }
   })
 
-  ipcMain.handle(ANTIGRAVITY_CHANNELS.rpc, async (_event, request: unknown): Promise<AntigravityRpcResponse> => {
+  ipcMain.handle(ANTIGRAVITY_CHANNELS.rpc, async (event, request: unknown): Promise<AntigravityRpcResponse> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       return { ok: false, status: 400, message: 'Invalid antigravity rpc request' }
     }

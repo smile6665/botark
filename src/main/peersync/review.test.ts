@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeFrame, decodeHeader, encodeFrame } from './envelope'
 import { PeerFiles } from './files'
 import {
@@ -286,9 +286,17 @@ describe('review regressions', () => {
     await alice.service.start()
     expect(alice.service.getState().running).toBe(true)
 
-    const started = Date.now()
-    await expect(openSocket(`ws://127.0.0.1:${hungPort}/peer-sync/v1`, { timeoutMs: 250 })).rejects.toThrow(/timed out/)
-    expect(Date.now() - started).toBeLessThan(2000)
+    // Structural guard: openSocket arms its dial timer with the caller's 250 ms
+    // timeoutMs (not a multi-second default), so no wall-clock stopwatch is needed.
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout')
+    let dialDelays: Array<number | undefined>
+    try {
+      await expect(openSocket(`ws://127.0.0.1:${hungPort}/peer-sync/v1`, { timeoutMs: 250 })).rejects.toThrow(/timed out/)
+      dialDelays = timerSpy.mock.calls.map((call) => call[1])
+    } finally {
+      timerSpy.mockRestore()
+    }
+    expect(dialDelays).toContain(250)
     const controller = new AbortController()
     const aborted = openSocket(`ws://127.0.0.1:${hungPort}/peer-sync/v1`, { timeoutMs: 5000, signal: controller.signal })
     controller.abort()
@@ -440,10 +448,15 @@ describe('round-two review', () => {
     const pairing = bob.service.pair(invite.token)
     const rejected = pairing.then(() => false).catch(() => true)
     await connected
-    const started = Date.now()
+    // stop() must abort the stalled handshake outright (waiting for the 10 s
+    // HANDSHAKE_TIMEOUT_MS would exceed this test's own timeout) and close sockets.
+    const inboundClosed = new Promise<void>((resolve) => {
+      if (inbound.readyState === WebSocket.CLOSED) resolve()
+      else inbound.once('close', () => resolve())
+    })
     await Promise.all([alice.service.stop(), bob.service.stop()])
-    expect(Date.now() - started).toBeLessThan(1000)
     expect(await rejected).toBe(true)
+    await inboundClosed
     inbound.terminate()
 
     const restart = boot('a.local', 0)

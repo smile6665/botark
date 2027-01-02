@@ -12,6 +12,7 @@ import cueIcon from "@/assets/platforms/cue.svg"
 import dsBotIcon from "@/assets/platforms/ds-bot.svg"
 import orcaIcon from "@/assets/platforms/orca.svg"
 import todayIcon from "@/assets/platforms/today.png"
+import foIcon from "@/assets/platforms/fo.svg"
 
 /**
  * Official brand marks, keyed by platform. Muse uses the white app icon from
@@ -20,6 +21,8 @@ import todayIcon from "@/assets/platforms/today.png"
  * emblem; Antigravity uses Google Antigravity's official emblem; Cue uses
  * cue.im's official Cue! app icon; DS Bot uses Fei-Craft/DS-Bot's Apache-2.0 mark;
  * Orca uses stablyai/orca's official app icon (resources/build/icon.png).
+ * Fo has no public SVG brand asset on wajo.ai, so fo.svg is a simple
+ * redraw of Fo's face mark (two oval eyes and a smile).
  */
 const ICONS: Partial<Record<PlatformId, string>> = {
   "meta-muse": museIcon,
@@ -35,7 +38,8 @@ const ICONS: Partial<Record<PlatformId, string>> = {
   cue: cueIcon,
   "ds-bot": dsBotIcon,
   orca: orcaIcon,
-  today: todayIcon
+  today: todayIcon,
+  fo: foIcon
 }
 
 export function platformIcon(id: PlatformId | undefined): string | undefined {

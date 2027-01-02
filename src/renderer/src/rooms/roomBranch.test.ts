@@ -213,11 +213,11 @@ describe('Room branching (#272)', () => {
     vi.unstubAllGlobals()
   })
 
-  it('copies messages [0..k] inclusive, excludes messages > k, and leaves the parent untouched', () => {
+  it('copies messages [0..k] inclusive, excludes messages > k, and leaves the parent untouched', async () => {
     const parent = seedParentRoom()
     useRooms.setState({ rooms: [parent] })
 
-    const branched = branchRoom(parent.id, 'm2')
+    const branched = await branchRoom(parent.id, 'm2')
     expect(branched).toBeDefined()
     expect(branched!.id).not.toBe(parent.id)
     expect(branched!.messages.map((m) => m.id)).toEqual(['m0', 'm1', 'm2'])
@@ -298,7 +298,7 @@ describe('Room branching (#272)', () => {
     expect(branched.members[2]?.hermesSessionKey).not.toBe('parent-hermes-key')
   })
 
-  it('does not inherit outbox, roundLimitPauses, streaming state, schedules, or attached workspace, and fires nothing on branch', () => {
+  it('does not inherit outbox, roundLimitPauses, streaming state, schedules, or attached workspace, and fires nothing on branch', async () => {
     const { sendMessage } = mockAdapter()
     const workspaceManage = vi.fn(async () => ({ tools: [] }))
     vi.stubGlobal('window', { electron: { workspace: { manage: workspaceManage } } })
@@ -352,7 +352,7 @@ describe('Room branching (#272)', () => {
       ]
     })
 
-    const branched = branchRoom(parent.id, 'm2')!
+    const branched = (await branchRoom(parent.id, 'm2'))!
     const state = useRooms.getState()
 
     expect(sendMessage).not.toHaveBeenCalled()
@@ -373,7 +373,7 @@ describe('Room branching (#272)', () => {
     expect(useSchedulesStore.getState().schedules.filter((s) => s.target.kind === 'room' && s.target.id === branched.id)).toEqual([])
   })
 
-  it('refuses to branch PeerSync (non-local), coordinator, Slack-forked, or Slack-bound rooms', () => {
+  it('refuses to branch PeerSync (non-local), coordinator, Slack-forked, or Slack-bound rooms', async () => {
     const local = seedParentRoom()
     const coordinator = seedParentRoom({ id: 'room-coord', coordinatorId: 'bot-muse' })
     const slackFork = seedParentRoom({ id: 'room-slack-fork', slackParent: 'room-parent', slackThread: '1.0', slackChannel: 'C1' })
@@ -387,14 +387,14 @@ describe('Room branching (#272)', () => {
     expect(canBranchRoom(local, useRooms.getState())).toBe(true)
     expect(canBranchRoomById(local.id)).toBe(true)
     expect(canBranchRoomById('peersync-room-abc')).toBe(false)
-    expect(branchRoom('peersync-room-abc', 'm2')).toBeUndefined()
+    expect(await branchRoom('peersync-room-abc', 'm2')).toBeUndefined()
     expect(canBranchRoomById(coordinator.id)).toBe(false)
-    expect(branchRoom(coordinator.id, 'm2')).toBeUndefined()
+    expect(await branchRoom(coordinator.id, 'm2')).toBeUndefined()
     expect(canBranchRoomById(slackFork.id)).toBe(false)
-    expect(branchRoom(slackFork.id, 'm2')).toBeUndefined()
+    expect(await branchRoom(slackFork.id, 'm2')).toBeUndefined()
     expect(canBranchRoomById(slackBound.id)).toBe(false)
-    expect(branchRoom(slackBound.id, 'm2')).toBeUndefined()
-    expect(branchRoom(local.id, 'nonexistent-message')).toBeUndefined()
+    expect(await branchRoom(slackBound.id, 'm2')).toBeUndefined()
+    expect(await branchRoom(local.id, 'nonexistent-message')).toBeUndefined()
 
     // PeerSync multi-owner room UI never mounts local RoomView branching controls.
     const peerRoomViewSrc = readFileSync(new URL('../components/peers/PeerRoomView.tsx', import.meta.url), 'utf8')
@@ -402,10 +402,10 @@ describe('Room branching (#272)', () => {
     expect(peerRoomViewSrc).not.toContain('room-branch-from-here')
   })
 
-  it('resolves parent link when parent exists and degrades cleanly when parent is deleted', () => {
+  it('resolves parent link when parent exists and degrades cleanly when parent is deleted', async () => {
     const parent = seedParentRoom()
     useRooms.setState({ rooms: [parent] })
-    const branched = branchRoom(parent.id, 'm1')!
+    const branched = (await branchRoom(parent.id, 'm1'))!
 
     expect(getBranchParentRoom(branched)?.id).toBe(parent.id)
 
@@ -426,7 +426,7 @@ describe('Room branching (#272)', () => {
 
     const parent = seedParentRoom()
     useRooms.setState({ rooms: [parent] })
-    const branched = branchRoom(parent.id, 'm2')!
+    const branched = (await branchRoom(parent.id, 'm2'))!
 
     // Continue in the branch: only the @mentioned member runs with a fresh session and [0..k] context.
     await submitBrief(branched.id, '@Muse 如果预算减半呢？')
@@ -469,10 +469,10 @@ describe('Room branching (#272)', () => {
     expect(updatedParent.memory?.coveredCount).toBe(updatedParent.messages.length)
   })
 
-  it('handles missing parent, non-branch rooms, and non-assistant messages safely when sending conclusions', () => {
+  it('handles missing parent, non-branch rooms, and non-assistant messages safely when sending conclusions', async () => {
     const parent = seedParentRoom()
     useRooms.setState({ rooms: [parent] })
-    const branched = branchRoom(parent.id, 'm2')!
+    const branched = (await branchRoom(parent.id, 'm2'))!
 
     expect(sendBranchConclusionToParent(parent.id, 'm1')).toEqual({ ok: false, reason: 'not-a-branch' })
     expect(sendBranchConclusionToParent(branched.id, 'm0')).toEqual({ ok: false, reason: 'not-assistant-message' })
@@ -501,7 +501,7 @@ describe('Room branching (#272)', () => {
   it('round-trips branchOrigin and branchSource across persistence reload and rejects malformed branchOrigin', async () => {
     const parent = seedParentRoom()
     useRooms.setState({ rooms: [parent] })
-    const branched = branchRoom(parent.id, 'm2')!
+    const branched = (await branchRoom(parent.id, 'm2'))!
     const sent = sendBranchConclusionToParent(branched.id, 'm1')
     expect(sent.ok).toBe(true)
 
@@ -521,13 +521,13 @@ describe('Room branching (#272)', () => {
     expect(normalizeRoomBranchOrigin('bad')).toBeUndefined()
   })
 
-  it('mirrors a compact branchOrigin into mobile snapshots while leaving the parent snapshot untouched', () => {
+  it('mirrors a compact branchOrigin into mobile snapshots while leaving the parent snapshot untouched', async () => {
     const parent = seedParentRoom()
     useRooms.setState({ rooms: [parent] })
     const build = createMobileSnapshotBuilder()
 
     const before = build(undefined, {})
-    const branched = branchRoom(parent.id, 'm2')!
+    const branched = (await branchRoom(parent.id, 'm2'))!
     const afterBranch = build(undefined, {})
 
     const parentSnapBefore = before.rooms?.find((r) => r.id === parent.id)

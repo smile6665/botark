@@ -272,7 +272,7 @@ function isHumanAuthor(message: Pick<RoomMessage, 'author' | 'authorBotId'>): bo
 }
 
 function isMemoryEligibleMessage(message: RoomMessage): boolean {
-  if (!message || typeof message !== 'object' || message.notice) return false
+  if (!message || typeof message !== 'object' || message.notice || message.stallReminder) return false
   if (typeof message.text === 'string' && isToolRequest(message.text)) return false
   return Boolean((typeof message.text === 'string' && message.text.trim()) || message.media?.length || message.references?.length)
 }

@@ -15,6 +15,7 @@ import {
   resolveOrcaBinary,
   parseOrcaBotList,
   parseOrcaChatList,
+  parseOrcaCreatedChatId,
   parseOrcaHistory,
   parseOrcaReadReply,
   parseOrcaSendReceipt,
@@ -75,6 +76,18 @@ describe('parseOrcaChatList (assumed CLI schema)', () => {
     expect(parseOrcaChatList([{ chat_id: 'c2', session_id: 's2', updated_at: 123 }])).toEqual([
       { id: 'c2', sessionId: 's2', title: undefined, updatedAt: 123 }
     ])
+  })
+})
+
+describe('parseOrcaCreatedChatId', () => {
+  it('extracts created chat/session ids from orchestration send result variants', () => {
+    expect(parseOrcaCreatedChatId({ ok: true, result: { newChatId: 'chat-new' } })).toBe('chat-new')
+    expect(parseOrcaCreatedChatId({ result: { message: { chatId: 'chat-1' } } })).toBe('chat-1')
+    expect(
+      parseOrcaCreatedChatId({ result: { receipt: { orcaSessionId: 'orca_session_id:sess-9' } } })
+    ).toBe('sess-9')
+    expect(parseOrcaCreatedChatId({ result: { messageId: 'msg-1' } })).toBeUndefined()
+    expect(parseOrcaCreatedChatId({ result: { message: { from: { sessionId: 'caller-session' } } } })).toBeUndefined()
   })
 })
 
@@ -751,5 +764,412 @@ describe('Orca CLI hardening & verified v1.4.309 schemas', () => {
     }
     expect(extractOrcaTurnReply(baseline, after, 'second')).toBeUndefined()
     expect(extractOrcaTurnReply(undefined, after, 'second')).toBeUndefined()
+  })
+
+  describe('collaboration-room dedicated chats', () => {
+    const chatsPayload = (chats: unknown[]): { stdout: string } => ({
+      stdout: JSON.stringify({ ok: true, result: { bot: 'Orcy', chats }, _meta: {} })
+    })
+
+    it('ensureRoomChat validates an existing open non-Home chat without creating one', async () => {
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') {
+          return chatsPayload([
+            { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 },
+            { id: 'room-1', title: 'BotArk collaboration room', home: false, closed: false, lastActivityAt: 200 }
+          ])
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      await expect(new OrcaCliClient({}, runner).ensureRoomChat('Orcy', 'room-1')).resolves.toBe('room-1')
+      // Only the chat listing ran; no orchestration send (no new chat created).
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.args.slice(0, 3)).toEqual(['bot', 'chats', '--bot'])
+    })
+
+    it('ensureRoomChat matches and returns a distinct sessionId consistently', async () => {
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') {
+          return chatsPayload([
+            { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 },
+            {
+              id: 'chat-1',
+              orcaSessionId: 'orca_session_id:sess-1',
+              home: false,
+              closed: false,
+              lastActivityAt: 200
+            }
+          ])
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      const client = new OrcaCliClient({}, runner)
+      await expect(client.ensureRoomChat('Orcy', 'sess-1')).resolves.toBe('sess-1')
+      await expect(client.ensureRoomChat('Orcy', 'chat-1')).resolves.toBe('sess-1')
+      expect(calls.filter((c) => c.args[0] === 'orchestration')).toHaveLength(0)
+    })
+
+    it('ensureRoomChat fails closed when the home field is omitted', async () => {
+      let chatsResponse = chatsPayload([
+        { id: 'home-1', title: 'Home', closed: false, lastActivityAt: 300 }
+      ])
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          chatsResponse = chatsPayload([
+            { id: 'home-1', title: 'Home', closed: false, lastActivityAt: 300 },
+            { id: 'room-new', title: 'BotArk collaboration room', home: false, closed: false, lastActivityAt: 400 }
+          ])
+          return { stdout: JSON.stringify({ ok: true, result: { newChatId: 'room-new', messageId: 'msg-1' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      // A chat without explicit home: false is rejected as a binding, even though
+      // it is open and has no home flag.
+      await expect(new OrcaCliClient({}, runner).ensureRoomChat('OrcyOmittedHome', 'home-1')).resolves.toBe('room-new')
+      expect(calls.some((c) => c.args[0] === 'orchestration')).toBe(true)
+    })
+
+    it('ensureRoomChat rejects a newly created chat whose home field is omitted', async () => {
+      let chatsResponse = chatsPayload([
+        { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 }
+      ])
+      const { runner } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          chatsResponse = chatsPayload([
+            { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 },
+            { id: 'room-missing-home', closed: false, lastActivityAt: 400 }
+          ])
+          return { stdout: JSON.stringify({ ok: true, result: { messageId: 'msg-1' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      await expect(new OrcaCliClient({}, runner).ensureRoomChat('OrcyPickOmitted')).rejects.toMatchObject({
+        code: 'no-chat'
+      })
+    })
+
+    it('ensureRoomChat throws instead of binding a pre-existing chat when the new chat is not visible', async () => {
+      const chatsResponse = chatsPayload([
+        { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 },
+        { id: 'automation', title: 'Tidy workspaces', home: false, closed: false, lastActivityAt: 900 }
+      ])
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          return { stdout: JSON.stringify({ ok: true, result: { messageId: 'msg-1' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      await expect(new OrcaCliClient({}, runner).ensureRoomChat('OrcyNoNewChat')).rejects.toMatchObject({
+        code: 'no-chat'
+      })
+      expect(calls.filter((c) => c.args[0] === 'orchestration')).toHaveLength(1)
+    })
+
+    it('ensureRoomChat uses the exact chat id from send output when concurrent chats appear', async () => {
+      let chatsResponse = chatsPayload([
+        { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 }
+      ])
+      const { runner } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          chatsResponse = chatsPayload([
+            { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 },
+            { id: 'room-a', home: false, closed: false, lastActivityAt: 100 },
+            { id: 'room-b', home: false, closed: false, lastActivityAt: 900 }
+          ])
+          return { stdout: JSON.stringify({ ok: true, result: { newChatId: 'room-a', messageId: 'msg-1' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      await expect(new OrcaCliClient({}, runner).ensureRoomChat('OrcyExact')).resolves.toBe('room-a')
+    })
+
+    it('ensureRoomChat throws rather than guessing when multiple new chats appear without an id', async () => {
+      let chatsResponse = chatsPayload([
+        { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 }
+      ])
+      const { runner } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          chatsResponse = chatsPayload([
+            { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 },
+            { id: 'room-a', home: false, closed: false, lastActivityAt: 100 },
+            { id: 'room-b', home: false, closed: false, lastActivityAt: 900 }
+          ])
+          return { stdout: JSON.stringify({ ok: true, result: { messageId: 'msg-1' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      await expect(new OrcaCliClient({}, runner).ensureRoomChat('OrcyAmbiguous')).rejects.toMatchObject({
+        code: 'no-chat'
+      })
+    })
+
+    it('ensureRoomChat reuses the just-created chat on retry after post-create list failure', async () => {
+      let listCalls = 0
+      let chatsResponse = chatsPayload([
+        { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 }
+      ])
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') {
+          listCalls += 1
+          if (listCalls === 2) {
+            return { stdout: JSON.stringify({ ok: false, error: { message: 'temporary list failure' } }), exitCode: 1 }
+          }
+          return chatsResponse
+        }
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          chatsResponse = chatsPayload([
+            { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 },
+            { id: 'room-retry', home: false, closed: false, lastActivityAt: 400 }
+          ])
+          return { stdout: JSON.stringify({ ok: true, result: { messageId: 'msg-1' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      const client = new OrcaCliClient({}, runner)
+      await expect(
+        client.ensureRoomChat('OrcyRetry', undefined, undefined, 'room-A')
+      ).rejects.toMatchObject({ code: 'cli-failed' })
+      await expect(
+        client.ensureRoomChat('OrcyRetry', undefined, undefined, 'room-A')
+      ).resolves.toBe('room-retry')
+      expect(calls.filter((c) => c.args[0] === 'orchestration')).toHaveLength(1)
+    })
+
+    it.each([true, false])(
+      'ensureRoomChat reuses a created chat that was not yet visible instead of duplicating it (send id: %s)',
+      async (withSendId) => {
+        const home = { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 }
+        const visible: Array<Record<string, unknown>> = [home]
+        let created = 0
+        const { runner, calls } = fakeRunner((args) => {
+          if (args[0] === 'bot' && args[1] === 'chats') return chatsPayload(visible)
+          if (args[0] === 'orchestration' && args[1] === 'send') {
+            created += 1
+            const id = created === 1 ? 'room-lagged' : 'room-duplicate'
+            // The chat is created server-side but only becomes visible to `bot chats`
+            // after the first post-create listing (eventual consistency).
+            if (created > 1) visible.push({ id, home: false, closed: false, lastActivityAt: 500 })
+            return {
+              stdout: JSON.stringify({
+                ok: true,
+                result: withSendId ? { newChatId: id, messageId: `msg-${created}` } : { messageId: `msg-${created}` }
+              })
+            }
+          }
+          throw new Error(`unexpected args ${args.join(' ')}`)
+        })
+        const client = new OrcaCliClient({}, runner)
+        const botName = withSendId ? 'OrcyLagId' : 'OrcyLagDiff'
+        await expect(client.ensureRoomChat(botName, undefined, undefined, 'room-A')).rejects.toMatchObject({
+          code: 'no-chat'
+        })
+        // The first chat now shows up in `bot chats`.
+        visible.push({ id: 'room-lagged', home: false, closed: false, lastActivityAt: 400 })
+        await expect(client.ensureRoomChat(botName, undefined, undefined, 'room-A')).resolves.toBe('room-lagged')
+        expect(calls.filter((c) => c.args[0] === 'orchestration')).toHaveLength(1)
+      }
+    )
+
+    it('ensureRoomChat re-validates a just-created chat whose non-Home metadata settles on retry', async () => {
+      const home = { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 }
+      let chatsResponse = chatsPayload([home])
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          // Visible immediately, but `home` has not been populated yet.
+          chatsResponse = chatsPayload([home, { id: 'room-settling', closed: false, lastActivityAt: 400 }])
+          return { stdout: JSON.stringify({ ok: true, result: { messageId: 'msg-1' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      const client = new OrcaCliClient({}, runner)
+      await expect(client.ensureRoomChat('OrcySettling', undefined, undefined, 'room-A')).rejects.toMatchObject({
+        code: 'no-chat'
+      })
+      chatsResponse = chatsPayload([home, { id: 'room-settling', home: false, closed: false, lastActivityAt: 400 }])
+      await expect(client.ensureRoomChat('OrcySettling', undefined, undefined, 'room-A')).resolves.toBe('room-settling')
+      expect(calls.filter((c) => c.args[0] === 'orchestration')).toHaveLength(1)
+    })
+
+    it('ensureRoomChat stops waiting for a pending chat that never appears and creates a fresh one', async () => {
+      const home = { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 }
+      let chatsResponse = chatsPayload([home])
+      let created = 0
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          created += 1
+          if (created > 1) {
+            chatsResponse = chatsPayload([home, { id: 'room-fresh', home: false, closed: false, lastActivityAt: 500 }])
+          }
+          return { stdout: JSON.stringify({ ok: true, result: { newChatId: 'room-ghost', messageId: `m-${created}` } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      const client = new OrcaCliClient({}, runner)
+      // Initial attempt + bounded retries all fail while `room-ghost` never appears,
+      // without spawning extra chats during the wait.
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await expect(client.ensureRoomChat('OrcyGhost', undefined, undefined, 'room-A')).rejects.toMatchObject({
+          code: 'no-chat'
+        })
+      }
+      expect(calls.filter((c) => c.args[0] === 'orchestration')).toHaveLength(1)
+      // After the bound is exhausted, a fresh chat is created instead of wedging forever.
+      await expect(client.ensureRoomChat('OrcyGhost', undefined, undefined, 'room-A')).resolves.toBe('room-fresh')
+      expect(calls.filter((c) => c.args[0] === 'orchestration')).toHaveLength(2)
+    })
+
+    it('ensureRoomChat never validates or returns the Home chat — it creates a dedicated one', async () => {
+      let chatsResponse = chatsPayload([
+        { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 }
+      ])
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          // Simulate the new dedicated chat appearing after creation.
+          chatsResponse = chatsPayload([
+            { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 },
+            { id: 'room-new', title: 'BotArk collaboration room', home: false, closed: false, lastActivityAt: 400 }
+          ])
+          return { stdout: JSON.stringify({ ok: true, result: { messageId: 'msg-1' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      // A Home chat id is rejected as a binding: a new dedicated chat is created instead.
+      await expect(new OrcaCliClient({}, runner).ensureRoomChat('Orcy', 'home-1')).resolves.toBe('room-new')
+      const send = calls.find((c) => c.args[0] === 'orchestration')
+      expect(send?.args.slice(0, 10)).toEqual([
+        'orchestration', 'send',
+        '--to', 'bot:Orcy',
+        '--chat', 'new',
+        '--type', 'handoff',
+        '--subject', 'BotArk collaboration room'
+      ])
+      expect(send?.args).toContain('--body')
+    })
+
+    it('ensureRoomChat replaces a closed or vanished room chat with a fresh dedicated one', async () => {
+      let chatsResponse = chatsPayload([
+        { id: 'room-old', home: false, closed: true, lastActivityAt: 200 },
+        { id: 'home-1', home: true, closed: false, lastActivityAt: 100 }
+      ])
+      const { runner } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          chatsResponse = chatsPayload([
+            { id: 'room-old', home: false, closed: true, lastActivityAt: 200 },
+            { id: 'home-1', home: true, closed: false, lastActivityAt: 100 },
+            { id: 'room-fresh', home: false, closed: false, lastActivityAt: 500 }
+          ])
+          return { stdout: JSON.stringify({ ok: true, result: { messageId: 'msg-2' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      await expect(new OrcaCliClient({}, runner).ensureRoomChat('Orcy', 'room-old')).resolves.toBe('room-fresh')
+    })
+
+    it('ensureRoomChat creates a dedicated chat on first turn and skips Home when picking it', async () => {
+      let chatsResponse = chatsPayload([{ id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 900 }])
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') return chatsResponse
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          chatsResponse = chatsPayload([
+            { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 900 },
+            { id: 'room-first', home: false, closed: false, lastActivityAt: 1000 }
+          ])
+          return { stdout: JSON.stringify({ ok: true, result: { messageId: 'msg-3' } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      await expect(new OrcaCliClient({}, runner).ensureRoomChat('Orcy')).resolves.toBe('room-first')
+      expect(calls.filter((c) => c.args[0] === 'orchestration')).toHaveLength(1)
+    })
+
+    it('sendToChat validates the room chat and targets its session directly', async () => {
+      let baselineDone = false
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') {
+          return chatsPayload([
+            { id: 'home-1', title: 'Home', home: true, closed: false, lastActivityAt: 300 },
+            { id: 'room-1', title: 'BotArk collaboration room', home: false, closed: false, lastActivityAt: 200 }
+          ])
+        }
+        if (args[0] === 'agent' && args[1] === 'send') {
+          return { stdout: JSON.stringify({ ok: true, result: { receipt: { requestId: 'req-room' } } }) }
+        }
+        if (args[0] === 'agent' && args[1] === 'wait') {
+          return { stdout: JSON.stringify({ ok: true, result: { status: 'done', reason: 'success' } }) }
+        }
+        if (args[0] === 'agent' && args[1] === 'read') {
+          // First read is the pre-send baseline snapshot; the reply only
+          // exists in the post-turn transcript.
+          const entries = baselineDone
+            ? [
+                { kind: 'message', role: 'user', text: 'room brief' },
+                { kind: 'message', role: 'assistant', text: 'Room answer.' }
+              ]
+            : [{ kind: 'message', role: 'user', text: 'room brief' }]
+          baselineDone = true
+          return { stdout: JSON.stringify({ ok: true, result: { entries } }) }
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      const client = new OrcaCliClient({}, runner)
+      const onAccepted = vi.fn()
+      const result = await client.sendToChat({ botName: 'Orcy', chatId: 'room-1', text: 'room brief', onAccepted })
+      expect(onAccepted).toHaveBeenCalledWith('req-room')
+      expect(result).toMatchObject({ sessionId: 'room-1', replyText: 'Room answer.', noReply: false })
+      // Chat validation runs before any transcript read or send.
+      expect(calls[0]?.args.slice(0, 3)).toEqual(['bot', 'chats', '--bot'])
+      const agentCalls = calls.filter((c) => c.args[0] === 'agent')
+      expect(agentCalls.length).toBeGreaterThan(0)
+      const send = agentCalls.find((c) => c.args[1] === 'send')!
+      expect(send.args.slice(0, 4)).toEqual(['agent', 'send', 'orca_session_id:room-1', 'room brief'])
+    })
+
+    it('sendToChat rejects Home, closed, missing, and home-omitted chats before reading or sending', async () => {
+      const { runner, calls } = fakeRunner((args) => {
+        if (args[0] === 'bot' && args[1] === 'chats') {
+          return chatsPayload([
+            { id: 'chat-home', home: true, closed: false },
+            { id: 'chat-closed', home: false, closed: true },
+            { id: 'chat-home-omitted', closed: false }
+          ])
+        }
+        throw new Error(`unexpected args ${args.join(' ')}`)
+      })
+      const client = new OrcaCliClient({}, runner)
+      for (const chatId of ['chat-home', 'chat-closed', 'chat-missing', 'chat-home-omitted']) {
+        await expect(
+          client.sendToChat({ botName: 'Orcy', chatId, text: 'hi' })
+        ).rejects.toMatchObject({ code: 'no-chat' })
+      }
+      expect(calls.every((c) => c.args[0] === 'bot' && c.args[1] === 'chats')).toBe(true)
+    })
+
+    it('sendToChat rejects ---prefixed chat ids without spawning the CLI', async () => {
+      const { runner, calls } = fakeRunner(() => ({ stdout: '{}' }))
+      await expect(
+        new OrcaCliClient({}, runner).sendToChat({ botName: 'Orcy', chatId: '--help', text: 'hi' })
+      ).rejects.toMatchObject({ code: 'invalid-input' })
+      expect(calls).toEqual([])
+    })
+
+    it('sendToChat guards empty, ---prefixed, and NUL message text before spawning the CLI', async () => {
+      const { runner, calls } = fakeRunner(() => ({ stdout: '{}' }))
+      const client = new OrcaCliClient({}, runner)
+      for (const text of ['', '   ', '--version', 'hello\0world']) {
+        await expect(
+          client.sendToChat({ botName: 'Orcy', chatId: 'room-1', text })
+        ).rejects.toMatchObject({ code: 'invalid-input' })
+      }
+      expect(calls).toEqual([])
+    })
   })
 })

@@ -104,7 +104,7 @@ describe('bot naming', () => {
 
   it('preserves existing proxy slots during targeted assignment', () => {
     const accounts = { dot: connected('dot', 'dot'), muse: connected('meta-muse', 'muse'), hermes: connected('hermes', 'hermes') }
-    expect([...PROXY_POOL_PLATFORMS]).toEqual(['meta-muse', 'grok', 'dot', 'hark', 'gemini', 'qwen', 'doubao', 'gemini-web', 'antigravity', 'cue', 'today'])
+    expect([...PROXY_POOL_PLATFORMS]).toEqual(['meta-muse', 'grok', 'dot', 'hark', 'gemini', 'qwen', 'doubao', 'gemini-web', 'antigravity', 'cue', 'today', 'fo'])
     expect(poolAccountIds(accounts)).toMatchObject({ assignableIds: ['muse', 'dot'], keepIds: ['dot', 'hermes'] })
     expect(proxyPoolArgsForAccounts(accounts, ['dot', 'new', 'dot', 'hermes'])).toEqual({
       accountIds: ['dot', 'new'], keepIds: ['muse', 'hermes']
@@ -568,6 +568,34 @@ describe('history normalizers', () => {
     const final = mergeIncomingReply(reply, { ...incoming, text: '' }, bot, true)
     expect(final.text).toBe('')
     expect(mergeReplyDelta(final, { text: 'late snapshot', media: incoming.media }, true)).toBe(final)
+  })
+
+  it('replaces leftover FollowUp tags with cleaned text when draft-insert widgets arrive', () => {
+    const previous = chatMessage('reply', {
+      role: 'bot',
+      text: 'OK\n<FollowUp label="继续" query="请继续"/>'
+    })
+    const widgets = [{
+      kind: 'gemini_web_follow_ups' as const,
+      widgetId: 'reply_followups',
+      items: [{ label: '继续', query: '请继续' }]
+    }]
+    const incoming = {
+      id: 'reply',
+      conversationId: botId,
+      accountId,
+      text: 'OK',
+      createdAt: 2,
+      richWidgets: widgets
+    }
+    expect(mergeIncomingReply(previous, incoming, bot, false)).toMatchObject({
+      text: 'OK',
+      richWidgets: widgets
+    })
+    expect(mergeReplyDelta(previous, { text: 'OK', richWidgets: widgets }, false)).toMatchObject({
+      text: 'OK',
+      richWidgets: widgets
+    })
   })
 
   it('dedupes Dot signed attachment URLs across syncs and refreshes the card URL in place', () => {

@@ -183,7 +183,7 @@
 "Goal or first brief (optional, starts the round)" = "目標または最初のブリーフ（任意・入力するとラウンドを開始）";
 "Missing room ID" = "ルーム ID がありません";
 "New Collaboration Room" = "新しいコラボレーションルーム";
-"No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Orca bots are 1-1 only)." = "ルームに参加できる接続済みのデスクトップ Bot がありません。BotArk デスクトップで 2 つ以上の Bot を接続してください（Orca Bot は 1 対 1 のみ対応）。";
+"No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Today bots can't join collaboration rooms yet)." = "ルームに参加できる接続済みのデスクトップ Bot がありません。BotArk デスクトップで 2 つ以上の Bot を接続してください（Today Bot はコラボレーションルームにまだ対応していません）。";
 "Reply Mode" = "返信モード";
 "Room name (default: %@)" = "ルーム名（デフォルト: %@）";
 "Room name (optional)" = "ルーム名（任意）";

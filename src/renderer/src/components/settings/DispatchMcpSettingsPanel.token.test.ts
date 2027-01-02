@@ -364,7 +364,7 @@ describe('DispatchMcpSettingsPanel session token and persistent runtime state', 
       await Promise.resolve()
     })
 
-    expect(container.textContent).not.toContain('Enable the connector to publish a temporary HTTPS MCP endpoint via cloudflared.')
+    expect(container.textContent).not.toContain('Enable the connector to publish a temporary public HTTPS MCP endpoint via cloudflared.')
     const urlInput = allNodes(container).find((n) => n.nodeName === 'INPUT' && n.value === 'http://127.0.0.1:18765/mcp')!
     expect(urlInput).toBeDefined()
   })

@@ -1488,7 +1488,7 @@ struct CreateRoomSheet: View {
                             }
 
                             if eligibleBots.isEmpty {
-                                Text(String(localized: "No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Orca bots are 1-1 only)."))
+                                Text(String(localized: "No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Today bots can't join collaboration rooms yet)."))
                                     .font(ArkFont.regular(12.5))
                                     .foregroundStyle(.secondary)
                                     .padding(14)

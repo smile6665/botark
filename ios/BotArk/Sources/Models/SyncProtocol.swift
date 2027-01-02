@@ -85,7 +85,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     public var supportsCollabRooms: Bool {
-        self != .orca && self != .today
+        self != .today
     }
 
     public var defaultHomeUrl: String {

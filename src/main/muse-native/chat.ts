@@ -28,6 +28,7 @@ import {
   chatPlaceholderText,
   chatUserMessageId,
   historyAssistantsAfterTurn,
+  isMuseApprovalActivity,
   isMuseIdleActivity,
   isMuseToolEvent,
   mergeMediaPartsDedup,
@@ -57,6 +58,7 @@ import { abortable } from './lifecycle'
 export {
   historyAssistants,
   historyAssistantsAfterTurn,
+  isMuseApprovalActivity,
   isMuseBusyActivity,
   isMuseIdleActivity,
   mergeMonotonic,
@@ -87,6 +89,13 @@ export type {
 /** Abort reason for a turn replaced by a newer send: stop locally, keep it running server-side. */
 export const MUSE_STREAM_SUPERSEDED = 'superseded'
 export const MUSE_STREAM_STOPPED = 'stopped'
+/**
+ * Thrown when a strict (`strictTurnHistory`) turn's `chat.stream` ACK omits `message_id`: without
+ * the ACKed user message id, history recovery cannot safely attribute rows to this turn, so the
+ * run is cancelled upstream and failed closed instead of risking a prior-history backfill (#376).
+ */
+export const MUSE_ACK_MISSING_MESSAGE_ID =
+  'Meta Muse did not return a message id for this delegated turn; the run was cancelled.'
 
 /**
  * Upper bound on post-reply inactivity while `activity_code` stays busy after
@@ -275,6 +284,20 @@ export interface StreamChatInput {
   /** Check that a delayed Stop still owns the session. */
   canCancel?: () => boolean
   beforeSend?: (signal: AbortSignal) => Promise<unknown>
+  /**
+   * Invoked when this turn observes a pending Sentinel approval (`needs_approval` activity or an
+   * approval task status) scoped to this session (or account-wide without a session id).
+   * Callers that must never wait on a human approval (e.g. external Dispatch delegation) use it
+   * to fail closed; interactive callers omit it and keep waiting for the Decision Inbox.
+   */
+  onApprovalPending?: () => void
+  /**
+   * When `false`, a session-lifecycle rejection on `chat.stream` is rethrown instead of retrying
+   * once as a fresh draft without `session_id`. Defaults to `true` (interactive behavior).
+   */
+  allowSessionFallback?: boolean
+  /** Forwarded to `historyAssistantsAfterTurn` as `strictPostTurn` (continuable-session isolation). */
+  strictTurnHistory?: boolean
 }
 
 /** Build chat.stream `items` from text + optional attachment items. */
@@ -433,6 +456,7 @@ export async function streamChat(
   let dispatched = false
   let sharedTurnMatches = true
   let lastActivity = ''
+  let lastActivityText = ''
   let lastSubagents = 0
   const activeTasks = new Map<string, MuseTaskStatusKind>()
   let settle!: () => void
@@ -489,7 +513,28 @@ export async function streamChat(
   }
 
   const hasPendingApproval = (): boolean =>
-    lastActivity === 'needs_approval' || [...activeTasks.values()].includes('approval')
+    isMuseApprovalActivity(lastActivity, lastActivityText) || [...activeTasks.values()].includes('approval')
+
+  /**
+   * Stateless, event-local Sentinel approval check. Kept independent of `lastActivity` /
+   * `activeTasks` so it can run before the turn-ownership heuristics without mutating any
+   * settle/grace state for interactive turns.
+   */
+  const isApprovalSignalEvent = (eventName: string, payload: Record<string, unknown>): boolean => {
+    if (eventName === 'agent.status') {
+      const act = parseAgentStatus(payload)
+      return isMuseApprovalActivity(act.code, act.text)
+    }
+    if (eventName === 'task.status' || /^(?:subagent|approval)[.:_]/i.test(eventName)) {
+      const update = parseTaskStatus(eventName, payload)
+      return Boolean(update && update.kind === 'approval' && update.active)
+    }
+    return false
+  }
+
+  const notifyApprovalPending = (alreadyNotified = false): void => {
+    if (!alreadyNotified && started && hasPendingApproval()) input.onApprovalPending?.()
+  }
 
   const hasPostReplyBlockers = (): boolean =>
     lastSubagents > 0 || hasPendingApproval() || activeTasks.size > 0 || hasRunningTools()
@@ -841,6 +886,22 @@ export async function streamChat(
       }
       return
     }
+    // Sentinel approval detection must run BEFORE the parentId / sharedTurnMatches heuristics:
+    // one concurrent unqualified message.user on the shared chat.subscribe channel sets
+    // sharedTurnMatches = false, which would otherwise silence every later approval signal —
+    // including ones explicitly carrying this turn's own session_id (#376 security review).
+    // Fail-closed callers (external Dispatch delegation) depend on this to cancel the run.
+    // Interactive callers pass no `onApprovalPending`, so their turn-ownership filtering below
+    // (including same-session interleaving) stays byte-for-byte unchanged.
+    let approvalNotifiedForEvent = false
+    if (accountStatusEvent && isApprovalSignalEvent(e.name, p)) {
+      const eventSession = museEventSessionId(p)
+      // Never drop an approval signal that names this turn's own session, or an account-wide one.
+      if (scoped || !eventSession || eventSession === sessionId) {
+        approvalNotifiedForEvent = true
+        input.onApprovalPending?.()
+      }
+    }
     if (turnStatusEvent && !scoped && ackUserMessageId && parentId && parentId !== ackUserMessageId) return
     if (!accountStatusEvent && !scoped && parentId && parentId !== ackUserMessageId && !texts.has(id)) return
     if (!scoped && !accountStatusEvent && !sessionId && (!parentId || parentId !== ackUserMessageId)) return
@@ -868,6 +929,7 @@ export async function streamChat(
         else activeTasks.delete(update.id)
         armSettleIfIdle()
       }
+      notifyApprovalPending(approvalNotifiedForEvent)
       return
     }
     if (toolEvent) {
@@ -977,6 +1039,7 @@ export async function streamChat(
       case 'agent.status': {
         const act = parseAgentStatus(p)
         lastActivity = act.code
+        lastActivityText = act.text ?? ''
         lastSubagents = act.subagents
         if (p['count'] !== undefined && p['count'] !== null && act.subagents === 0) {
           for (const [taskId, kind] of activeTasks) {
@@ -997,6 +1060,7 @@ export async function streamChat(
             armSettleIfIdle(true)
           }
         }
+        notifyApprovalPending(approvalNotifiedForEvent)
         break
       }
       default: {
@@ -1111,7 +1175,8 @@ export async function streamChat(
       ackUserMessageId,
       knownAssistantIds: new Set(order),
       turnStartedAtMs,
-      strictSessionId: (threadSync || (input.threadSync && !ackUserMessageId)) ? sessionId : undefined
+      strictSessionId: (threadSync || (input.threadSync && !ackUserMessageId)) ? sessionId : undefined,
+      ...(input.strictTurnHistory ? { strictPostTurn: true } : {})
     }))
     // A streaming snapshot may be the only reply we ever see. Give it the
     // usual idle grace. Its initial read coalesces with this very request.
@@ -1242,7 +1307,14 @@ export async function streamChat(
     try {
       sent = await openSend(params)
     } catch (error) {
-      if (!initialSessionId || !isMuseSessionLifecycleError(error) || signal.aborted) throw error
+      if (
+        !initialSessionId ||
+        input.allowSessionFallback === false ||
+        !isMuseSessionLifecycleError(error) ||
+        signal.aborted
+      ) {
+        throw error
+      }
       // Rejected before ACK, so the user turn was not accepted: safe to retry
       // once as a fresh draft and adopt the newly allocated session_id (#255).
       threadSync?.dispose()
@@ -1262,6 +1334,13 @@ export async function streamChat(
     if (ack['ok'] === false || (!ackUserMessageId && !ackSession)) throw new Error('Muse did not acknowledge this send')
     if (sessionId && ackSession && ackSession !== sessionId) throw new Error('Muse acknowledged a different chat session')
     sessionId ||= ackSession
+    if (input.strictTurnHistory && !ackUserMessageId) {
+      // Fail closed (#376 security review): without the ACKed user message id, `recoverHistory`
+      // cannot prove which rows belong to this turn. Cancel the run upstream and abort before
+      // `started` is set so no events or `chat.history` rows are ever collected.
+      cancelUpstream(sessionId)
+      throw new Error(MUSE_ACK_MISSING_MESSAGE_ID)
+    }
     started = true
     if (!ackUserMessageId) threadSync?.dispose()
     else ensureLateThreadSync()

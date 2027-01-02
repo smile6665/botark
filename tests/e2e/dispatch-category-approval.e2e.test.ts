@@ -109,7 +109,7 @@ describe('E2E: External AI dispatch category approval, scoped tokens & audit log
 
     const agents = parseResult(await client.callTool({ name: 'list_agents', arguments: {} }))
     expect(agents).toEqual({
-      agents: [{ id: 'acc-1:agent-research', name: 'Research Bot', description: '' }]
+      agents: [{ id: 'acc-1:agent-research', name: 'Research Bot', description: '', kind: 'bot', platform: 'grok', mode: 'fresh' }]
     })
 
     const outOfScope = await client.callTool({

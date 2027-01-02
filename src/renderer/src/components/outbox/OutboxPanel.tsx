@@ -15,6 +15,7 @@ import {
   X
 } from 'lucide-react'
 import type { OutboxItem, OutboxQueue } from '@shared/outbox'
+import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/cn'
 import { useT, type TFn } from '@/lib/i18n'
 import { useRooms } from '@/rooms/roomStore'
@@ -122,35 +123,30 @@ export function OutboxQueueCard({
         </span>
         <div className="ml-auto flex items-center gap-1">
           {paused ? (
-            <button
-              type="button"
+            <IconButton
+              label={tr('Resume queue')}
               disabled={busy || queue.items[0]?.deliveryUnconfirmed}
               onClick={() => void run(() => resume(queue.key))}
-              className="press inline-flex items-center gap-1 rounded-full border border-accent-600/30 bg-accent-50 px-2.5 py-0.5 text-[11.5px] font-medium text-accent-600 hover:bg-accent-100 disabled:opacity-50"
+              className="text-accent-600"
             >
-              <Play className="size-3" aria-hidden />
-              {tr('Resume queue')}
-            </button>
+              <Play />
+            </IconButton>
           ) : (
-            <button
-              type="button"
+            <IconButton
+              label={tr('Pause queue')}
               disabled={busy || isSending}
               onClick={() => void run(() => pause(queue.key, 'manual'))}
-              className="press inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11.5px] font-medium text-ink-secondary hover:bg-hover hover:text-ink disabled:opacity-50"
             >
-              <Pause className="size-3" aria-hidden />
-              {tr('Pause queue')}
-            </button>
+              <Pause />
+            </IconButton>
           )}
-          <button
-            type="button"
+          <IconButton
             aria-expanded={expanded}
-            aria-label={expanded ? tr('Collapse queue') : tr('Expand queue')}
+            label={expanded ? tr('Collapse queue') : tr('Expand queue')}
             onClick={() => setExpanded((prev) => !prev)}
-            className="press-icon grid size-6 place-items-center rounded-md text-ink-muted hover:bg-hover hover:text-ink"
           >
-            {expanded ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
-          </button>
+            {expanded ? <ChevronUp /> : <ChevronDown />}
+          </IconButton>
         </div>
       </div>
 
@@ -237,60 +233,46 @@ export function OutboxQueueCard({
                     </>
                   ) : (
                     <>
-                      <button
-                        type="button"
-                        aria-label={item.deliveryUnconfirmed ? tr('Send again') : tr('Send now')}
-                        title={item.deliveryUnconfirmed ? tr('Send again') : tr('Send now')}
+                      <IconButton
+                        label={item.deliveryUnconfirmed ? tr('Send again') : tr('Send now')}
                         disabled={busy || sending}
                         onClick={() => void run(() => sendNow(item.id))}
-                        className="press-icon inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium text-accent-600 hover:bg-accent-50 disabled:opacity-40"
+                        className="text-accent-600"
                       >
-                        <Send className="size-3" aria-hidden />
-                        {item.deliveryUnconfirmed ? tr('Send again') : tr('Send now')}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={tr('Move up')}
-                        title={tr('Move up')}
+                        <Send />
+                      </IconButton>
+                      <IconButton
+                        label={tr('Move up')}
                         disabled={busy || !canMoveUp}
                         onClick={() => void run(() => move(item.id, 'up'))}
-                        className="press-icon grid size-6 place-items-center rounded-md text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-35"
                       >
-                        <ArrowUp className="size-3.5" aria-hidden />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={tr('Move down')}
-                        title={tr('Move down')}
+                        <ArrowUp />
+                      </IconButton>
+                      <IconButton
+                        label={tr('Move down')}
                         disabled={busy || !canMoveDown}
                         onClick={() => void run(() => move(item.id, 'down'))}
-                        className="press-icon grid size-6 place-items-center rounded-md text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-35"
                       >
-                        <ArrowDown className="size-3.5" aria-hidden />
-                      </button>
-                      <button
+                        <ArrowDown />
+                      </IconButton>
+                      <IconButton
                         ref={(el) => {
                           editButtonRefs.current.set(item.id, el)
                         }}
-                        type="button"
-                        aria-label={tr('Edit follow-up')}
-                        title={tr('Edit follow-up')}
+                        label={tr('Edit follow-up')}
                         disabled={busy || sending}
                         onClick={() => startEdit(item)}
-                        className="press-icon grid size-6 place-items-center rounded-md text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-35"
                       >
-                        <Pencil className="size-3.5" aria-hidden />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={tr('Delete follow-up')}
-                        title={tr('Delete follow-up')}
+                        <Pencil />
+                      </IconButton>
+                      <IconButton
+                        tone="danger"
+                        label={tr('Delete follow-up')}
                         disabled={busy || sending}
                         onClick={() => void run(() => remove(item.id))}
-                        className="press-icon grid size-6 place-items-center rounded-md text-ink-muted hover:bg-status-error/10 hover:text-status-error disabled:opacity-35"
                       >
-                        {sending ? <X className="size-3.5" aria-hidden /> : <Trash2 className="size-3.5" aria-hidden />}
-                      </button>
+                        {sending ? <X /> : <Trash2 />}
+                      </IconButton>
                     </>
                   )}
                 </div>

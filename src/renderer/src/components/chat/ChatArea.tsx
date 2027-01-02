@@ -62,7 +62,8 @@ const PLATFORM_LOGIN_LABELS: Record<PlatformId, string> = {
   cue: '使用 Cue 登录',
   'ds-bot': '配置 DS Bot 连接',
   orca: '配置 Orca 连接',
-  today: '使用 Today 登录'
+  today: '使用 Today 登录',
+  fo: 'Connect Fo'
 }
 
 function ConversationIntro({
@@ -329,6 +330,9 @@ export function ChatArea() {
         return
       case 'today':
         useBotStore.getState().setSettingsOpen(true, 'today-accounts')
+        return
+      case 'fo':
+        useBotStore.getState().setSettingsOpen(true, 'fo-accounts')
         return
     }
   }

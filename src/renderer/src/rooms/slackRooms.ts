@@ -91,13 +91,18 @@ export function applySlackConnection(bridge: SlackBridge, connection: Omit<Slack
   unsubscribe = undefined
   if (connection.connected) sessionStorage.setItem('botark.slack.connected', '1')
   else sessionStorage.removeItem('botark.slack.connected')
+  const boundChannels = new Map(
+    connection.bindings
+      .filter((b) => typeof b.roomId === 'string' && b.roomId && typeof b.channel === 'string' && b.channel)
+      .map((b) => [b.roomId, b.channel])
+  )
   const destinations = connection.connected ? Object.fromEntries(connection.bindings.map((b) => [b.roomId, {
     channel: b.channel, thread: b.thread ?? b.defaultThread, bindingGeneration: b.bindingGeneration
   }])) : {}
+  // A persisted Slack binding marks the room external even while disconnected.
   const audiences: Record<string, string> = {}
   for (const room of useRooms.getState().rooms) {
-    const binding = destinations[room.slackParent ?? room.id]
-    const channel = binding && (room.slackChannel ?? binding.channel)
+    const channel = room.slackChannel ?? boundChannels.get(room.slackParent ?? room.id)
     if (channel) audiences[room.id] = 'Slack ' + channel
   }
   useRooms.setState({ externalAudiences: audiences, slackDestinations: destinations })

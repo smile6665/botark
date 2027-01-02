@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain } from 'electron'
+import { assertPrimaryWindowSender } from '../ipcSenderGuard'
 import {
   HERMES_CHANNELS,
   type HermesAuthStatus,
@@ -233,11 +234,12 @@ async function runHermesRpc(req: HermesRpcRequest & { requestId?: string }): Pro
 
 let registered = false
 
-export function registerHermesIpc(): void {
+export function registerHermesIpc(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
 
-  ipcMain.handle(HERMES_CHANNELS.detectLocal, async (_event, customBaseUrl?: unknown): Promise<HermesLocalDetection> => {
+  ipcMain.handle(HERMES_CHANNELS.detectLocal, async (event, customBaseUrl?: unknown): Promise<HermesLocalDetection> => {
+    assertPrimaryWindowSender(event, getWindow)
     const local = readLocalHermesEnv()
     const targetUrl =
       typeof customBaseUrl === 'string' && customBaseUrl.trim()
@@ -266,7 +268,8 @@ export function registerHermesIpc(): void {
     }
   })
 
-  ipcMain.handle(HERMES_CHANNELS.configure, async (_event, request: unknown): Promise<HermesAuthStatus> => {
+  ipcMain.handle(HERMES_CHANNELS.configure, async (event, request: unknown): Promise<HermesAuthStatus> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid hermes configure request')
     }
@@ -341,19 +344,22 @@ export function registerHermesIpc(): void {
     }
   })
 
-  ipcMain.handle(HERMES_CHANNELS.authStatus, async (_event, accountId: unknown): Promise<HermesAuthStatus> => {
+  ipcMain.handle(HERMES_CHANNELS.authStatus, async (event, accountId: unknown): Promise<HermesAuthStatus> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string' || !accountId.trim()) {
       throw new TypeError('Invalid accountId')
     }
     return statusFor(accountId.trim(), true)
   })
 
-  ipcMain.handle(HERMES_CHANNELS.listAccounts, async (): Promise<HermesAuthStatus[]> => {
+  ipcMain.handle(HERMES_CHANNELS.listAccounts, async (event): Promise<HermesAuthStatus[]> => {
+    assertPrimaryWindowSender(event, getWindow)
     const records = listHermesAccountRecords()
     return Promise.all(records.map((r) => statusFor(r.accountId, false)))
   })
 
-  ipcMain.handle(HERMES_CHANNELS.clearAuth, async (_event, accountId: unknown): Promise<HermesAuthStatus> => {
+  ipcMain.handle(HERMES_CHANNELS.clearAuth, async (event, accountId: unknown): Promise<HermesAuthStatus> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string' || !accountId.trim()) {
       throw new TypeError('Invalid accountId')
     }
@@ -364,7 +370,8 @@ export function registerHermesIpc(): void {
     return { accountId: id, signedIn: false }
   })
 
-  ipcMain.handle(HERMES_CHANNELS.rpc, async (_event, request: unknown): Promise<HermesRpcResponse> => {
+  ipcMain.handle(HERMES_CHANNELS.rpc, async (event, request: unknown): Promise<HermesRpcResponse> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       return { ok: false, status: 0, message: 'Invalid hermes rpc request' }
     }

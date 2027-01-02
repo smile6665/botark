@@ -2971,7 +2971,7 @@ async function consumeGeminiWebStream(opts: {
     const currentText = lastDisplay?.text ?? ''
     const effectiveText = snap!.text.length >= currentText.length ? snap!.text : currentText
     const mergedMedia = mergeMediaDedup(lastDisplay?.media, snap!.media)
-    const metaSig = JSON.stringify([snap!.thought, snap!.tools, mergedMedia])
+    const metaSig = JSON.stringify([snap!.thought, snap!.tools, mergedMedia, snap!.richWidgets])
     if (effectiveText === currentText && metaSig === lastMetaSig) return
     const textChanged = effectiveText.length > currentText.length
     const metaChanged = metaSig !== lastMetaSig

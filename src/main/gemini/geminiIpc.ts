@@ -3,6 +3,7 @@ import { GEMINI_CHANNELS } from '@shared/ipc'
 import type { GeminiChatRequest, GeminiBridge } from '@shared/gemini'
 import { cancelAccountRuns, listModels, stopRun, streamChat, verifyAndListModels } from './geminiClient'
 import * as store from './geminiStore'
+import { handleDispatchAccountPurged } from '../mcp/dispatchIpc'
 
 export function registerGeminiIpc(getWindow: () => BrowserWindow | null) {
   const methods = {
@@ -13,9 +14,11 @@ export function registerGeminiIpc(getWindow: () => BrowserWindow | null) {
     configure: (id, draft) => store.configure(id, draft, (config) => listModels(id, config)),
     verifyAndListModels,
     listAccounts: store.listAccounts,
-    clearAuth: (id: string) => {
+    clearAuth: async (id: string) => {
       cancelAccountRuns(id)
-      return store.clearAuth(id)
+      const result = await store.clearAuth(id)
+      await handleDispatchAccountPurged(id)
+      return result
     },
     createSession: (id: string) => store.createSession(id),
     listSessions: store.listSessions,

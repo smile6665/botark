@@ -12,6 +12,7 @@ import {
 import type { SecurityVaultStatus } from '@shared/ipc'
 import { ArkShieldVaultSvg } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { t, useT } from '@/lib/i18n'
@@ -356,9 +357,9 @@ export function SecurityVaultCenter() {
           <Button size="sm" variant="secondary" disabled={loading} onClick={() => void handleHarden()}>
             <KeyRound className="size-3.5" /> {tr("Set owner-only permissions")}
           </Button>
-          <Button size="sm" variant="ghost" disabled={loading} onClick={() => void refresh()}>
-            <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
-          </Button>
+          <IconButton label={t('Refresh')} disabled={loading} onClick={() => void refresh()}>
+            <RefreshCw className={cn(loading && 'animate-spin')} />
+          </IconButton>
         </div>
       </div>
 
