@@ -1,12 +1,3 @@
-/* Keep the audio mounted while the avatar, footer and row spacing wait for it. */
-[data-message-id]:has([data-muse-voice='solo']:first-child [data-voice-arrival='waiting']) {
-  display: none;
-}
-
-[data-voice-arrival='waiting'] {
-  visibility: hidden;
-}
-
 [data-voice-arrival='ready'] {
   transform-origin: left center;
   animation: voice-pop 320ms cubic-bezier(.22,.72,.32,1);

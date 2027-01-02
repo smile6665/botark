@@ -95,6 +95,14 @@ function partializeWorkspace(state: BotHubState) {
   }
 }
 
+const museSessionTranscripts = new Map<string, ChatMessage[]>()
+const museTranscriptKey = (botId: string, accountId: string, sessionId: string | undefined) =>
+  JSON.stringify([botId, accountId, sessionId ?? ''])
+
+export function clearMuseSessionTranscripts(): void {
+  museSessionTranscripts.clear()
+}
+
 export const WORKSPACE_STORAGE_KEY = 'bothub-workspace-v1'
 
 type WorkspaceSnapshot = ReturnType<typeof partializeWorkspace>
@@ -553,6 +561,16 @@ export const useBotStore = create<BotHubState>()(
   // Keep the previous transcript visible during a manual history load. The
   // baseline identifies which messages are from that transcript at commit.
   const transcriptTransitions = new Map<string, { sessionId: string; previous: ChatMessage[] }>()
+  const rememberMuseTranscript = (bot: Bot, messages: ChatMessage[]) => {
+    if (bot.platformId !== 'meta-muse' || !bot.activeSessionId) return
+    museSessionTranscripts.set(museTranscriptKey(bot.id, bot.activeAccountId, bot.activeSessionId), messages)
+    if (museSessionTranscripts.size > 48) museSessionTranscripts.delete(museSessionTranscripts.keys().next().value!)
+  }
+  const forgetMuseTranscripts = (botId: string) => {
+    for (const key of museSessionTranscripts.keys()) {
+      if (key.startsWith(`${JSON.stringify([botId]).slice(0, -1)},`)) museSessionTranscripts.delete(key)
+    }
+  }
   let deliveryBindingOrder = 0
   const latestSessionBindingByBot = new Map<string, { selection: symbol | undefined; order: number }>()
   const finalizedReplies = new WeakSet<ChatMessage>()
@@ -681,6 +699,7 @@ export const useBotStore = create<BotHubState>()(
   }
 
   const setFreshSession = (bot: Bot, activeSessionId: string | undefined, hermesSessionKey?: string) => {
+    rememberMuseTranscript(bot, get().messages[bot.id] ?? [])
     transcriptTransitions.delete(bot.id)
     set((state) => ({
       ...clearedSession(state, bot),
@@ -1087,6 +1106,7 @@ export const useBotStore = create<BotHubState>()(
             if (!bot.activeSessionId || !bridge.muse?.loadSessionHistory) return
             const rows = await bridge.muse.loadSessionHistory(accountId, bot.activeSessionId)
             applyHydrated(museHistory(rows, bot.id, accountId), { turnMediaDedup: true })
+            if (isCurrent()) rememberMuseTranscript(bot, get().messages[bot.id] ?? [])
             return
           }
           case 'hark': {
@@ -1930,6 +1950,7 @@ export const useBotStore = create<BotHubState>()(
       if (!bot) return
       markSessionSelection(botId)
       transcriptTransitions.delete(botId)
+      forgetMuseTranscripts(botId)
       pendingHarkSelections.delete(botId)
       invalidateCueRoster(bot, bot.accountIds)
       const orphaned = bot.accountIds.filter((id) => !state.bots.some((b) => b.id !== botId && b.accountIds.includes(id)))
@@ -2502,13 +2523,20 @@ export const useBotStore = create<BotHubState>()(
       const bot = get().bots.find((b) => b.id === botId)
       if (!bot || bot.platformId !== 'meta-muse') return
       const muse = electronBridge()?.muse
-      const { selection, before, target } = beginHistorySelection(bot, sessionId)
+      if (bot.activeSessionId !== sessionId) {
+        rememberMuseTranscript(bot, get().messages[botId] ?? [])
+        const cached = museSessionTranscripts.get(museTranscriptKey(bot.id, bot.activeAccountId, sessionId))
+        if (cached) set((state) => ({ messages: { ...state.messages, [botId]: cached } }))
+      }
+      const current = get().bots.find((b) => b.id === botId) ?? bot
+      const { selection, before, target } = beginHistorySelection(current, sessionId)
       if (!muse?.loadSessionHistory) return
       const rows = await muse.loadSessionHistory(bot.activeAccountId, sessionId)
         .catch((error) => reportHistoryError(target, selection, error))
       if (!rows) return
       if (!isCurrentSession(target, selection)) return
       commitHistory(target, selection, before, museHistory(rows, botId, bot.activeAccountId), { turnMediaDedup: true })
+      rememberMuseTranscript(target, get().messages[botId] ?? [])
     },
 
     startNewMuseSession: (botId) => {
@@ -4326,6 +4354,7 @@ export const useBotStore = create<BotHubState>()(
       museNewSessionInFlight.clear()
       pendingHarkSelections.clear()
       transcriptTransitions.clear()
+      clearMuseSessionTranscripts()
       historyRefreshCoordinator.clear()
       accountGenerations.clear()
       cueRosterGenerations.clear()

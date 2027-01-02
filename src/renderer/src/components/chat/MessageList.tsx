@@ -9,7 +9,6 @@ import { cn } from '@/lib/cn'
 import { formatDayLabel } from '@/lib/format'
 import { useDsBotSecretsStore } from '@/store/dsBotSecretsStore'
 import { prefersReducedMotion } from '@/store/prefsStore'
-import { useBotStore } from '@/store/botStore'
 import type { Bot, BotAccount, ChatMessage } from '@/types'
 import { JumpToLatest } from './JumpToLatest'
 import { MessageBubble } from './MessageBubble'
@@ -150,7 +149,6 @@ export const MessageList = memo(function MessageList(props: MessageListProps) {
 
 function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListProps) {
   const t = useT()
-  const showingPrevious = useBotStore((s) => bot.platformId === 'meta-muse' && s.isShowingPreviousTranscript(bot.id))
   const scrollRef = useRef<HTMLDivElement>(null)
   const transcriptRef = useRef<HTMLOListElement>(null)
   const scrollFrame = useRef<number | null>(null)
@@ -308,7 +306,7 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
   }
 
   return (
-    <div className={cn('relative flex min-h-0 flex-1 flex-col', !showingPrevious && 'animate-pane-in')}>
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         onScroll={(event) => updateScrollState(event.currentTarget)}
