@@ -27,6 +27,7 @@ import {
   listGeminiWebAccounts,
   listGeminiWebCookieNames,
   preloadGeminiWebSession,
+  pinGeminiWebConversation,
   probeGeminiWebSession,
   renameGeminiWebConversation,
   resolveDefaultGeminiWebModelId,
@@ -303,6 +304,12 @@ export function registerGeminiWebIpc(getWindow: () => BrowserWindow | null): voi
             return { ok: false, status: 400, message: 'Missing conversationId or title' }
           }
           await renameGeminiWebConversation(req.accountId, req.conversationId, req.title)
+          return { ok: true, status: 200, data: { ok: true } }
+        case 'pinConversation':
+          if (!req.conversationId || typeof req.pinned !== 'boolean') {
+            return { ok: false, status: 400, message: 'Missing conversationId or pinned flag' }
+          }
+          await pinGeminiWebConversation(req.accountId, req.conversationId, req.pinned, req.title)
           return { ok: true, status: 200, data: { ok: true } }
         case 'deleteConversation':
           if (!req.conversationId) return { ok: false, status: 400, message: 'Missing conversationId' }

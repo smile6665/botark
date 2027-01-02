@@ -1,0 +1,96 @@
+/* Option D: warm capsule badges for Gemini cloud conversation rows. */
+.gw-history-row {
+  --gw-pin-bg: #faeae6;
+  --gw-pin-fg: #c9543d;
+  --gw-gem-bg: #eef2fb;
+  --gw-gem-fg: #4a6cd4;
+  --gw-active-bg: #faeae6;
+  --gw-active-fg: #c9543d;
+  --gw-recent-bg: #f3efe8;
+  --gw-recent-fg: #7a7268;
+  --gw-active-row: #f8f1ea;
+  --gw-active-bar: #c9543d;
+}
+
+:root[data-theme='dark'] .gw-history-row {
+  --gw-pin-bg: rgb(201 84 61 / 0.22);
+  --gw-pin-fg: #e39a86;
+  --gw-gem-bg: rgb(74 108 212 / 0.22);
+  --gw-gem-fg: #9bb0ee;
+  --gw-active-bg: rgb(201 84 61 / 0.22);
+  --gw-active-fg: #e39a86;
+  --gw-recent-bg: rgb(243 239 232 / 0.08);
+  --gw-recent-fg: #b0a89c;
+  --gw-active-row: rgb(201 84 61 / 0.12);
+  --gw-active-bar: #e39a86;
+}
+
+:root[data-style='claude-code'] .gw-history-row {
+  --gw-pin-bg: #faeae6;
+  --gw-pin-fg: var(--cc-accent, #c9543d);
+  --gw-active-bg: #faeae6;
+  --gw-active-fg: var(--cc-accent, #c9543d);
+  --gw-recent-bg: #f3efe8;
+  --gw-recent-fg: #7a7268;
+  --gw-active-row: #f8f1ea;
+  --gw-active-bar: var(--cc-accent, #c9543d);
+}
+
+:root[data-style='claude-code'][data-theme='dark'] .gw-history-row {
+  --gw-pin-bg: rgb(217 119 87 / 0.18);
+  --gw-pin-fg: #e8a48c;
+  --gw-active-bg: rgb(217 119 87 / 0.18);
+  --gw-active-fg: #e8a48c;
+  --gw-recent-bg: rgb(243 239 232 / 0.08);
+  --gw-recent-fg: #b0a89c;
+  --gw-active-row: rgb(217 119 87 / 0.12);
+  --gw-active-bar: #e8a48c;
+}
+
+.gw-history-row[data-active='true'] {
+  background: var(--gw-active-row);
+  color: var(--color-ink);
+}
+
+.gw-history-badge {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 8px;
+}
+
+.gw-history-badge[data-kind='pinned'] {
+  background: var(--gw-pin-bg);
+  color: var(--gw-pin-fg);
+}
+
+.gw-history-badge[data-kind='gem'] {
+  background: var(--gw-gem-bg);
+  color: var(--gw-gem-fg);
+}
+
+.gw-history-badge[data-kind='active'] {
+  background: var(--gw-active-bg);
+  color: var(--gw-active-fg);
+}
+
+.gw-history-badge[data-kind='recent'] {
+  background: var(--gw-recent-bg);
+  color: var(--gw-recent-fg);
+}
+
+.gw-history-badge svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.75;
+}
+
+.gw-history-badge[data-kind='pinned'] svg {
+  transform: rotate(45deg);
+}
+
+.gw-history-active-bar {
+  background: var(--gw-active-bar);
+}

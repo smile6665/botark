@@ -888,6 +888,16 @@ export function buildRenameConversationPayload(conversationId: string, title: st
   return [null, [['title']], [conversationId, title.trim()]]
 }
 
+/** `MUAZcd` pin/unpin: field mask `pinned`, conversation `[id, title|null, pinned]`. */
+export function buildPinConversationPayload(
+  conversationId: string,
+  pinned: boolean,
+  title?: string
+): unknown[] {
+  const trimmed = title?.trim()
+  return [null, [['pinned']], [conversationId, trimmed || null, pinned]]
+}
+
 export function buildDeleteConversationPayload(conversationId: string): unknown[] {
   return [conversationId]
 }
@@ -2201,13 +2211,48 @@ function parseConversationEntry(entry: unknown[]): GeminiWebConversationSummary 
   const updatedAtMs = timestamps.length > 0 ? Math.max(...timestamps) : 0
   const createdAtMs = timestamps.length > 1 ? Math.min(...timestamps) : undefined
   const gemId = entry.find((v): v is string => typeof v === 'string' && /^gem_[\w-]+$/.test(v))
+  // Live MaZiqc rows: [id, title, pinned, ..., [secs, nanos]]. Older fixtures put
+  // the timestamp at index 2, so only a boolean `true` counts as pinned.
+  const pinned = entry[2] === true
   return {
     conversationId,
     title: title || 'Untitled conversation',
     updatedAtMs,
     createdAtMs,
-    gemId
+    gemId,
+    ...(pinned ? { pinned: true } : {})
   }
+}
+
+export function sortGeminiWebConversations(
+  conversations: GeminiWebConversationSummary[]
+): GeminiWebConversationSummary[] {
+  return [...conversations].sort((a, b) => {
+    const pinnedDelta = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
+    if (pinnedDelta !== 0) return pinnedDelta
+    return b.updatedAtMs - a.updatedAtMs
+  })
+}
+
+export function mergeGeminiWebConversationLists(
+  pinned: GeminiWebConversationSummary[],
+  recent: GeminiWebConversationSummary[]
+): GeminiWebConversationSummary[] {
+  const byId = new Map<string, GeminiWebConversationSummary>()
+  for (const item of recent) byId.set(item.conversationId, item)
+  for (const item of pinned) {
+    const prev = byId.get(item.conversationId)
+    byId.set(item.conversationId, {
+      ...(prev ?? item),
+      ...item,
+      title: item.title !== 'Untitled conversation' ? item.title : (prev?.title ?? item.title),
+      pinned: true,
+      gemId: item.gemId ?? prev?.gemId,
+      createdAtMs: item.createdAtMs ?? prev?.createdAtMs,
+      updatedAtMs: Math.max(item.updatedAtMs, prev?.updatedAtMs ?? 0)
+    })
+  }
+  return sortGeminiWebConversations([...byId.values()])
 }
 
 export function parseGeminiWebConversations(raw: unknown): {
@@ -2220,9 +2265,21 @@ export function parseGeminiWebConversations(raw: unknown): {
 
   const addEntry = (entry: GeminiWebConversationSummary) => {
     const prev = byId.get(entry.conversationId)
-    if (!prev || (prev.title === 'Untitled conversation' && entry.title !== 'Untitled conversation')) {
+    if (!prev) {
       byId.set(entry.conversationId, entry)
+      return
     }
+    const title = prev.title === 'Untitled conversation' && entry.title !== 'Untitled conversation'
+      ? entry.title
+      : prev.title
+    byId.set(entry.conversationId, {
+      ...prev,
+      title,
+      pinned: Boolean(prev.pinned || entry.pinned) || undefined,
+      gemId: prev.gemId ?? entry.gemId,
+      createdAtMs: prev.createdAtMs ?? entry.createdAtMs,
+      updatedAtMs: Math.max(prev.updatedAtMs, entry.updatedAtMs)
+    })
   }
 
   const parseRows = (rows: unknown[]): void => {
@@ -2258,7 +2315,7 @@ export function parseGeminiWebConversations(raw: unknown): {
 
   const root = asArr(raw)
   if (root && tryConsumeEnvelope(root)) {
-    const conversations = [...byId.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+    const conversations = sortGeminiWebConversations([...byId.values()])
     return { conversations, nextPageToken }
   }
 
@@ -2276,7 +2333,7 @@ export function parseGeminiWebConversations(raw: unknown): {
   }
   visit(raw, 0)
 
-  const conversations = [...byId.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+  const conversations = sortGeminiWebConversations([...byId.values()])
   return { conversations, nextPageToken }
 }
 

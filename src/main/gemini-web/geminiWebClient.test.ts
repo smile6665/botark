@@ -7,6 +7,7 @@ import {
   fetchGeminiWebBootstrap,
   fetchGeminiWebConversation,
   fetchGeminiWebConversations,
+  pinGeminiWebConversation,
   fetchGeminiWebMedia,
   getGeminiWebAuthUser,
   preloadGeminiWebSession,
@@ -227,11 +228,20 @@ describe('Gemini Web conversation RPCs', () => {
   it('lists conversations via batchexecute MaZiqc and falls back to bootstrap conversations', async () => {
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
     fetchRpc.mockResolvedValueOnce(new Response(
+      `)]}'\n\n${wrb('MaZiqc', [null, null, []])}`,
+      { status: 200 }
+    ))
+    fetchRpc.mockResolvedValueOnce(new Response(
       `)]}'\n\n${wrb('MaZiqc', [[['c_rpc12345678901', 'RPC chat', [1700000500, 0]]], 'tok'])}`,
       { status: 200 }
     ))
     const list = await fetchGeminiWebConversations('acct')
     expect(list.map((c) => c.conversationId)).toEqual(['c_rpc12345678901'])
+    const rpcCalls = fetchRpc.mock.calls.filter(([, req]) => req.method === 'POST')
+    const pinnedPayload = JSON.parse(JSON.parse(new URLSearchParams(String(rpcCalls[0]![1].body)).get('f.req')!)[0][0][1])
+    const recentPayload = JSON.parse(JSON.parse(new URLSearchParams(String(rpcCalls[1]![1].body)).get('f.req')!)[0][0][1])
+    expect(pinnedPayload).toEqual([50, null, [1, null, 1]])
+    expect(recentPayload).toEqual([30, null, [0, null, 1]])
     const [, rpcReq] = fetchRpc.mock.lastCall!
     const body = new URLSearchParams(String(rpcReq.body))
     expect(body.get('at')).toBe('at-fixture-token')
@@ -241,15 +251,40 @@ describe('Gemini Web conversation RPCs', () => {
     fetchRpc.mockReset()
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
     fetchRpc.mockResolvedValueOnce(new Response('Not found', { status: 404 }))
+    fetchRpc.mockResolvedValueOnce(new Response('Not found', { status: 404 }))
     fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
     const fallback = await fetchGeminiWebConversations('acct')
     expect(fallback.map((c) => c.conversationId)).toEqual(['c_bootstrap1234567'])
+  })
+
+  it('fetches pinned MaZiqc conversations and places them ahead of the recent list', async () => {
+    fetchRpc.mockResolvedValueOnce(htmlResponse(APP_HTML))
+    fetchRpc.mockResolvedValueOnce(new Response(
+      `)]}'\n\n${wrb('MaZiqc', [null, null, [['c_pinned1234567', 'Pinned chat', true, null, null, [1700000100, 0]]]])}`,
+      { status: 200 }
+    ))
+    fetchRpc.mockResolvedValueOnce(new Response(
+      `)]}'\n\n${wrb('MaZiqc', [null, null, [
+        ['c_recent1234567', 'Recent chat', null, null, null, [1700000900, 0]],
+        ['c_pinned1234567', 'Pinned chat', true, null, null, [1700000100, 0]]
+      ]])}`,
+      { status: 200 }
+    ))
+    const list = await fetchGeminiWebConversations('acct')
+    expect(list.map((c) => [c.conversationId, c.pinned === true, c.title])).toEqual([
+      ['c_pinned1234567', true, 'Pinned chat'],
+      ['c_recent1234567', false, 'Recent chat']
+    ])
   })
 
   it('paginates conversations via opaque pageHandle and rejects stale or failing page-2 cursors without bootstrap fallback', async () => {
     const { fetchGeminiWebConversationPage } = await import('./geminiWebClient')
     fetchRpc
       .mockResolvedValueOnce(htmlResponse(APP_HTML))
+      .mockResolvedValueOnce(new Response(
+        `)]}'\n\n${wrb('MaZiqc', [null, null, []])}`,
+        { status: 200 }
+      ))
       .mockResolvedValueOnce(new Response(
         `)]}'\n\n${wrb('MaZiqc', [null, 'CURSOR_PAGE_2', [['c_p1_1', 'Page 1', [1700000500, 0]]]])}`,
         { status: 200 }
@@ -296,12 +331,17 @@ describe('Gemini Web conversation RPCs', () => {
     fetchRpc.mockResolvedValueOnce(new Response(`)]}'\n${wrb('MUAZcd', [null, ['c_conv1234567890', 'Renamed']])}`))
     await renameGeminiWebConversation('acct', 'c_conv1234567890', 'Renamed')
 
+    fetchRpc.mockResolvedValueOnce(new Response(`)]}'\n${wrb('MUAZcd', [null, ['c_conv1234567890', 'Renamed', true]])}`))
+    await pinGeminiWebConversation('acct', 'c_conv1234567890', true, 'Renamed')
+    const pinPayload = JSON.parse(JSON.parse(new URLSearchParams(String(fetchRpc.mock.lastCall![1].body)).get('f.req')!)[0][0][1])
+    expect(pinPayload).toEqual([null, [['pinned']], ['c_conv1234567890', 'Renamed', true]])
+
     fetchRpc.mockResolvedValueOnce(new Response(`)]}'\n${wrb('GzXR5e', [])}`))
     await deleteGeminiWebConversation('acct', 'c_conv1234567890')
     const rpcIds = fetchRpc.mock.calls
       .filter(([, req]) => req.method === 'POST')
       .map(([, req]) => JSON.parse(new URLSearchParams(String(req.body)).get('f.req')!)[0][0][0])
-    expect(rpcIds).toEqual(['hNvQHb', 'MUAZcd', 'GzXR5e'])
+    expect(rpcIds).toEqual(['hNvQHb', 'MUAZcd', 'MUAZcd', 'GzXR5e'])
   })
 
   it('prefers full hNvQHb history over short /app/<id> snapshots (1 or 2 messages -> 6 messages)', async () => {
@@ -2025,6 +2065,7 @@ describe('Gemini Web attachment uploads', () => {
     fetchRpc
       .mockResolvedValueOnce(htmlResponse(APP_HTML))
       .mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('otAQ7b', modelPayload)}`, { status: 200 }))
+      .mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('MaZiqc', [null, null, []])}`, { status: 200 }))
       .mockResolvedValueOnce(new Response(`)]}'\n\n${wrb('MaZiqc', [null, 'CUR_2', [['c_1', 'One', [1700000500, 0]]]])}`, { status: 200 }))
     expect(await fetchGeminiWebModels('acct')).toHaveLength(1)
     const page1 = await fetchGeminiWebConversationPage('acct', 30)

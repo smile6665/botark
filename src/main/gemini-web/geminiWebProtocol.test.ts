@@ -8,6 +8,7 @@ import {
   buildGeminiWebStreamGenerateUrl,
   buildGetConversationPayload,
   buildListConversationsPayload,
+  buildPinConversationPayload,
   buildRenameConversationPayload,
   buildStreamGenerateBody,
   buildStreamGeneratePayload,
@@ -268,8 +269,11 @@ describe('batchexecute request encoding', () => {
     expect((inner[2] as unknown[]).slice(0, 3)).toEqual(['c_abc', 'r_def', 'rc_ghi'])
     expect(inner[19]).toBe('helper')
     expect(buildListConversationsPayload(500)).toEqual([100, null, [0, null, 1]])
+    expect(buildListConversationsPayload(30, undefined, true)).toEqual([30, null, [1, null, 1]])
     expect(buildGetConversationPayload('c_1')).toEqual(['c_1', 50, null, 1, [1], [4], null, 1])
     expect(buildRenameConversationPayload('c_1', ' New title ')).toEqual([null, [['title']], ['c_1', 'New title']])
+    expect(buildPinConversationPayload('c_1', true, ' Title ')).toEqual([null, [['pinned']], ['c_1', 'Title', true]])
+    expect(buildPinConversationPayload('c_1', false)).toEqual([null, [['pinned']], ['c_1', null, false]])
     expect(buildDeleteConversationPayload('c_1')).toEqual(['c_1'])
   })
 })
@@ -468,6 +472,23 @@ describe('Gemini Web conversation list & history normalization', () => {
     expect(parsed.conversations.map((c) => c.conversationId)).toEqual([
       'c_0123456789abcdef',
       'c_prefixed1234567'
+    ])
+  })
+
+  it('keeps pinned MaZiqc conversations and sorts them ahead of newer unpinned chats', () => {
+    const parsed = parseGeminiWebConversations([
+      null,
+      null,
+      [
+        ['c_recent123456789', 'Recent chat', null, null, null, [1700000900, 0]],
+        ['c_pinned123456789', 'Pinned chat', true, null, null, [1700000100, 0]],
+        ['c_older1234567890', 'Older chat', false, null, null, [1700000200, 0]]
+      ]
+    ])
+    expect(parsed.conversations.map((c) => [c.conversationId, c.pinned === true])).toEqual([
+      ['c_pinned123456789', true],
+      ['c_recent123456789', false],
+      ['c_older1234567890', false]
     ])
   })
 
