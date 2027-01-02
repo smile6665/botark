@@ -1,6 +1,6 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Loader2, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, RefreshCw, Trash2 } from 'lucide-react'
+import { Check, Diamond, Loader2, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, RefreshCw, Trash2 } from 'lucide-react'
 import type {
   GeminiWebConversationSummary,
   GeminiWebUserProfile
@@ -15,6 +15,7 @@ import { cn } from '@/lib/cn'
 import { t } from '@/lib/i18n'
 import { cleanSidebarError } from '@/lib/sidebarCompat'
 import { useBotStore } from '@/store/botStore'
+import './GeminiWebConversations.css'
 
 function gwBridge() {
   return typeof window !== 'undefined' ? window.electron?.geminiWeb : undefined
@@ -42,6 +43,34 @@ function ConversationGroupLabel({ children }: { children: string }) {
     <div className="px-2 pb-1 pt-1.5 text-[10.5px] font-semibold tracking-[0.08em] text-ink-muted uppercase">
       {children}
     </div>
+  )
+}
+
+type ConversationBadgeKind = 'pinned' | 'gem' | 'active' | 'recent'
+
+function conversationBadgeKind(conv: GeminiWebConversationSummary, active: boolean): ConversationBadgeKind {
+  if (conv.pinned) return 'pinned'
+  if (conv.gemId) return 'gem'
+  if (active) return 'active'
+  return 'recent'
+}
+
+function ConversationIconBadge({ kind }: { kind: ConversationBadgeKind }) {
+  const label = kind === 'pinned'
+    ? desktopCopy('已置顶', 'Pinned')
+    : kind === 'gem'
+      ? 'Gem'
+      : desktopCopy('会话', 'Conversation')
+  return (
+    <span className="gw-history-badge" data-kind={kind} aria-label={label}>
+      {kind === 'pinned' ? (
+        <Pin aria-hidden strokeWidth={1.75} />
+      ) : kind === 'gem' ? (
+        <Diamond aria-hidden strokeWidth={1.75} />
+      ) : (
+        <MessageSquare aria-hidden strokeWidth={1.75} />
+      )}
+    </span>
   )
 }
 
@@ -412,25 +441,22 @@ export function GeminiWebConversationsSection({
     return (
       <div
         key={conv.conversationId}
+        data-active={active || undefined}
         className={cn(
-          'group relative flex items-center gap-1 rounded-lg px-1.5 py-1 transition-colors',
+          'gw-history-row group relative flex items-center gap-1 rounded-lg px-1.5 py-1 transition-colors',
           active
-            ? 'bg-sunken text-ink'
+            ? 'text-ink'
             : 'text-ink-secondary hover:bg-hover/80 hover:text-ink'
         )}
       >
-        {active && <span aria-hidden className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-accent-600" />}
+        {active && <span aria-hidden className="gw-history-active-bar absolute inset-y-1.5 left-0 w-0.5 rounded-full" />}
         <button
           type="button"
           onClick={() => void switchGeminiWebSession(botId, conv.conversationId)}
           aria-current={active || undefined}
           className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left"
         >
-          {conv.pinned ? (
-            <Pin aria-label={desktopCopy('已置顶', 'Pinned')} className="size-3.5 shrink-0 fill-current text-ink-secondary" />
-          ) : (
-            <MessageSquare className={cn('size-3.5 shrink-0', active ? 'text-accent-600' : 'text-ink-muted')} />
-          )}
+          <ConversationIconBadge kind={conversationBadgeKind(conv, active)} />
           <div className="min-w-0 flex-1">
             <div className={cn('truncate text-[12.5px] leading-4', active ? 'font-semibold text-ink' : 'font-medium')}>
               {conv.title}

@@ -214,6 +214,7 @@ vi.hoisted(() => {
 
 const ITEMS = [
   { conversationId: 'c_pinned1234567', title: 'Pinned notes', updatedAtMs: Date.now() - 86_400_000, pinned: true },
+  { conversationId: 'c_gem1234567890', title: 'Gem tutor', updatedAtMs: Date.now() - 7_200_000, gemId: 'gem_tutor' },
   { conversationId: 'c_recent1234567', title: 'Recent draft', updatedAtMs: Date.now() - 3_600_000 }
 ]
 
@@ -276,6 +277,8 @@ describe('GeminiWebConversationsSection', () => {
     expect(container.textContent).toContain('Recent draft')
     const text = container.textContent
     expect(text.indexOf('Pinned notes')).toBeLessThan(text.indexOf('Recent draft'))
+    const badges = allNodes(container).filter((node) => node.attributes['data-kind'])
+    expect(badges.map((node) => node.attributes['data-kind'])).toEqual(['pinned', 'active', 'gem'])
   })
 
   it('asks for in-app delete confirmation and never opens window.confirm', async () => {
