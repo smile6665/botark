@@ -291,8 +291,9 @@ function FullScreenGuideBody({
       {/* Top Bar (respects macOS traffic lights when full-screen overlay) */}
       <header
         className={cn(
-          'drag-region flex h-[60px] shrink-0 items-center justify-between border-b border-line/70 px-6',
-          isOverlay && runtimePlatform === 'darwin' && 'pl-[92px]'
+          'drag-region window-controls-end flex h-[60px] shrink-0 items-center justify-between border-b border-line/70 px-6',
+          isOverlay && runtimePlatform === 'darwin' && 'pl-[92px]',
+          isOverlay && runtimePlatform !== 'darwin' && 'window-controls-start'
         )}
       >
         <div className="no-drag flex items-center gap-2.5">

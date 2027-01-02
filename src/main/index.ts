@@ -1,10 +1,15 @@
 import { DISPLAY_LOCALE_CHANNEL } from '@shared/displayLocale'
 import {
+  DISPLAY_CAPTION_SIDE_CHANNEL,
   DISPLAY_STYLE_CHANNEL,
   DISPLAY_THEME_CHANNEL,
+  isCaptionSide,
   isDisplayStyle,
   isDisplayTheme,
+  mainWindowTitleBarOptions,
+  titleBarOverlayAppearance,
   windowBackgroundColor,
+  type CaptionSide,
   type DisplayStyle,
   type DisplayTheme
 } from '@shared/displayTheme'
@@ -177,6 +182,7 @@ function updateSettingsMenu(): void {
 }
 
 let activeDisplayStyle: DisplayStyle = 'default'
+let activeCaptionSide: CaptionSide = 'end'
 
 function displayThemePath(): string {
   return join(app.getPath('userData'), 'display-theme.json')
@@ -210,7 +216,15 @@ function persistDisplayTheme(theme: DisplayTheme, style: DisplayStyle = activeDi
 
 function syncMainWindowBackground(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
-  mainWindow.setBackgroundColor(windowBackgroundColor(nativeTheme.shouldUseDarkColors, activeDisplayStyle))
+  const dark = nativeTheme.shouldUseDarkColors
+  mainWindow.setBackgroundColor(windowBackgroundColor(dark, activeDisplayStyle))
+  if (!isMac) {
+    try {
+      mainWindow.setTitleBarOverlay(titleBarOverlayAppearance(dark, activeDisplayStyle, activeCaptionSide))
+    } catch {
+      /* Overlay is unavailable until the window is created with titleBarOverlay. */
+    }
+  }
 }
 
 function registerDisplayIpc(): void {
@@ -239,6 +253,13 @@ function registerDisplayIpc(): void {
       activeDisplayStyle = style
       persistDisplayTheme(nativeTheme.themeSource, style)
     }
+    syncMainWindowBackground()
+  })
+  ipcMain.on(DISPLAY_CAPTION_SIDE_CHANNEL, (event, side: unknown) => {
+    const contents = mainWindow?.webContents
+    if (!contents || !event.senderFrame || event.sender !== contents || event.senderFrame !== contents.mainFrame) return
+    if (!isCaptionSide(side) || activeCaptionSide === side) return
+    activeCaptionSide = side
     syncMainWindowBackground()
   })
   nativeTheme.on('updated', syncMainWindowBackground)
@@ -345,7 +366,7 @@ function createMainWindow(): BrowserWindow {
     backgroundColor: windowBackgroundColor(nativeTheme.shouldUseDarkColors, activeDisplayStyle),
     autoHideMenuBar: true,
     ...(windowIcon ? { icon: windowIcon } : {}),
-    ...(isMac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 18, y: 28 } } : {}),
+    ...mainWindowTitleBarOptions(process.platform, nativeTheme.shouldUseDarkColors, activeDisplayStyle),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

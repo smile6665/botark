@@ -8,6 +8,7 @@ import { fetchPlatformMediaBytes, isGeminiWebMediaHost } from './MediaPreview'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { t } from '@/lib/i18n'
+import { useWindowControlsEnd } from '@/components/layout/windowControls'
 
 export interface NativeDocumentTarget {
   accountId: string
@@ -423,6 +424,7 @@ export function DocumentCanvasPane({
   const [mode, setMode] = useState<'rendered' | 'source'>('rendered')
   const { copied, copyContent } = useCopyDocument(content, requestId)
   const [expandedModal, setExpandedModal] = useState(false)
+  const windowControlsEnd = useWindowControlsEnd()
 
   useEffect(() => {
     setMode('rendered')
@@ -455,7 +457,7 @@ export function DocumentCanvasPane({
       className="flex h-full w-[46%] min-w-[380px] max-w-[680px] shrink-0 flex-col border-l border-line bg-surface animate-veil-in"
     >
       {/* Top Canvas Header */}
-      <div className="drag-region flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-line px-4">
+      <div className={cn('drag-region flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-line px-4', windowControlsEnd && 'window-controls-end')}>
         <div className="no-drag flex min-w-0 items-center gap-2.5">
           <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent-50 text-accent-600">
             <FileText className="size-4" aria-hidden />

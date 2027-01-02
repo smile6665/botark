@@ -5,9 +5,11 @@ import { createRoot } from 'react-dom/client'
 import { registerBuiltInAdapters } from '@adapters/index'
 import { ErrorBoundary } from './components/ui/ErrorBoundary'
 import App from './App'
+import { startWindowControlsOverlaySync } from './lib/windowControlsOverlay'
 
 // Adapters must be registered before the store talks to them.
 registerBuiltInAdapters()
+startWindowControlsOverlaySync()
 
 // Files dropped outside a drop zone must not navigate away from the app.
 for (const type of ['dragover', 'drop'] as const) {

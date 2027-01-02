@@ -377,6 +377,26 @@
   app-region: no-drag;
 }
 
+/*
+ * Windows / Linux caption buttons overlay the top-right (or top-left).
+ * env(titlebar-area-*) falls back to a full-width bar when overlay is off,
+ * so macOS hiddenInset and the web preview keep their existing padding.
+ * data-wco-* is set from the Window Controls Overlay API because some
+ * Electron builds expose the overlay without matching the display-mode query.
+ */
+:root {
+  --wco-safe-start: env(titlebar-area-x, 0px);
+  --wco-safe-end: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+}
+
+:root[data-wco-end='1'] .window-controls-end {
+  padding-inline-end: calc(var(--wco-safe-end) + 0.5rem) !important;
+}
+
+:root[data-wco-start='1'] .window-controls-start {
+  margin-inline-start: var(--wco-safe-start);
+}
+
 /* An explicit choice applies only to this renderer. Other windows follow the OS. */
 @custom-variant motion-reduce {
   &:where([data-motion='reduced'], [data-motion='reduced'] *) {

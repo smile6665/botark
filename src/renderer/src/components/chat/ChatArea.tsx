@@ -39,6 +39,7 @@ import { DocumentCanvasPane } from './NativeDocumentDialog'
 import { ShareConversationDialog } from './ShareConversationDialog'
 import { t } from '@/lib/i18n'
 import { ChatApprovals } from './ApprovalCard'
+import { useWindowControlsEnd } from '@/components/layout/windowControls'
 
 const NO_MESSAGES: ChatMessage[] = []
 const NO_ACCOUNTS: BotAccount[] = []
@@ -238,6 +239,7 @@ function ConversationIntro({
 }
 
 export function ChatArea() {
+  const windowControlsEnd = useWindowControlsEnd()
   useDesktopLocale()
   const bot = useBotStore((s) => s.bots.find((b) => b.id === s.selectedBotId))
   const sessionError = useBotStore((s) => s.selectedBotId ? s.hermesSessionErrors[s.selectedBotId] : undefined)
@@ -386,7 +388,7 @@ export function ChatArea() {
   if (!bot) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="drag-region h-[52px] shrink-0" />
+        <div className={cn('drag-region h-[52px] shrink-0', windowControlsEnd && 'window-controls-end')} />
         {hasBots ? (
           <div className="flex flex-1 animate-veil-in flex-col items-center justify-center gap-4 pb-[52px]">
             <p className="text-[13px] text-ink-muted">{t('Select a bot')}</p>

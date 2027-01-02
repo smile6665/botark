@@ -63,7 +63,14 @@ export function Sidebar({ onAddBot }: SidebarProps) {
   if (sidebarCollapsed) {
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center" onKeyDown={typeToSearch}>
-        {!isClaude && <div className="drag-region h-[42px] w-full shrink-0" />}
+        {!isClaude && (
+          <div
+            className={cn(
+              'drag-region h-[42px] w-full shrink-0',
+              runtimePlatform !== 'darwin' && 'window-controls-start'
+            )}
+          />
+        )}
         <div className={cn('flex min-h-0 w-full flex-1 flex-col items-center px-1.5 pb-2', isClaude ? 'pt-2.5' : 'pt-1')}>
           <WorkspaceNavButton compact />
           <ProjectsNavButton compact />
@@ -128,7 +135,8 @@ export function Sidebar({ onAddBot }: SidebarProps) {
         className={cn(
           'drag-region flex shrink-0 items-center gap-1.5 px-3',
           isClaude ? 'h-[52px] border-b border-line' : 'h-[54px] pt-1.5',
-          !isClaude && runtimePlatform === 'darwin' && 'pl-[78px]'
+          !isClaude && runtimePlatform === 'darwin' && 'pl-[78px]',
+          !isClaude && runtimePlatform !== 'darwin' && 'window-controls-start'
         )}
       >
         <div className="no-drag ml-auto flex shrink-0 items-center gap-0.5">
